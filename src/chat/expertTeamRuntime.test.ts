@@ -45,6 +45,37 @@ describe("expertTeamRuntime", () => {
     expect(formatExpertTeamReports(team, result.reports)).toContain("需要确认访问令牌轮换");
   });
 
+  it("runs and records only the members selected for this dispatch", async () => {
+    const runMembers = vi.fn(async (_task: string, _memberIds: string[]) => [
+      { memberId: "security", memberName: "安全评审", expertId: "security-review", outputText: "令牌需要轮换" },
+    ]);
+    const result = await runExpertTeamRound({
+      team,
+      sessionId: "chat-selected",
+      task: "检查访问令牌",
+      memberIds: ["security"],
+      runMembers,
+    });
+
+    expect(runMembers).toHaveBeenCalledWith("检查访问令牌", ["security"]);
+    expect(projectTeamTasks(result.run.events)).toHaveLength(1);
+    expect(projectTeamTasks(result.run.events)[0]).toMatchObject({ ownerMemberId: "security", status: "completed" });
+  });
+
+  it("marks member failures and missing reports as blocked instead of completed", async () => {
+    const result = await runExpertTeamRound({
+      team,
+      sessionId: "chat-partial",
+      task: "检查发布",
+      runMembers: async () => [
+        { memberId: "code", memberName: "代码评审", expertId: "code-review", outputText: "模型不可用", status: "failed" },
+      ],
+    });
+
+    expect(result.run.status).toBe("failed");
+    expect(projectTeamTasks(result.run.events).map((task) => task.status)).toEqual(["blocked", "blocked"]);
+  });
+
   it("persists failed and interrupted run states", async () => {
     await expect(runExpertTeamRound({
       team,

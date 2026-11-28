@@ -41,6 +41,16 @@ const UNIX_SHELL_EXAMPLES: Array<{ label: string; path: string }> = [
 ];
 const SHELL_EXAMPLES = IS_WINDOWS ? WINDOWS_SHELL_EXAMPLES : UNIX_SHELL_EXAMPLES;
 
+type ShellStatus = {
+  available: boolean;
+  name: string;
+  path: string;
+  launchArgs: string;
+  source: "auto" | "custom";
+  persistentSession: boolean;
+  message: string;
+};
+
 type Props = {
   basicSettings: BasicSettings;
   themeMode: ThemeMode;
@@ -313,6 +323,46 @@ export default function BasicSettingsSection({
 }: Props) {
   // Shell 可用性检测结果（点「检测可用性」后展示）。
   const [shellProbe, setShellProbe] = useState<{ ok: boolean; output: string; probing: boolean } | null>(null);
+  const [shellStatus, setShellStatus] = useState<{ loading: boolean; value: ShellStatus | null; error: string | null }>({
+    loading: true,
+    value: null,
+    error: null,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const path = basicSettings.shellMode === "custom" ? basicSettings.shellPath.trim() : "";
+    if (basicSettings.shellMode === "custom" && !path) {
+      setShellStatus({
+        loading: false,
+        value: {
+          available: false,
+          name: "未就绪",
+          path: "",
+          launchArgs: "",
+          source: "custom",
+          persistentSession: false,
+          message: "自定义 Shell 路径为空。",
+        },
+        error: null,
+      });
+      return;
+    }
+    setShellStatus({ loading: true, value: null, error: null });
+    const timer = window.setTimeout(() => {
+      void invoke<ShellStatus>("get_shell_status", { shellPath: path || null })
+        .then((value) => {
+          if (!cancelled) setShellStatus({ loading: false, value, error: null });
+        })
+        .catch((error) => {
+          if (!cancelled) setShellStatus({ loading: false, value: null, error: error instanceof Error ? error.message : String(error) });
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [basicSettings.shellMode, basicSettings.shellPath]);
 
   const probeShell = async () => {
     const path = basicSettings.shellPath.trim();
@@ -543,70 +593,113 @@ export default function BasicSettingsSection({
       <section className="omni-settings-group" aria-labelledby="basic-command-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-command-heading" className="omni-settings-title">命令执行</h3></div>
         <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
-          <label className="omni-settings-label pt-2 text-right text-sm">Shell 路径</label>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={basicSettings.shellPath}
-              onChange={(e) => {
-                onUpdateBasicSettings({ shellPath: e.target.value });
-                setShellProbe(null);
-              }}
-              placeholder={IS_WINDOWS ? "留空自动探测（Git-Bash → cmd /C）" : "留空使用默认 bash/zsh"}
-              className="omni-knowledge-model-input h-9 w-full rounded-[8px] px-3 text-sm"
-            />
-            <button
-              type="button"
-              onClick={() => void probeShell()}
-              disabled={!basicSettings.shellPath.trim() || shellProbe?.probing}
-              className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {shellProbe?.probing ? "检测中…" : "检测可用性"}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const picked = await openDialog({
-                  directory: false,
-                  multiple: false,
-                  title: "选择 Shell 可执行文件",
-                  ...(IS_WINDOWS
-                    ? { filters: [{ name: "Shell", extensions: ["exe", "bat", "cmd", "sh", "bash"] }] }
-                    : {}),
-                });
-                if (typeof picked === "string" && picked.trim()) {
-                  onUpdateBasicSettings({ shellPath: picked.trim() });
-                }
-              }}
-              className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm"
-            >
-              选择文件
-            </button>
+          <span className="omni-settings-label pt-2 text-right text-sm">执行方式</span>
+          <div className="flex flex-col gap-3">
+            <div className="inline-flex w-fit rounded-[8px] border border-[var(--omni-border)] p-0.5" role="group" aria-label="Shell 选择方式">
+              {([
+                ["auto", "自动检测"],
+                ["custom", "自定义 Shell"],
+              ] as const).map(([mode, label]) => {
+                const selected = basicSettings.shellMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setShellProbe(null);
+                      onUpdateBasicSettings(mode === "auto" ? { shellMode: "auto", shellPath: "" } : { shellMode: "custom" });
+                    }}
+                    className={`rounded-[6px] px-3 py-1.5 text-sm transition-colors ${selected ? "bg-[var(--omni-app-surface-2)] text-[var(--omni-app-fg)]" : "text-[var(--omni-app-muted)] hover:text-[var(--omni-app-fg)]"}`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            {basicSettings.shellMode === "custom" ? (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="text"
+                    value={basicSettings.shellPath}
+                    onChange={(e) => {
+                      onUpdateBasicSettings({ shellMode: "custom", shellPath: e.target.value });
+                      setShellProbe(null);
+                    }}
+                    placeholder={IS_WINDOWS ? "例如 C:\\Program Files\\PowerShell\\7\\pwsh.exe" : "例如 /bin/zsh"}
+                    aria-label="自定义 Shell 可执行文件路径"
+                    className="omni-knowledge-model-input h-9 w-full min-w-0 rounded-[8px] px-3 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void probeShell()}
+                    disabled={!basicSettings.shellPath.trim() || shellProbe?.probing}
+                    className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {shellProbe?.probing ? "检测中…" : "检测可用性"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await openDialog({
+                        directory: false,
+                        multiple: false,
+                        title: "选择 Shell 可执行文件",
+                        ...(IS_WINDOWS
+                          ? { filters: [{ name: "Shell", extensions: ["exe", "bat", "cmd", "sh", "bash"] }] }
+                          : {}),
+                      });
+                      if (typeof picked === "string" && picked.trim()) {
+                        onUpdateBasicSettings({ shellMode: "custom", shellPath: picked.trim() });
+                        setShellProbe(null);
+                      }
+                    }}
+                    className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm"
+                  >
+                    选择文件
+                  </button>
+                </div>
+                {!basicSettings.shellPath.trim() ? (
+                  <p className="omni-model-danger-text text-xs" role="status">请填写 Shell 路径，或切回自动检测。</p>
+                ) : null}
+              </>
+            ) : null}
           </div>
         </div>
-        <div className="pl-[136px] flex flex-wrap items-center gap-1.5">
-          <span className="omni-settings-muted text-[11px]">常见示例：</span>
-          {SHELL_EXAMPLES.map((example) => (
-            <button
-              key={example.label}
-              type="button"
-              title={example.path}
-              onClick={() => {
-                onUpdateBasicSettings({ shellPath: example.path });
-                setShellProbe(null);
-              }}
-              className="omni-knowledge-chip omni-knowledge-chip--capability rounded-[8px] px-2 py-0.5 text-[11px] transition-colors"
-            >
-              {example.label}
-            </button>
-          ))}
+        {basicSettings.shellMode === "custom" ? (
+          <div className="pl-[136px] flex flex-wrap items-center gap-1.5">
+            <span className="omni-settings-muted text-[11px]">常见示例：</span>
+            {SHELL_EXAMPLES.map((example) => (
+              <button
+                key={example.label}
+                type="button"
+                title={example.path}
+                onClick={() => {
+                  onUpdateBasicSettings({ shellMode: "custom", shellPath: example.path });
+                  setShellProbe(null);
+                }}
+                className="omni-knowledge-chip omni-knowledge-chip--capability rounded-[8px] px-2 py-0.5 text-[11px] transition-colors"
+              >
+                {example.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="pl-[136px] flex flex-col gap-1.5 text-xs">
+          <p className="omni-settings-muted" role="status" aria-live="polite">
+            {shellStatus.loading
+              ? "正在解析当前 Shell…"
+              : shellStatus.error
+                ? `无法读取 Shell 状态：${shellStatus.error}`
+                : shellStatus.value?.available
+                  ? `当前生效：${shellStatus.value.name}（${shellStatus.value.source === "auto" ? "自动检测" : "自定义"}） · ${shellStatus.value.path} · 参数 ${shellStatus.value.launchArgs}${shellStatus.value.persistentSession ? " · 支持持久会话" : " · 使用单次命令执行"}`
+                  : shellStatus.value?.message || "尚未配置可用的 Shell。"}
+          </p>
+          <p className="omni-settings-muted">
+            「运行 Shell 命令」工具使用此设置。自动检测不会更改权限；自定义模式仅选择解释器，命令拦截、沙箱和写入确认仍按原策略执行。
+          </p>
         </div>
-        <p className="omni-settings-muted pl-[136px] text-xs">
-          「运行 Shell 命令」工具使用的 Shell。留空时 Windows 自动探测 Git-Bash（未命中回落 cmd），macOS/Linux 优先使用用户默认 Shell；
-          指定后按可执行名匹配参数（bash/zsh → -lc，cmd → /C，pwsh → -Command，wsl → --，busybox → sh -c，其余 → -c），
-          可指向 Git-Bash、WSL、MSYS2、Cygwin 或任意自定义 Shell。注意：切换自定义 Shell 不会关闭命令安全校验，
-          高危命令依旧被拦截、修改类操作依旧需要确认。
-        </p>
         {shellProbe && !shellProbe.probing && (
           <p
             className={`omni-${shellProbe.ok ? "model-success" : "model-danger"}-text pl-[136px] text-xs`}

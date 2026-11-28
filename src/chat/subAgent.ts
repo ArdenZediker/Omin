@@ -2,6 +2,7 @@ import type { ChatToolCall, ChatToolParam, Message } from "../adapters/types";
 import { executeChatTurn, type ToolCallOutcome } from "./engine";
 import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
+import type { ExpertTeam } from "../plugins/expertTeams";
 import { canDelegateExpert } from "./expertDelegation";
 import { selectExpertTools } from "./expertTools";
 import { headTailClip } from "./textClip";
@@ -19,7 +20,8 @@ import { headTailClip } from "./textClip";
  *
  * 安全边界：
  * - 工具集 = 白名单/专家声明 ∩ 父运行已启用工具——父会话没启用的子 Agent 也用不了；
- * - 深度守卫：子 Agent 内再发起 agent 调用会被拒绝（MAX_SUB_AGENT_DEPTH=1）；
+ * - 深度守卫：子 Agent 执行工具时拒绝继续调用 agent，保持单层委派；
+ * - 本轮预算：所有普通子 Agent 与专家团成员共用 MAX_SUB_AGENT_DISPATCHES_PER_TURN；
  * - 回填报告超长时截断，保护主循环上下文预算。
  */
 
@@ -41,6 +43,9 @@ export const MAX_SUB_AGENT_DEPTH = 1;
 /** 单次 agent 调用最多并行派发的子任务数（超出引导模型拆分为多次调用）。 */
 export const MAX_SUB_AGENT_BATCH = 5;
 
+/** Total child-agent/team-member dispatches allowed during one parent turn. */
+export const MAX_SUB_AGENT_DISPATCHES_PER_TURN = 5;
+
 /** 子 Agent 报告回填主循环的最大字符数（超出截断，保护主上下文预算）。 */
 export const MAX_SUB_AGENT_OUTPUT_CHARS = 12000;
 
@@ -53,9 +58,12 @@ export type SubAgentTaskSpec = { task: string; expertId?: string; tier?: SubAgen
 /** runSubAgent 的返回：报告文本 + 可选的用量/轮数（ToolCallOutcome.usage/toolRounds 透传）。 */
 export type SubAgentResult = {
   outputText: string;
+  status: "completed" | "failed" | "rejected";
   usage?: { promptTokens: number; completionTokens: number; totalTokens: number; estimated?: boolean };
   toolRounds?: number;
 };
+
+export type SubAgentDispatchBudget = { used: number; max: number };
 
 const SUB_AGENT_RESEARCH_PROMPT = [
   "你是 Omni 的子 Agent（只读调研员），由主 Agent 通过 agent 工具派出，负责完成一个独立、自包含的调研任务。",
@@ -149,6 +157,36 @@ export function parseSubAgentBatchArgs(raw: string): { tasks: SubAgentTaskSpec[]
   return { error: missing };
 }
 
+export type ParsedSubAgentArgs =
+  | { tasks: SubAgentTaskSpec[] }
+  | { teamId: string; memberIds: string[]; task: string }
+  | { error: string };
+
+/** Parse a single explicit team dispatch; team/member authorization is rechecked at execution. */
+export function parseSubAgentArgs(raw: string): ParsedSubAgentArgs {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return parseSubAgentBatchArgs(raw);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parseSubAgentBatchArgs(raw);
+  const record = parsed as Record<string, unknown>;
+  if (record.teamId === undefined) return parseSubAgentBatchArgs(raw);
+  const teamId = typeof record.teamId === "string" ? record.teamId.trim() : "";
+  const task = typeof record.task === "string" ? record.task.trim() : "";
+  const memberIds = Array.isArray(record.memberIds)
+    ? [...new Set(record.memberIds.filter((value): value is string => typeof value === "string").map((value) => value.trim()).filter(Boolean))]
+    : [];
+  if (!teamId || !task || memberIds.length === 0) {
+    return { error: "专家团派遣需要提供 teamId、task 和至少一个 memberIds 成员 id。" };
+  }
+  if (record.tasks !== undefined || record.expertId !== undefined) {
+    return { error: "专家团派遣不能与 tasks 批量或 expertId 单专家参数同时使用。" };
+  }
+  return { teamId, memberIds, task };
+}
+
 /** 过滤出子 Agent 可用工具：只读白名单 ∩ 父运行已启用工具（MCP 与写类工具一律排除）。 */
 export function filterSubAgentTools(parentTools: ChatToolParam[]): ChatToolParam[] {
   const whitelist = new Set<string>(SUB_AGENT_TOOL_IDS);
@@ -205,6 +243,11 @@ export type SubAgentRunContext = {
   capableModel?: string;
   /** 轻量档模型（通用只读调研 / tier=fast）。留空回落 capableModel → model。 */
   fastModel?: string;
+  /** Shared mutable budget created once for the parent turn. */
+  dispatchBudget: SubAgentDispatchBudget;
+  /** Only the team explicitly selected for this parent turn may be dispatched. */
+  selectedExpertTeam?: ExpertTeam | null;
+  runExpertTeam?: (teamId: string, memberIds: string[], task: string) => Promise<{ outputText: string; status: "completed" | "failed" }>;
   project?: Project | null;
   /** 父运行的完整工具声明集（runSubAgent 内部按白名单或专家声明过滤） */
   tools: ChatToolParam[];
@@ -255,7 +298,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
   if (expertId && context.resolveExpert) {
     const resolved = context.resolveExpert(expertId);
     if (!resolved || resolved.kind !== "expert") {
-      return { outputText: `专家「${expertId}」不存在或不是有效的专家定义，请改用通用只读调研（省略 expertId）。` };
+      return { status: "rejected", outputText: `专家「${expertId}」不存在或不是有效的专家定义，请改用通用只读调研（省略 expertId）。` };
     }
     // 委派准入：默认只放行**当前项目绑定**的专家（手动 @专家 不走这条路径）。
     // 拒绝时把原因说清楚，避免模型换个 id 反复重试。
@@ -267,6 +310,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
       })
     ) {
       return {
+        status: "rejected",
         outputText:
           `专家「${expertId}」未绑定到当前项目，无法委派。` +
           "请改用通用只读调研（省略 expertId），或让用户在项目设置里绑定该专家。",
@@ -292,6 +336,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
     tools = filterSubAgentTools(context.tools);
     if (tools.length === 0) {
       return {
+        status: "rejected",
         outputText:
           "子 Agent 无可用工具：当前会话未启用任何只读工具（list_files/read_file/search_files/web_search 等），无法委派任务。",
       };
@@ -319,7 +364,9 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
           systemPrompt,
           project: project ?? null,
           tools,
-          executeToolCall,
+          executeToolCall: (toolCall) => toolCall.name === "agent"
+            ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前任务内完成并汇报。")
+            : executeToolCall(toolCall),
           onToolStep,
           // 子 Agent 保持精简：无知识检索、无记忆/摘要抽取、无结构化输出协议
           enableKnowledgeContext: false,
@@ -332,8 +379,8 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
 
     const report = result.content?.trim() || "";
     if (!report) {
-      onToolStep?.({ type: "action", label: "子Agent完成", title: "Sub Agent", icon: "Bot", detail: "未返回有效报告" });
-      return { outputText: "子 Agent 未返回有效报告，请直接自行完成该子任务。" };
+      onToolStep?.({ type: "action", label: "子Agent失败", title: "Sub Agent", icon: "Bot", detail: "未返回有效报告" });
+      return { status: "failed", outputText: "子 Agent 未返回有效报告，请直接自行完成该子任务。" };
     }
     const rounds = typeof result.toolRounds === "number" ? result.toolRounds : 0;
     onToolStep?.({
@@ -344,6 +391,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
       detail: `${rounds} 轮工具调用，报告 ${truncateSubAgentOutput(report).length} 字符`,
     });
     return {
+      status: "completed",
       outputText: `子 Agent 报告（${rounds} 轮工具调用）：\n\n${truncateSubAgentOutput(report)}`,
       // 子 Agent 用量并入主会话统计：token 累加 + estimated 徽标透传
       usage: {
@@ -358,7 +406,15 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
     }
+    onToolStep?.({
+      type: "action",
+      label: "子Agent失败",
+      title: expert?.name ?? "Sub Agent",
+      icon: "Bot",
+      detail: error instanceof Error ? error.message : String(error),
+    });
     return {
+      status: "failed",
       outputText: `子 Agent 执行失败：${error instanceof Error ? error.message : String(error)}。请直接自行完成该子任务。`,
     };
   }
@@ -374,15 +430,42 @@ export async function runSubAgent(options: {
   context: SubAgentRunContext;
 }): Promise<SubAgentResult> {
   const { args, context } = options;
-  if (activeSubAgentRuns >= MAX_SUB_AGENT_DEPTH) {
-    return { outputText: "嵌套调用被拒绝：子 Agent 内不能再派出子 Agent。请直接完成调研并汇报。" };
+  const parsed = parseSubAgentArgs(args);
+  if ("error" in parsed) {
+    return { status: "rejected", outputText: parsed.error };
   }
 
-  const parsed = parseSubAgentBatchArgs(args);
-  if ("error" in parsed) {
-    return { outputText: parsed.error };
+  if ("teamId" in parsed) {
+    const team = context.selectedExpertTeam;
+    if (!team || team.id !== parsed.teamId) {
+      return { status: "rejected", outputText: "专家团派遣被拒绝：只能调用本轮用户已选择的专家团。" };
+    }
+    const validMemberIds = new Set(team.members.map((member) => member.id));
+    const invalidMember = parsed.memberIds.find((memberId) => !validMemberIds.has(memberId));
+    if (invalidMember) {
+      return { status: "rejected", outputText: `专家团派遣被拒绝：成员 ${invalidMember} 不属于当前团队。` };
+    }
+    if (!context.runExpertTeam) {
+      return { status: "rejected", outputText: "专家团运行器尚未就绪，本次未派遣成员。" };
+    }
+    const available = context.dispatchBudget.max - context.dispatchBudget.used;
+    if (parsed.memberIds.length > available) {
+      return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次需要 ${parsed.memberIds.length} 个。` };
+    }
+    context.dispatchBudget.used += parsed.memberIds.length;
+    try {
+      return await context.runExpertTeam(parsed.teamId, parsed.memberIds, parsed.task);
+    } catch (error) {
+      return { status: "failed", outputText: `专家团运行失败：${error instanceof Error ? error.message : String(error)}。本轮结果不完整，请检查团队运行记录。` };
+    }
   }
+
   const specs = parsed.tasks;
+  const available = context.dispatchBudget.max - context.dispatchBudget.used;
+  if (specs.length > available) {
+    return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次需要 ${specs.length} 个。请基于已有结果继续，或明确告知用户预算已用尽。` };
+  }
+  context.dispatchBudget.used += specs.length;
 
   // 深度计数按批量整体预留：嵌套的 agent 调用（内层 runSubAgent）会被拒绝
   activeSubAgentRuns += specs.length;
@@ -409,18 +492,21 @@ export async function runSubAgent(options: {
       if (typeof result.toolRounds === "number") {
         toolRounds += result.toolRounds;
       }
-      return `## 子任务 ${index + 1}：${summarizeTask(specs[index].task)}\n\n${result.outputText}`;
+      const status = result.status === "completed" ? "成功" : result.status === "rejected" ? "已拒绝" : "失败";
+      return `## 子任务 ${index + 1}：${summarizeTask(specs[index].task)}（${status}）\n\n${result.outputText}`;
     });
 
+    const failedCount = results.filter((result) => result.status !== "completed").length;
     context.onToolStep?.({
       type: "action",
-      label: "子Agent完成",
+      label: failedCount === 0 ? "子Agent完成" : "子Agent部分失败",
       title: "Sub Agent",
       icon: "Bot",
-      detail: `${specs.length} 个并行子任务完成（共 ${toolRounds} 轮工具调用）`,
+      detail: `${specs.length - failedCount}/${specs.length} 个并行子任务成功（共 ${toolRounds} 轮工具调用）`,
     });
 
     return {
+      status: results.every((result) => result.status === "completed") ? "completed" : "failed",
       outputText: sections.join("\n\n---\n\n"),
       usage: { promptTokens, completionTokens, totalTokens, estimated },
       toolRounds,
@@ -434,13 +520,10 @@ export async function runSubAgent(options: {
 export async function runExpertTeamMembers(options: {
   tasks: Array<SubAgentTaskSpec & { memberId: string; memberName: string; role: string }>;
   context: SubAgentRunContext;
-}): Promise<Array<{ memberId: string; memberName: string; expertId: string; outputText: string }>> {
+}): Promise<Array<{ memberId: string; memberName: string; expertId: string; outputText: string; status: "completed" | "failed" }>> {
   const { tasks, context } = options;
   if (tasks.length === 0 || tasks.length > MAX_SUB_AGENT_BATCH) {
     throw new Error(`专家团成员数量必须在 1 到 ${MAX_SUB_AGENT_BATCH} 之间`);
-  }
-  if (activeSubAgentRuns >= MAX_SUB_AGENT_DEPTH) {
-    throw new Error("当前已有子 Agent 调度，不能在嵌套运行中启动专家团");
   }
   if (tasks.some((task) => !task.expertId)) {
     throw new Error("专家团成员必须绑定有效专家档案");
@@ -464,6 +547,7 @@ export async function runExpertTeamMembers(options: {
         memberName: task.memberName,
         expertId: task.expertId!,
         outputText: result.outputText,
+        status: result.status === "completed" ? "completed" as const : "failed" as const,
       };
     }));
     return results;

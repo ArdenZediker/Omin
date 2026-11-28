@@ -11,7 +11,8 @@ import { runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
 import { buildAttachmentContext } from "../chat/attachmentContext";
-import { runExpertTeamMembers, runSubAgent, type SubAgentRunContext } from "../chat/subAgent";
+import { MAX_SUB_AGENT_DISPATCHES_PER_TURN, runExpertTeamMembers, runSubAgent, type SubAgentRunContext } from "../chat/subAgent";
+import { formatExpertTeamReports, runExpertTeamRound } from "../chat/expertTeamRuntime";
 import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
@@ -964,6 +965,7 @@ export function useChatRuntime({
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
         subAgentContextRef.current = {
           model: executionModel,
+          dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
@@ -974,6 +976,9 @@ export function useChatRuntime({
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
         };
+        const turnSubAgentContext = subAgentContextRef.current;
+        turnSubAgentContext.executeToolCall = (toolCall) =>
+          executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext);
         const taskResult = await executeTask({
           model: executionModel,
           onTaskState: (task) => persistTaskState(task, sessionId),
@@ -986,7 +991,7 @@ export function useChatRuntime({
           enabledToolDescriptions: resolvedToolDescriptions,
           knowledgeCollectionId,
           tools: runTools,
-          executeToolCall,
+          executeToolCall: (toolCall) => executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext),
           onChunk: (chunk) => {
             if (!isCurrentSessionRun(sessionId, runId, abortController)) {
               return;
@@ -1219,10 +1224,12 @@ export function useChatRuntime({
       allowedConnectorIds?: string[],
       /** 该次运行所属专家的技能边界；必须随调用传入，避免后台任务串用 UI 当前专家。 */
       allowedSkillIds?: readonly string[],
+      /** Bind agent dispatch to the originating turn instead of the shared latest-run ref. */
+      runSubAgentContext?: SubAgentRunContext,
     ): Promise<string | ToolCallOutcome> => {
       // 子 Agent 调度：主模型发起 agent 调用 → 独立上下文 + 只读白名单跑一轮子任务
       if (toolCall.name === "agent") {
-        const context = subAgentContextRef.current;
+        const context = runSubAgentContext ?? subAgentContextRef.current;
         if (!context) {
           return "子 Agent 不可用：当前没有正在运行的对话任务上下文";
         }
@@ -1269,6 +1276,7 @@ export function useChatRuntime({
       /** 该次运行所属项目的连接器白名单，原样透传给 executeToolCall 的 MCP 校验。 */
       allowedConnectorIds?: string[],
       allowedSkillIds?: readonly string[],
+      runSubAgentContext?: SubAgentRunContext,
     ) =>
       async (toolCall: ChatToolCall): Promise<string | ToolCallOutcome> => {
         const command = toolCallNameToCommand(toolCall.name);
@@ -1299,7 +1307,7 @@ export function useChatRuntime({
           workspaceWriteOwnerRef.current.set(wsKey, liveTaskId);
           const prev = workspaceWriteQueueRef.current.get(wsKey) ?? Promise.resolve();
           const run = prev
-            .then(() => executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds))
+            .then(() => executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext))
             .finally(() => {
               if (workspaceWriteOwnerRef.current.get(wsKey) === liveTaskId) {
                 workspaceWriteOwnerRef.current.delete(wsKey);
@@ -1308,7 +1316,7 @@ export function useChatRuntime({
           workspaceWriteQueueRef.current.set(wsKey, run);
           return run;
         }
-        return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds);
+        return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext);
       },
     [executeToolCall, requestConfirmation]
   );
@@ -1390,6 +1398,7 @@ export function useChatRuntime({
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
         subAgentContextRef.current = {
           model: resolvedModelId,
+          dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
@@ -1400,6 +1409,15 @@ export function useChatRuntime({
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
         };
+        const turnSubAgentContext = subAgentContextRef.current;
+        turnSubAgentContext.executeToolCall = makeTaskToolExecutor(
+          session.id,
+          taskId,
+          taskWs,
+          targetProject?.allowedConnectorIds,
+          undefined,
+          turnSubAgentContext,
+        );
 
         const taskResult = await executeInputTask({
           input: content,
@@ -1436,7 +1454,7 @@ export function useChatRuntime({
           onToolStep: handleToolStep,
           executeTool,
           tools: runTools,
-          executeToolCall: makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds),
+          executeToolCall: makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, undefined, turnSubAgentContext),
         });
 
         if (!isCurrentSessionRun(session.id, runId, abortController)) {
@@ -1815,6 +1833,7 @@ export function useChatRuntime({
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
         subAgentContextRef.current = {
           model: executionModel,
+          dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
@@ -1830,32 +1849,80 @@ export function useChatRuntime({
           ),
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
+          selectedExpertTeam: activeExpertTeam,
         };
-        if (activeExpertTeam && ENABLE_AGENT_HOST_TURNS && subAgentContextRef.current) {
-          const teamSubAgentContext = subAgentContextRef.current;
-          teamSubAgentContext.runPersistentExpert = async ({ expert, task, model, systemPrompt, tools, signal, onToolStep }) => {
-            const member = activeExpertTeam.members.find((entry) => entry.expertId === expert.id);
-            if (!member) throw new Error(`专家「${expert.name}」不属于当前专家团`);
-            const result = await runAgentHostTurn({
-              omniSessionId: `expert-team:${activeExpertTeam.id}:${member.id}`,
-              cwd: taskWs,
-              title: `${activeExpertTeam.name} · ${member.name}`,
-              history: [],
-              prompt: task,
-              modelId: model,
-              system: systemPrompt,
-              tools,
-              executeClientToolCall: teamSubAgentContext.executeToolCall,
-              signal,
-              onToolStep,
+        const turnSubAgentContext = subAgentContextRef.current;
+        turnSubAgentContext.executeToolCall = makeTaskToolExecutor(
+          sessionId,
+          taskId,
+          taskWs,
+          activeProject?.allowedConnectorIds,
+          activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
+          turnSubAgentContext,
+        );
+        if (activeExpertTeam) {
+          const teamSubAgentContext = turnSubAgentContext;
+          teamSubAgentContext.runExpertTeam = async (teamId, memberIds, task) => {
+            if (teamId !== activeExpertTeam.id) throw new Error("只能运行本轮已选择的专家团");
+            const selectedMembers = activeExpertTeam.members.filter((member) => memberIds.includes(member.id));
+            const memberExpertIds = selectedMembers.map((member) => member.expertId);
+            const teamContext: SubAgentRunContext = {
+              ...teamSubAgentContext,
+              allowAnyExpertDelegation: true,
+              project: teamSubAgentContext.project
+                ? { ...teamSubAgentContext.project, boundExpertIds: [...new Set([...(teamSubAgentContext.project.boundExpertIds ?? []), ...memberExpertIds])] }
+                : teamSubAgentContext.project,
+            };
+            const result = await runExpertTeamRound({
+              team: activeExpertTeam,
+              sessionId: sessionId ?? "draft-session",
+              task,
+              memberIds,
+              signal: abortController.signal,
+              runMembers: (memberTask, selectedMemberIds) => runExpertTeamMembers({
+                tasks: selectedMembers.filter((member) => selectedMemberIds.includes(member.id)).map((member) => ({
+                  memberId: member.id,
+                  memberName: member.name,
+                  role: member.role,
+                  expertId: member.expertId,
+                  task: memberTask,
+                  tier: "capable" as const,
+                })),
+                context: teamContext,
+              }),
             });
             return {
-              content: result.content,
-              usage: result.usage,
-              estimated: result.estimated,
-              toolRounds: result.toolRounds,
+              status: result.run.status === "completed" ? "completed" : "failed",
+              outputText: formatExpertTeamReports(activeExpertTeam, result.reports),
             };
           };
+          if (ENABLE_AGENT_HOST_TURNS) {
+            teamSubAgentContext.runPersistentExpert = async ({ expert, task, model, systemPrompt, tools, signal, onToolStep }) => {
+              const member = activeExpertTeam.members.find((entry) => entry.expertId === expert.id);
+              if (!member) throw new Error(`专家「${expert.name}」不属于当前专家团`);
+              const result = await runAgentHostTurn({
+                omniSessionId: `expert-team:${activeExpertTeam.id}:${member.id}`,
+                cwd: taskWs,
+                title: `${activeExpertTeam.name} · ${member.name}`,
+                history: [],
+                prompt: task,
+                modelId: model,
+                system: systemPrompt,
+                tools,
+                executeClientToolCall: (toolCall) => toolCall.name === "agent"
+                  ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前成员任务内完成并汇报。")
+                  : teamSubAgentContext.executeToolCall(toolCall),
+                signal,
+                onToolStep,
+              });
+              return {
+                content: result.content,
+                usage: result.usage,
+                estimated: result.estimated,
+                toolRounds: result.toolRounds,
+              };
+            };
+          }
         }
         const taskResult = await executeInputTask({
           input: content,
@@ -1893,28 +1960,6 @@ export function useChatRuntime({
           selectedExpert,
           selectedExpertTeam: activeExpertTeam,
           sessionId: sessionId ?? "draft-session",
-          runTeamMembers: async (team, task) => {
-            const context = subAgentContextRef.current;
-            if (!context) throw new Error("子 Agent 上下文尚未就绪");
-            const memberExpertIds = team.members.map((member) => member.expertId);
-            return runExpertTeamMembers({
-              tasks: team.members.map((member) => ({
-                memberId: member.id,
-                memberName: member.name,
-                role: member.role,
-                expertId: member.expertId,
-                task,
-                tier: "capable" as const,
-              })),
-              context: {
-                ...context,
-                allowAnyExpertDelegation: true,
-                project: context.project
-                  ? { ...context.project, boundExpertIds: [...new Set([...(context.project.boundExpertIds ?? []), ...memberExpertIds])] }
-                  : context.project,
-              },
-            });
-          },
           selectedMode,
           onChunk: (chunk) => {
             if (!isCurrentSessionRun(sessionId, runId, abortController)) {
@@ -1943,6 +1988,7 @@ export function useChatRuntime({
             taskWs,
             activeProject?.allowedConnectorIds,
             activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
+            turnSubAgentContext,
           ),
           enabledSkillIds: activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
           agentHost: agentHostOptions,

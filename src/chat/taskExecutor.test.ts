@@ -183,6 +183,39 @@ describe("executeInputTask 知识库上下文", () => {
   });
 });
 
+describe("executeInputTask 专家团按需派遣", () => {
+  beforeEach(() => {
+    mockedTurn.mockClear();
+  });
+
+  it("选中团队只向主模型提供成员名册，不在主模型回复前自动运行成员", async () => {
+    const team = {
+      id: "release-review",
+      name: "发布评审团",
+      description: "核查发布风险",
+      members: [
+        { id: "security", expertId: "security-review", name: "安全评审", role: "检查权限与数据风险" },
+        { id: "writer", expertId: "writer", name: "文案校对", role: "校对发布说明" },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    await executeInputTask({
+      input: "你好",
+      currentMessages: [],
+      model: "gpt-test",
+      selectedExpertTeam: team,
+      executeTool: vi.fn(async () => undefined),
+    });
+
+    expect(mockedTurn).toHaveBeenCalledOnce();
+    expect(String(mockedTurn.mock.calls[0][0].systemPrompt)).toContain("teamId=release-review");
+    expect(String(mockedTurn.mock.calls[0][0].systemPrompt)).toContain("security: 安全评审");
+    expect(String(mockedTurn.mock.calls[0][0].systemPrompt)).toContain("简单问题直接回答");
+  });
+});
+
 describe("真实任务阶段的失败和取消", () => {
   it("模型中断时，任务终态快照保留已经流出的文字、思考和工具步骤", async () => {
     const onTaskState = vi.fn();

@@ -581,8 +581,12 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "Use it to offload multi-step investigations or specialist work so the main context stays lean. " +
       "Model tier: by default an expert delegation uses the 'capable' model and a generic read-only research uses the lightweight 'fast' model; " +
       "you can override per subtask with tier:'fast' or tier:'capable' in the task object. " +
+      "Dispatch only when a task is multi-step, independently verifiable, and delegation is worth the extra latency/cost; answer simple questions yourself. " +
       "For several INDEPENDENT subtasks, dispatch them in ONE call via the tasks array (max 5) — they run in parallel and you receive one combined report; " +
-      "the single-task {task, expertId, tier} form also works.",
+      "the single-task {task, expertId, tier} form also works. " +
+      "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
+      "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
+      "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
     parameters: {
       type: "object",
       properties: {
@@ -599,6 +603,15 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
           enum: ["fast", "capable"],
           description:
             "Model tier for this subtask: 'fast' (lightweight, low-cost — for quick read-only research) or 'capable' (stronger — for expert delegation / complex work). Omit to auto-route (expert → capable, generic research → fast).",
+        },
+        teamId: {
+          type: "string",
+          description: "Only the expert team explicitly selected for this conversation turn; use with memberIds and task.",
+        },
+        memberIds: {
+          type: "array",
+          description: "IDs of the relevant members from the currently selected team. Keep the selection narrow; at least one member is required with teamId.",
+          items: { type: "string" },
         },
         tasks: {
           type: "array",

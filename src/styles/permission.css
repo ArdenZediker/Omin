@@ -169,6 +169,34 @@
   background: color-mix(in srgb, var(--omni-app-text) 8%, var(--omni-panel-bg));
 }
 
+.permission-mode-selector__sandbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--omni-panel-border);
+}
+
+.permission-mode-selector__sandbox-label {
+  color: var(--omni-app-muted);
+  font-size: 12px;
+}
+
+.permission-mode-selector__sandbox-value {
+  color: var(--omni-app-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.permission-mode-selector__sandbox-hint {
+  grid-column: 1 / -1;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .permission-mode-selector__track {
   background: color-mix(in srgb, var(--omni-app-muted) 30%, var(--omni-panel-bg));
 }

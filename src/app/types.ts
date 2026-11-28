@@ -2,6 +2,7 @@ export type ViewMode = "chat" | "knowledge";
 export type MinimizeBehavior = "taskbar" | "compact";
 export type WindowPositionMode = "center" | "remember";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+export type ShellMode = "auto" | "custom";
 
 export type BasicSettings = {
   autoLaunch: boolean;
@@ -15,7 +16,9 @@ export type BasicSettings = {
   switchPreviousModelShortcut: string;
   /** 全局「默认工作空间」：未单独配置工作目录的项目/任务会话自动共用此目录 */
   defaultWorkspacePath: string;
-  /** 自定义 Shell 可执行文件路径（/bash 工具）。留空时 Windows 自动探测 Git-Bash，未命中回落 cmd /C；macOS/Linux 用系统 sh */
+  /** 命令执行 Shell 的自动/自定义模式；旧配置会按 shellPath 自动迁移。 */
+  shellMode: ShellMode;
+  /** 自定义 Shell 可执行文件路径；自动模式下为空。 */
   shellPath: string;
   /** WorkDSH 文件权限策略：只读 / 工作区写入 / 完全访问。 */
   sandboxMode: SandboxMode;

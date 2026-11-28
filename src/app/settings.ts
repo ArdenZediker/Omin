@@ -360,6 +360,12 @@ type LegacyBasicSettings = BasicSettings & {
 
 export function normalizeBasicSettings(settings: LegacyBasicSettings): BasicSettings {
   const { settingsWindowWidth: _settingsWindowWidth, settingsWindowHeight: _settingsWindowHeight, ...normalized } = settings;
+  const shellMode: BasicSettings["shellMode"] =
+    normalized.shellPath?.trim()
+      ? "custom"
+      : normalized.shellMode === "custom"
+        ? "custom"
+        : "auto";
   const sandboxMode: BasicSettings["sandboxMode"] =
     normalized.sandboxMode === "read-only" ||
     normalized.sandboxMode === "workspace-write" ||
@@ -372,6 +378,7 @@ export function normalizeBasicSettings(settings: LegacyBasicSettings): BasicSett
         : DEFAULT_BASIC_SETTINGS.sandboxMode;
   return {
     ...normalized,
+    shellMode,
     sandboxMode,
     sandboxEnabled: sandboxMode !== "danger-full-access",
   };

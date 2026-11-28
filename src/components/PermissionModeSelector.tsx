@@ -1,14 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Shield, ShieldCheck } from "lucide-react";
 import { getPermissionMode, isFullAccess, setPermissionMode, subscribePermissionMode, type PermissionMode } from "../chat/permissionMode";
+import type { BasicSettings } from "../app/types";
+import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
+import { loadBasicSettings } from "../app/settingsStore";
 
 const MODE_LABELS: Record<PermissionMode, string> = {
-  default: "默认权限",
-  "full-access": "完全访问",
+  default: "按需确认",
+  "full-access": "跳过确认",
+};
+
+const SANDBOX_LABELS: Record<BasicSettings["sandboxMode"], string> = {
+  "read-only": "只读",
+  "workspace-write": "工作区写入",
+  "danger-full-access": "文件完全访问",
 };
 
 export default function PermissionModeSelector({ openSignal }: { openSignal?: number }) {
   const [mode, setModeState] = useState<PermissionMode>(getPermissionMode);
+  const [sandboxMode, setSandboxMode] = useState<BasicSettings["sandboxMode"]>(() =>
+    loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).sandboxMode
+  );
   const [isOpen, setIsOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -22,6 +34,15 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
     return subscribePermissionMode((next) => {
       setModeState(next);
     });
+  }, []);
+
+  useEffect(() => {
+    const syncSandboxMode = (event?: StorageEvent) => {
+      if (event && event.key !== BASIC_SETTINGS_STORAGE_KEY) return;
+      setSandboxMode(loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).sandboxMode);
+    };
+    window.addEventListener("storage", syncSandboxMode);
+    return () => window.removeEventListener("storage", syncSandboxMode);
   }, []);
 
   useEffect(() => {
@@ -62,18 +83,18 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
       {isOpen && (
         <div className="permission-mode-selector__panel animate-fade-in">
           <div className="permission-mode-selector__header">
-            <span className="permission-mode-selector__title">权限控制</span>
+            <span className="permission-mode-selector__title">操作确认</span>
             <span className="permission-mode-selector__badge">{MODE_LABELS[mode]}</span>
           </div>
 
           <p className="permission-mode-selector__desc">
             {fullAccess
-              ? "当前会跳过确认弹窗；文件写入范围仍由设置中的文件权限（沙箱）决定。"
-              : "危险或写入操作会请求你的允许；文件写入范围由设置中的文件权限（沙箱）决定。"}
+              ? "本次运行中，危险或写入操作将跳过确认；文件访问范围仍由下方的文件沙箱决定。"
+              : "危险或写入操作会请求确认；文件访问范围由下方的文件沙箱决定。"}
           </p>
 
           <label className="permission-mode-selector__row">
-            <span className="permission-mode-selector__label">允许完全访问</span>
+            <span className="permission-mode-selector__label">允许跳过操作确认</span>
             <span className="permission-mode-selector__toggle">
               <input
                 type="checkbox"
@@ -87,8 +108,14 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
             </span>
           </label>
 
+          <div className="permission-mode-selector__sandbox" aria-label="当前文件沙箱">
+            <span className="permission-mode-selector__sandbox-label">文件访问范围</span>
+            <span className="permission-mode-selector__sandbox-value">{SANDBOX_LABELS[sandboxMode]}</span>
+            <span className="permission-mode-selector__sandbox-hint">在设置页的「文件权限（沙箱）」中修改</span>
+          </div>
+
           <p className="permission-mode-selector__hint">
-            {fullAccess ? "谨慎使用：误操作风险更高。" : "可随时切换以批量执行可信操作。"}
+            {fullAccess ? "跳过确认会影响当前应用运行期间的操作，重启后恢复默认。" : "按需确认模式会在需要授权时暂停并等待你的决定。"}
           </p>
         </div>
       )}

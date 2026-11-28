@@ -5,6 +5,8 @@ import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import { BUILTIN_SESSION_STATE_KEY } from "../chat/builtinCommandState";
 import { modelRegistry } from "../adapters/registry";
 import type { ExpertTeam } from "../plugins/expertTeams";
+import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
+import { setPermissionMode } from "../chat/permissionMode";
 
 const knowledgeCollections: KnowledgeCollection[] = [
   {
@@ -44,6 +46,8 @@ function renderChatInput(
 describe("ChatInput", () => {
   beforeEach(() => {
     localStorage.removeItem(BUILTIN_SESSION_STATE_KEY);
+    localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY);
+    setPermissionMode("default");
   });
 
   it("点击编辑区右侧空白时仍然聚焦输入框", () => {
@@ -60,7 +64,7 @@ describe("ChatInput", () => {
   it("首次显示输入区时权限和模型卡片保持关闭", () => {
     renderChatInput(vi.fn(), [], "gpt-4o");
 
-    expect(screen.queryByText("权限控制")).not.toBeInTheDocument();
+    expect(screen.queryByText("操作确认")).not.toBeInTheDocument();
     expect(document.querySelector(".model-selector__dropdown")).not.toBeInTheDocument();
   });
 
@@ -190,8 +194,28 @@ describe("ChatInput", () => {
     fireEvent.change(textarea, { target: { value: "/per", selectionStart: 4 } });
     fireEvent.click(screen.getByRole("option", { name: /\/权限/ }));
 
-    expect(screen.getByText("权限控制")).toBeInTheDocument();
+    expect(screen.getByText("操作确认")).toBeInTheDocument();
     expect(textarea).toHaveValue("");
+  });
+
+  it("操作确认面板区分确认方式与文件沙箱，并同步设置变化", () => {
+    localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, JSON.stringify({ sandboxMode: "read-only" }));
+    renderChatInput();
+
+    fireEvent.click(screen.getByRole("button", { name: /按需确认/ }));
+
+    expect(screen.getByText("危险或写入操作会请求确认；文件访问范围由下方的文件沙箱决定。")).toBeInTheDocument();
+    expect(screen.getByText("文件访问范围")).toBeInTheDocument();
+    expect(screen.getByText("只读")).toBeInTheDocument();
+
+    const nextSettings = JSON.stringify({ sandboxMode: "workspace-write" });
+    localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, nextSettings);
+    fireEvent(window, new StorageEvent("storage", {
+      key: BASIC_SETTINGS_STORAGE_KEY,
+      newValue: nextSettings,
+    }));
+
+    expect(screen.getByText("工作区写入")).toBeInTheDocument();
   });
 
   it("压缩指令会调用真实压缩流程并替换当前会话消息", async () => {

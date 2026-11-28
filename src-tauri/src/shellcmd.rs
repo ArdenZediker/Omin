@@ -217,6 +217,134 @@ fn resolve_custom_shell(shell_path: Option<&str>) -> Result<Option<(String, Stri
     Ok(Some((p.to_string(), stem)))
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellStatus {
+    pub available: bool,
+    pub name: String,
+    pub path: String,
+    pub launch_args: String,
+    pub source: String,
+    pub persistent_session: bool,
+    pub message: String,
+}
+
+fn shell_launch_args(stem: &str) -> &'static str {
+    let name = stem.to_ascii_lowercase();
+    if name == "cmd" || name == "cmd.exe" {
+        "/C"
+    } else if name == "wsl" || name == "wsl.exe" {
+        "--"
+    } else if name == "busybox" {
+        "sh -c"
+    } else if name == "pwsh" || name.contains("powershell") {
+        "-NoLogo -Command"
+    } else if name.contains("bash") || name.contains("zsh") {
+        "-lc"
+    } else {
+        "-c"
+    }
+}
+
+fn shell_status_for(path: String, stem: String, source: &str) -> ShellStatus {
+    let normalized = stem.to_ascii_lowercase();
+    let persistent_session = normalized.contains("bash") || normalized.contains("zsh");
+    let launch_args = if persistent_session {
+        "-lc（单次命令） / -l -i（持久会话）"
+    } else {
+        shell_launch_args(&stem)
+    };
+    let name = if normalized == "pwsh" || normalized.contains("powershell") {
+        "PowerShell".to_string()
+    } else if normalized.contains("bash") {
+        if source == "auto" {
+            "Git Bash".to_string()
+        } else {
+            "Bash".to_string()
+        }
+    } else if normalized == "cmd" {
+        "Command Prompt".to_string()
+    } else if normalized == "wsl" {
+        "WSL".to_string()
+    } else if normalized.contains("zsh") {
+        "Zsh".to_string()
+    } else if normalized == "sh" {
+        "POSIX Shell".to_string()
+    } else {
+        stem.clone()
+    };
+    ShellStatus {
+        available: true,
+        name: if name.is_empty() {
+            "Shell".to_string()
+        } else {
+            name
+        },
+        path,
+        launch_args: launch_args.to_string(),
+        source: source.to_string(),
+        persistent_session,
+        message: if persistent_session {
+            "Shell 可用，支持持久会话。".to_string()
+        } else {
+            "Shell 可用，命令将逐条启动；持久会话仅支持 Bash/Zsh。".to_string()
+        },
+    }
+}
+
+fn unavailable_shell_status(path: String, source: &str, message: String) -> ShellStatus {
+    ShellStatus {
+        available: false,
+        name: "未就绪".to_string(),
+        path,
+        launch_args: String::new(),
+        source: source.to_string(),
+        persistent_session: false,
+        message,
+    }
+}
+
+fn resolve_shell_status(shell_path: Option<&str>) -> ShellStatus {
+    if let Some(path) = shell_path.map(str::trim).filter(|path| !path.is_empty()) {
+        match resolve_custom_shell(Some(path)) {
+            Ok(Some((path, stem))) => return shell_status_for(path, stem, "custom"),
+            Ok(None) => unreachable!("non-empty custom shell path"),
+            Err(message) => return unavailable_shell_status(path.to_string(), "custom", message),
+        }
+    }
+
+    #[cfg(windows)]
+    let automatic = detect_git_bash()
+        .map(|path| (path, "bash".to_string()))
+        .unwrap_or_else(|| ("cmd.exe".to_string(), "cmd".to_string()));
+
+    #[cfg(not(windows))]
+    let automatic = {
+        let fallback = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/sh"
+        };
+        let path = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| std::path::Path::new(shell).is_file())
+            .unwrap_or_else(|| fallback.to_string());
+        let stem = std::path::Path::new(&path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("sh")
+            .to_string();
+        (path, stem)
+    };
+
+    shell_status_for(automatic.0, automatic.1, "auto")
+}
+
+#[tauri::command]
+pub(crate) fn get_shell_status(shell_path: Option<String>) -> ShellStatus {
+    resolve_shell_status(shell_path.as_deref())
+}
+
 /// 构造系统 shell 包装命令。
 /// 优先级：设置里的自定义 Shell 路径 > Windows 自动探测 Git-Bash > 系统默认。
 /// Windows 自动探测未命中时回落 `cmd /C`，用 `raw_arg` **原样**传命令字符串
@@ -506,13 +634,13 @@ pub(crate) async fn execute_command(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectShellResult {
-    /// 是否检测通过（文件存在且 `--version` 正常返回）。
+    /// 是否检测通过（路径存在且对应 Shell 探测成功）。
     pub ok: bool,
     /// Shell 自报的版本信息（或失败原因），供设置页展示。
     pub output: String,
 }
 
-/// 检测自定义 Shell 可用性：执行 `{path} --version`（8s 超时），供设置页「检测可用性」按钮。
+/// 按 Shell 类型运行无副作用探测命令（8s 超时），供设置页「检测可用性」按钮。
 /// 注意：仅做可用性探测，不改变任何安全策略——黑名单/确认门/工作目录锁定不受 Shell 类型影响。
 #[tauri::command]
 pub(crate) async fn detect_shell(path: String) -> Result<DetectShellResult, String> {
@@ -528,9 +656,37 @@ pub(crate) async fn detect_shell(path: String) -> Result<DetectShellResult, Stri
     }
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = Command::new(&p);
-        cmd.arg("--version")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let stem = std::path::Path::new(&p)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        #[cfg(windows)]
+        if stem == "cmd" {
+            cmd.args(["/C", "ver"]);
+        } else if stem == "wsl" {
+            cmd.arg("--status");
+        } else if stem == "busybox" {
+            cmd.args(["sh", "-c", "printf 'Shell 可用'"]);
+        } else if stem == "pwsh" || stem.contains("powershell") {
+            cmd.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ]);
+        } else if stem.contains("bash") || stem.contains("zsh") || stem == "sh" || stem == "dash" {
+            cmd.args(["-c", "printf 'Shell 可用'"]);
+        } else {
+            cmd.arg("--version");
+        }
+        #[cfg(not(windows))]
+        if stem.contains("bash") || stem.contains("zsh") || stem == "sh" || stem == "dash" {
+            cmd.args(["-c", "printf 'Shell 可用'"]);
+        } else {
+            cmd.arg("--version");
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -658,6 +814,23 @@ mod tests {
     #[test]
     fn cap_output_leaves_short_text_untouched() {
         assert_eq!(cap_output("hello", 10), "hello");
+    }
+
+    #[test]
+    fn shell_launch_arguments_match_supported_interpreters() {
+        assert_eq!(shell_launch_args("pwsh"), "-NoLogo -Command");
+        assert_eq!(shell_launch_args("cmd"), "/C");
+        assert_eq!(shell_launch_args("wsl"), "--");
+        assert_eq!(shell_launch_args("bash"), "-lc");
+        assert_eq!(shell_launch_args("busybox"), "sh -c");
+    }
+
+    #[test]
+    fn shell_status_reports_missing_custom_path_without_auto_fallback() {
+        let status = resolve_shell_status(Some("Z:/path/that/does/not/exist/pwsh.exe"));
+        assert!(!status.available);
+        assert_eq!(status.source, "custom");
+        assert!(status.message.contains("不存在"));
     }
 
     #[cfg(windows)]

@@ -300,5 +300,9 @@ describe("buildExpertAgentHint（agent 工具的动态专家名册）", () => {
     const agentTool = buildChatTools(null).find((t) => t.name === "agent");
     expect(agentTool).toBeDefined();
     expect(agentTool!.description).toContain("none available");
+    expect(agentTool!.description).toContain("answer simple questions yourself");
+    expect(agentTool!.description).toContain("shared total budget of 5");
+    expect(agentTool!.parameters?.properties).toHaveProperty("teamId");
+    expect(agentTool!.parameters?.properties).toHaveProperty("memberIds");
   });
 });

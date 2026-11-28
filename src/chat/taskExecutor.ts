@@ -10,7 +10,6 @@ import { validateTaskOutput } from "./taskValidation";
 import { runAgentHostTurn } from "../app/agentHostRuntime";
 import { buildAgentHostContext } from "./agentHostContext";
 import { normalizeChatExecutionResult } from "./structuredOutput";
-import { formatExpertTeamReports, runExpertTeamRound, type TeamMemberResult } from "./expertTeamRuntime";
 import type { ExpertTeam } from "../plugins/expertTeams";
 
 function createTaskId() {
@@ -336,7 +335,6 @@ export async function executeInputTask(options: {
   selectedExpert?: { id: string; name: string } | null;
   selectedExpertTeam?: ExpertTeam | null;
   sessionId?: string;
-  runTeamMembers?: (team: NonNullable<Parameters<typeof runExpertTeamRound>[0]["team"]>, task: string) => Promise<TeamMemberResult[]>;
   selectedMode?: { kind: "skill" | "tool"; command: string; name: string } | null;
   onPrepareConversation?: (messages: Message[]) => void;
   executeTool: (command: ResolvedLocalSlashCommand) => Promise<{ ok: boolean; error?: string; outputText?: string; data?: unknown; artifact?: import("./artifacts").ArtifactSpec } | void>;
@@ -467,18 +465,15 @@ export async function executeInputTask(options: {
     onPrepareConversation?.(preparedMessages);
   }
 
-  let teamContext = "";
-  if (selectedExpertTeam) {
-    if (!options.runTeamMembers) throw new Error("专家团运行器尚未就绪");
-    const run = await runExpertTeamRound({
-      team: selectedExpertTeam,
-      sessionId: options.sessionId ?? "unsaved-session",
-      task: input,
-      signal,
-      runMembers: (task) => options.runTeamMembers!(selectedExpertTeam, task),
-    });
-    teamContext = formatExpertTeamReports(selectedExpertTeam, run.reports);
-  }
+  const teamDispatchHint = selectedExpertTeam
+    ? [
+        `本轮用户选中的专家团：${selectedExpertTeam.name}（teamId=${selectedExpertTeam.id}）。`,
+        selectedExpertTeam.description ? `团队目标：${selectedExpertTeam.description}` : "",
+        "用户选择团队仅表示允许本轮使用，不代表已授权自动运行所有成员。简单问题直接回答；确有专业分工价值时，调用 agent 工具并传 teamId、memberIds、task，只派遣相关成员。",
+        "可选成员：",
+        ...selectedExpertTeam.members.map((member) => `- ${member.id}: ${member.name}，职责：${member.role}`),
+      ].filter(Boolean).join("\n")
+    : "";
 
   const plan = createTaskPlan({
     intent: "chat",
@@ -491,7 +486,7 @@ export async function executeInputTask(options: {
     model,
     messages: preparedMessages,
     signal,
-    systemPrompt: [systemPrompt, hiddenContext?.trim(), teamContext].filter(Boolean).join("\n\n") || undefined,
+    systemPrompt: [systemPrompt, hiddenContext?.trim(), teamDispatchHint].filter(Boolean).join("\n\n") || undefined,
     project,
     relatedContext,
     enabledToolNames,

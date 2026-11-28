@@ -655,6 +655,20 @@ describe("/bash 自定义 Shell 路径（设置 → 命令执行）", () => {
     );
   });
 
+  it("显式自定义模式未填写路径时拒绝执行，不静默回落自动 Shell", async () => {
+    localStorage.setItem("omni_basic_settings", JSON.stringify({ shellMode: "custom", shellPath: "" }));
+    const runtime = createRuntime({ activeProject: createProject() });
+
+    const result = await executeLocalTool(runtime, {
+      command: "/bash",
+      args: JSON.stringify({ command: "Get-Location" }),
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain("还没有填写可执行文件路径");
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
   it("reset=true 时先重置会话再执行（两次 invoke 按序）", async () => {
     const runtime = createRuntime({ activeProject: createProject() });
     mockedInvoke

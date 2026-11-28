@@ -647,6 +647,7 @@ pub fn run() {
             read_mcp_stderr,
             execute_command,
             detect_shell,
+            get_shell_status,
             shell_session_exec,
             shell_session_reset,
             write_file_tool,

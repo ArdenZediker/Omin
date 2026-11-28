@@ -45,3 +45,24 @@ describe("sandbox mode settings migration", () => {
     );
   });
 });
+
+describe("shell mode settings migration", () => {
+  it("keeps old custom shell paths in custom mode", () => {
+    const settings = normalizeBasicSettings({
+      ...DEFAULT_BASIC_SETTINGS,
+      shellMode: undefined as never,
+      shellPath: "C:/Program Files/PowerShell/7/pwsh.exe",
+    });
+    expect(settings.shellMode).toBe("custom");
+    expect(settings.shellPath).toBe("C:/Program Files/PowerShell/7/pwsh.exe");
+  });
+
+  it("defaults old empty shell settings to automatic detection", () => {
+    const settings = normalizeBasicSettings({
+      ...DEFAULT_BASIC_SETTINGS,
+      shellMode: undefined as never,
+      shellPath: "",
+    });
+    expect(settings.shellMode).toBe("auto");
+  });
+});

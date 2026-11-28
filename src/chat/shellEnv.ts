@@ -19,7 +19,8 @@ export type ShellEnv = {
 export function resolveShellEnv(): ShellEnv {
   let shellPath = "";
   try {
-    shellPath = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).shellPath?.trim() || "";
+    const settings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
+    shellPath = settings.shellMode === "custom" ? settings.shellPath?.trim() || "" : "";
   } catch {
     shellPath = "";
   }

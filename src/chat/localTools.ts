@@ -2124,11 +2124,17 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       // 自定义 Shell 路径（设置 → 命令执行）：非空时覆盖 Rust 端的自动探测。
       let shellPath: string | null = null;
       try {
-        shellPath =
-          loadBasicSettings(
-            BASIC_SETTINGS_STORAGE_KEY,
-            DEFAULT_BASIC_SETTINGS,
-          ).shellPath?.trim() || null;
+        const shellSettings = loadBasicSettings(
+          BASIC_SETTINGS_STORAGE_KEY,
+          DEFAULT_BASIC_SETTINGS,
+        );
+        shellPath = shellSettings.shellPath?.trim() || null;
+        if (shellSettings.shellMode === "custom" && !shellPath) {
+          return {
+            ok: false,
+            error: "命令执行已设为自定义 Shell，但还没有填写可执行文件路径。请到设置中补充路径，或切回自动检测。",
+          };
+        }
       } catch {
         shellPath = null;
       }

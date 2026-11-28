@@ -6,8 +6,10 @@ import {
   MAX_SUB_AGENT_DEPTH,
   MAX_SUB_AGENT_OUTPUT_CHARS,
   MAX_SUB_AGENT_BATCH,
+  MAX_SUB_AGENT_DISPATCHES_PER_TURN,
   filterSubAgentTools,
   parseSubAgentBatchArgs,
+  parseSubAgentArgs,
   parseSubAgentTier,
   resolveSubAgentModel,
   truncateSubAgentOutput,
@@ -26,6 +28,7 @@ const mockedExecuteChatTurn = vi.mocked(executeChatTurn);
 function makeContext(overrides?: Partial<SubAgentRunContext>): SubAgentRunContext {
   return {
     model: "gpt-test",
+    dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
     project: null,
     tools: [
       { name: "read_file", description: "read", parameters: { type: "object", properties: {} } },
@@ -95,6 +98,21 @@ describe("parseSubAgentBatchArgs", () => {
   it("未知 tier 值被忽略（走自动路由）", () => {
     const parsed = parseSubAgentBatchArgs(JSON.stringify({ task: "t", tier: "quick" }));
     expect(parsed).toEqual({ tasks: [{ task: "t" }] });
+  });
+});
+
+describe("parseSubAgentArgs", () => {
+  it("parses an explicit team dispatch and deduplicates member ids", () => {
+    expect(parseSubAgentArgs(JSON.stringify({
+      teamId: "team-1",
+      memberIds: ["researcher", "reviewer", "researcher"],
+      task: "核查发布风险",
+    }))).toEqual({ teamId: "team-1", memberIds: ["researcher", "reviewer"], task: "核查发布风险" });
+  });
+
+  it("requires a task and at least one member for a team dispatch", () => {
+    expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", task: "检查" }))).toHaveProperty("error");
+    expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", memberIds: ["a"] }))).toHaveProperty("error");
   });
 });
 
@@ -373,7 +391,7 @@ describe("runSubAgent", () => {
     });
 
     const { outputText } = await runSubAgent({ args: "外层任务", context });
-    expect(outputText).toContain("嵌套调用被拒绝");
+    expect(outputText).toContain("嵌套子 Agent 派遣已拒绝");
     expect(isSubAgentActive()).toBe(false);
   });
 
@@ -469,6 +487,59 @@ describe("runSubAgent", () => {
     });
     expect(result.outputText).toContain("拆分");
     expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+  });
+
+  it("预算在父轮次的多次调用间共享，超额派遣不执行", async () => {
+    mockedExecuteChatTurn.mockResolvedValue({ content: "完成", toolRounds: 0, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, estimated: false } as never);
+    const context = makeContext({ dispatchBudget: { used: 0, max: 2 } });
+    const first = await runSubAgent({ args: "第一次", context });
+    const second = await runSubAgent({ args: "第二次", context });
+    const third = await runSubAgent({ args: "第三次", context });
+
+    expect(first.status).toBe("completed");
+    expect(second.status).toBe("completed");
+    expect(third.status).toBe("rejected");
+    expect(third.outputText).toContain("预算不足");
+    expect(mockedExecuteChatTurn).toHaveBeenCalledTimes(2);
+    expect(context.dispatchBudget.used).toBe(2);
+  });
+
+  it("专家团只运行模型选中的有效成员，并计入共享预算", async () => {
+    const runExpertTeam = vi.fn(async (_teamId: string, memberIds: string[], task: string) => ({ status: "completed" as const, outputText: `${memberIds.join(",")}: ${task}` }));
+    const team = {
+      id: "team-1", name: "评审团", description: "", createdAt: 1, updatedAt: 1,
+      members: [
+        { id: "reviewer", expertId: "reviewer-expert", name: "评审", role: "检查风险" },
+        { id: "writer", expertId: "writer-expert", name: "编辑", role: "核对文案" },
+      ],
+    };
+    const context = makeContext({ selectedExpertTeam: team, runExpertTeam, dispatchBudget: { used: 0, max: 1 } });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: "team-1", memberIds: ["reviewer"], task: "检查发布风险" }),
+      context,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(runExpertTeam).toHaveBeenCalledWith("team-1", ["reviewer"], "检查发布风险");
+    expect(context.dispatchBudget.used).toBe(1);
+    const overBudget = await runSubAgent({
+      args: JSON.stringify({ teamId: "team-1", memberIds: ["writer"], task: "核对文案" }),
+      context,
+    });
+    expect(overBudget.status).toBe("rejected");
+    expect(runExpertTeam).toHaveBeenCalledOnce();
+  });
+
+  it("拒绝未选中的团队和不属于已选团队的成员", async () => {
+    const team = { id: "team-1", name: "评审团", description: "", createdAt: 1, updatedAt: 1, members: [{ id: "reviewer", expertId: "reviewer-expert", name: "评审", role: "检查风险" }] };
+    const runExpertTeam = vi.fn(async () => ({ status: "completed" as const, outputText: "不应执行" }));
+    const context = makeContext({ selectedExpertTeam: team, runExpertTeam });
+
+    const wrongTeam = await runSubAgent({ args: JSON.stringify({ teamId: "team-2", memberIds: ["reviewer"], task: "检查" }), context });
+    const wrongMember = await runSubAgent({ args: JSON.stringify({ teamId: "team-1", memberIds: ["outsider"], task: "检查" }), context });
+    expect(wrongTeam.status).toBe("rejected");
+    expect(wrongMember.status).toBe("rejected");
+    expect(runExpertTeam).not.toHaveBeenCalled();
   });
 
   it("引擎抛错时以错误文本返回（不向外抛出）", async () => {

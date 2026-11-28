@@ -41,6 +41,7 @@ export const DEFAULT_BASIC_SETTINGS: BasicSettings = {
   openMainShortcut: DEFAULT_OPEN_MAIN_SHORTCUT,
   switchPreviousModelShortcut: UNSET_SHORTCUT,
   defaultWorkspacePath: "",
+  shellMode: "auto",
   shellPath: "",
   sandboxMode: DEFAULT_SANDBOX_MODE,
   sandboxEnabled: DEFAULT_SANDBOX_MODE !== "danger-full-access",
