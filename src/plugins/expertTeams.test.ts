@@ -8,7 +8,7 @@ vi.mock("../app/sqliteStorage", () => ({
   saveSqliteBackedValue: (_key: string, value: string) => { storage.value = value; },
 }));
 
-import { expertTeamRegistry, projectTeamMessages, projectTeamTasks, type ExpertTeam, type ExpertTeamRun } from "./expertTeams";
+import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamMessages, projectTeamTasks, type ExpertTeam, type ExpertTeamRun } from "./expertTeams";
 
 const team: ExpertTeam = {
   id: "team-review",
@@ -45,12 +45,49 @@ describe("expertTeamRegistry", () => {
   });
 
   it("requires unique, explicitly assigned members and caps team size", () => {
-    expect(() => expertTeamRegistry.save({ ...team, members: [] })).toThrow("至少需要一名成员");
+    expect(() => expertTeamRegistry.save({ ...team, members: [team.members[0]] })).toThrow("至少需要两位不同专家");
     expect(() => expertTeamRegistry.save({ ...team, members: [team.members[0], { ...team.members[1], id: "reviewer" }] }))
       .toThrow("成员 id 重复");
+    expect(() => expertTeamRegistry.save({ ...team, members: [team.members[0], { ...team.members[1], expertId: team.members[0].expertId }] }))
+      .toThrow("专家档案不能重复加入团队");
     expect(() => expertTeamRegistry.save({ ...team, members: Array.from({ length: 6 }, (_, index) => ({
       id: `m${index}`, expertId: `e${index}`, name: `n${index}`, role: "review",
     })) })).toThrow("最多 5 名成员");
+  });
+
+  it("keeps existing one-member teams editable while requiring two members for new teams", () => {
+    const legacy = { ...team, members: [team.members[0]] };
+    storage.value = JSON.stringify({ teams: [legacy], runs: [] });
+
+    expect(expertTeamRegistry.save({ ...legacy, description: "保留旧配置" }).description).toBe("保留旧配置");
+    expect(() => expertTeamRegistry.save({ ...team, id: "new-single-team", members: [team.members[0]] }))
+      .toThrow("至少需要两位不同专家");
+  });
+
+  it("validates workflow member references and dependency graphs", () => {
+    const workflowTeam: ExpertTeam = {
+      ...team,
+      workflows: [{
+        id: "review-flow",
+        name: "评审流程",
+        description: "分阶段审查",
+        triggers: ["发布"],
+        phases: [
+          { id: "inspect", name: "检查", description: "初检", dependsOn: [], assignments: [{ memberId: "reviewer", instruction: "检查代码" }] },
+          { id: "verify", name: "复核", description: "复核", dependsOn: ["inspect"], assignments: [{ memberId: "security", instruction: "核对安全风险" }] },
+        ],
+      }],
+    };
+    expertTeamRegistry.save(workflowTeam);
+    expect(getTeamWorkflowDispatchCount(workflowTeam, "review-flow")).toBe(2);
+    expect(() => expertTeamRegistry.save({
+      ...workflowTeam,
+      workflows: [{ ...workflowTeam.workflows![0], phases: workflowTeam.workflows![0].phases.map((phase) => ({ ...phase, dependsOn: phase.id === "inspect" ? ["verify"] : ["inspect"] })) }],
+    })).toThrow("依赖存在循环");
+    expect(() => expertTeamRegistry.save({
+      ...workflowTeam,
+      workflows: [{ ...workflowTeam.workflows![0], phases: [{ ...workflowTeam.workflows![0].phases[0], assignments: [{ memberId: "missing", instruction: "检查" }] }] }],
+    })).toThrow("引用了不存在的成员");
   });
 
   it("replays the task board and message log from durable events", () => {

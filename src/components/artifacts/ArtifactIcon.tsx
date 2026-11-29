@@ -1,5 +1,5 @@
 // 产物类型 → 图标/颜色 映射（消息卡片与聚合抽屉共用）
-import { Bot, FileText, FileSpreadsheet, Presentation, Globe, Wand2, Image as ImageIcon, Code, File, type LucideIcon } from "lucide-react";
+import { Bot, FileText, FileSpreadsheet, Presentation, Globe, Wand2, Image as ImageIcon, Code, File, UsersRound, type LucideIcon } from "lucide-react";
 import type { ArtifactType } from "../../chat/artifacts";
 
 const ARTIFACT_ICON: Record<ArtifactType, LucideIcon> = {
@@ -9,6 +9,7 @@ const ARTIFACT_ICON: Record<ArtifactType, LucideIcon> = {
   web: Globe,
   skill: Wand2,
   expert: Bot,
+  "expert-team": UsersRound,
   image: ImageIcon,
   code: Code,
   text: FileText,
@@ -22,6 +23,7 @@ const ARTIFACT_COLOR: Record<ArtifactType, string> = {
   web: "#06b6d4",
   skill: "#8b5cf6",
   expert: "#f59e0b",
+  "expert-team": "#0ea5a4",
   image: "#ec4899",
   code: "#64748b",
   text: "#64748b",

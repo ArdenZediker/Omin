@@ -114,6 +114,13 @@ describe("parseSubAgentArgs", () => {
     expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", task: "检查" }))).toHaveProperty("error");
     expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", memberIds: ["a"] }))).toHaveProperty("error");
   });
+
+  it("parses a saved team workflow without manually selecting members", () => {
+    expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", workflowId: "risk-review", task: "评估上线" })))
+      .toEqual({ teamId: "team-1", memberIds: [], task: "评估上线", workflowId: "risk-review" });
+    expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", workflowId: "risk-review", memberIds: ["a"], task: "评估上线" })))
+      .toHaveProperty("error");
+  });
 });
 
 describe("filterSubAgentTools", () => {
@@ -528,6 +535,34 @@ describe("runSubAgent", () => {
     });
     expect(overBudget.status).toBe("rejected");
     expect(runExpertTeam).toHaveBeenCalledOnce();
+  });
+
+  it("协作场景预算按全部阶段派遣数预留，超额时不启动运行器", async () => {
+    const runExpertTeam = vi.fn(async () => ({ status: "completed" as const, outputText: "完成" }));
+    const team = {
+      id: "team-flow", name: "分阶段评审", description: "", createdAt: 1, updatedAt: 1,
+      members: [
+        { id: "reviewer", expertId: "reviewer-expert", name: "评审", role: "检查" },
+        { id: "security", expertId: "security-expert", name: "安全", role: "复核" },
+      ],
+      workflows: [{
+        id: "release-flow", name: "发布评审", description: "", triggers: ["上线"],
+        phases: [
+          { id: "review", name: "检查", description: "", dependsOn: [], assignments: [{ memberId: "reviewer", instruction: "检查变更" }] },
+          { id: "security-review", name: "复核", description: "", dependsOn: ["review"], assignments: [{ memberId: "security", instruction: "复核风险" }] },
+        ],
+      }],
+    };
+    const context = makeContext({ selectedExpertTeam: team, runExpertTeam, dispatchBudget: { used: 0, max: 1 } });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: team.id, workflowId: "release-flow", task: "评估上线" }),
+      context,
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("需要 2 次派遣");
+    expect(runExpertTeam).not.toHaveBeenCalled();
+    expect(context.dispatchBudget.used).toBe(0);
   });
 
   it("拒绝未选中的团队和不属于已选团队的成员", async () => {

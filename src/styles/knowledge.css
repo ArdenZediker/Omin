@@ -682,7 +682,7 @@
   background: color-mix(in srgb, var(--omni-panel-bg) 96%, #ffffff 4%);
 }
 
-/* 专家团详情：引用技能列表（每行 = 图标 + 名称/简介 + 下载量） */
+/* SkillHub 技能套件详情：引用技能列表（每行 = 图标 + 名称/简介 + 下载量） */
 .skillset-children {
   display: flex;
   flex-direction: column;

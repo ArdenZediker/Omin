@@ -469,9 +469,17 @@ export async function executeInputTask(options: {
     ? [
         `本轮用户选中的专家团：${selectedExpertTeam.name}（teamId=${selectedExpertTeam.id}）。`,
         selectedExpertTeam.description ? `团队目标：${selectedExpertTeam.description}` : "",
-        "用户选择团队仅表示允许本轮使用，不代表已授权自动运行所有成员。简单问题直接回答；确有专业分工价值时，调用 agent 工具并传 teamId、memberIds、task，只派遣相关成员。",
+        selectedExpertTeam.leadInstruction ? `主理人职责：${selectedExpertTeam.leadInstruction}` : "",
+        "用户选择团队仅表示允许本轮使用，不代表已授权自动运行所有成员。简单问题直接回答；确有专业分工价值时，再依据可复用场景决定采用 workflowId，或用 teamId、memberIds、task 定向派遣成员。",
         "可选成员：",
         ...selectedExpertTeam.members.map((member) => `- ${member.id}: ${member.name}，职责：${member.role}`),
+        ...(selectedExpertTeam.workflows ?? []).flatMap((workflow) => [
+          `协作场景 ${workflow.id}：${workflow.name}；适用：${workflow.triggers.join("、") || workflow.description}`,
+          ...workflow.phases.map((phase) => `  阶段 ${phase.id}：${phase.name}；依赖：${phase.dependsOn.join(", ") || "无"}；成员：${phase.assignments.map((assignment) => `${assignment.memberId}（${assignment.instruction}）`).join("；")}`),
+        ]),
+        (selectedExpertTeam.workflows?.length ?? 0) > 0
+          ? "使用预设场景时，agent 参数传 {teamId, workflowId, task}，不要同时传 memberIds；系统按阶段依赖调度，同阶段并行、后续阶段接收前序真实汇报。"
+          : "若无匹配的预设场景，可按本轮任务需要使用 {teamId, memberIds, task} 定向派遣。",
       ].filter(Boolean).join("\n")
     : "";
 

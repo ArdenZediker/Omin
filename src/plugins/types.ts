@@ -23,7 +23,7 @@ export type PluginSource =
       repository: string;
       commit?: string;
       /**
-       * 该技能是从哪个专家团（skillset）里装进来的，值为 skillset slug。
+       * 该技能是从哪个 SkillHub 技能套件（skillset）里装进来的，值为 skillset slug。
        *
        * 为什么记在子技能自己身上：「我的技能」要求子技能收在套件卡片内、不平铺，
        * 而 Grouping 必须能在**离线、同步**的渲染里完成 —— 反查「哪些技能属于这个套件」

@@ -5,6 +5,7 @@ import { executeLocalTool, isKnownSafeCommand, isOutsideWorkspace, type LocalToo
 import { clearAllSessionTodos, getSessionTodos } from "./todoWrite";
 import { extractToolCallArgs, extractToolCallArgsDetailed } from "../hooks/chatRuntimeHelpers";
 import { pluginRegistry } from "../plugins/registry";
+import { expertTeamRegistry } from "../plugins/expertTeams";
 
 const mockedInvoke = vi.hoisted(() => vi.fn());
 
@@ -223,6 +224,54 @@ describe("localTools", () => {
     });
     expect(second?.ok).toBe(true);
     expect(second?.outputText).toContain("已更新");
+  });
+
+  it("install_expert_team 保存完整团队场景并按稳定 id 更新", async () => {
+    const runtime = createRuntime();
+    const expertIds = ["team-tool-code-expert", "team-tool-security-expert"];
+    for (const [index, id] of expertIds.entries()) {
+      pluginRegistry.install({
+        id,
+        name: index === 0 ? "团队代码专家" : "团队安全专家",
+        description: "专家团工具测试档案",
+        version: "1.0.0",
+        kind: "expert",
+        templatePrompt: "负责测试工作。",
+      }, { type: "local", path: "test" });
+    }
+    const team = {
+      id: "tool-created-review-team",
+      name: "发布评审团队",
+      description: "对发布进行分阶段评审",
+      members: [
+        { id: "code", expertId: expertIds[0], role: "审查变更" },
+        { id: "security", expertId: expertIds[1], role: "核验风险" },
+      ],
+      workflows: [{
+        id: "release-check",
+        name: "发布检查",
+        description: "先审查变更，再复核安全风险",
+        triggers: ["上线评估"],
+        phases: [
+          { id: "code-phase", name: "代码检查", description: "查回归风险", dependsOn: [], assignments: [{ memberId: "code", instruction: "检查代码差异" }] },
+          { id: "security-phase", name: "安全复核", description: "结合上游结论复核", dependsOn: ["code-phase"], assignments: [{ memberId: "security", instruction: "核验权限与数据风险" }] },
+        ],
+      }],
+    };
+    try {
+      const first = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ team }) });
+      expect(first?.ok).toBe(true);
+      expect(first?.outputText).toContain("已创建");
+      expect(expertTeamRegistry.get(team.id)?.workflows?.[0].phases).toHaveLength(2);
+
+      const second = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ team: { ...team, name: "更新后的发布评审团队" } }) });
+      expect(second?.ok).toBe(true);
+      expect(second?.outputText).toContain("已更新");
+      expect(expertTeamRegistry.get(team.id)?.name).toBe("更新后的发布评审团队");
+    } finally {
+      expertTeamRegistry.remove(team.id);
+      expertIds.forEach((id) => pluginRegistry.uninstall(id));
+    }
   });
 
   it("导出工具未传 path 时自动落到会话工作目录并用标题命名", async () => {

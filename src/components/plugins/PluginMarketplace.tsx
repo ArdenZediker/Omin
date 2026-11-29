@@ -31,7 +31,6 @@ import {
   Globe,
   Sparkles,
   UsersRound,
-  ChevronDown,
 } from "lucide-react";
 import { pluginRegistry } from "../../plugins/registry";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -68,6 +67,8 @@ import { uninstallSkillhubSkill } from "../../plugins/skillhub";
 import { repairSkillsetChildLinks } from "../../plugins/skillhubSkillsets";
 import OmniSwitch from "../ui/OmniSwitch";
 import ExpertTeamManager from "../ExpertTeamManager";
+
+const EXPERT_MANAGER_DRAFT_PROMPT = "/expert-manager 帮我设计可复用的专家能力。请先根据我的需求判断适合创建单个专家还是专家团；如果是专家团，请设计成员、分工和协作场景。先给我完整草案，等我确认后再保存。我的需求是：[描述目标、使用场景和期望成果]";
 
 type PluginMarketplaceProps = {
   initialFilter?: Omit<PluginFilter, "kind"> & { kind?: PluginKind };
@@ -110,7 +111,7 @@ type PluginMarketplaceProps = {
 };
 
 /** Marketplace 二级数据源（在「一级 kind」之下的二级切换）。
- *  - skill     → local = "我的技能"，skillhub = "SkillHub 实时"，suites = "专家团"，connectors = "远程技能"
+ *  - skill     → local = "我的技能"，skillhub = "SkillHub 实时"，suites = "技能套件"，connectors = "远程技能"
  *  - connector → local = "我的连接器"（仅 MCP；原远程接入市场已并入「我的技能」的「远程技能」tab）
  *  - expert    → my = "我的专家"（专家不再内置，已无 local 视图）
  *  - tool → 只能 local */
@@ -604,8 +605,6 @@ export default function PluginMarketplace({
   );
   const [refreshKey, setRefreshKey] = useState(0);
   const [expertTeamManagerOpen, setExpertTeamManagerOpen] = useState(false);
-  const [expertCreateMenuOpen, setExpertCreateMenuOpen] = useState(false);
-  const expertCreateMenuRef = useRef<HTMLDivElement>(null);
   // 注册表一变更就重算：安装/卸载可能发生在**本组件之外**（SkillHub 子面板、
   // 远程技能子面板、技能创作、对话里模型调用 /install_skill），这些路径收不到
   // 本组件的任何回调 —— 只靠自身 handler bump 刷新键会漏，表现为「已安装
@@ -615,23 +614,6 @@ export default function PluginMarketplace({
     () => pluginRegistry.subscribe(() => setRefreshKey((current) => current + 1)),
     [],
   );
-  useEffect(() => {
-    if (!expertCreateMenuOpen) return;
-    const closeOnOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || !expertCreateMenuRef.current?.contains(event.target)) {
-        setExpertCreateMenuOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setExpertCreateMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [expertCreateMenuOpen]);
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
   // 详情抽屉选中（点击整卡打开）。
@@ -688,13 +670,13 @@ export default function PluginMarketplace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, query, refreshKey]);
 
-  // SkillHub / 专家团浏览界面只在「技能」一级分类下出现；远程连接器只在「连接器」下出现。
+  // SkillHub / 技能套件浏览界面只在「技能」一级分类下出现；远程连接器只在「连接器」下出现。
   const showSkillhub = source === "skillhub" && kind === "skill";
   const showSuites = source === "suites" && kind === "skill";
   const showConnectorhub = source === "connectors" && kind === "skill";
   // 「我的专家」：用户自己创建/安装的专家（非内置）。
   const showMyExperts = source === "my" && kind === "expert";
-  // 「我的技能」：用户已安装/内置的本地技能（不混入 SkillHub/专家团），按用户要求不分类、一栏通览。
+  // 「我的技能」：用户已安装/内置的本地技能（不混入 SkillHub/技能套件），按用户要求不分类、一栏通览。
   const showMySkills = source === "local" && kind === "skill";
 
   // 「我的技能」tab 下的批量管理模式：toggle 切换，多选删除已安装技能（2026-09-01）
@@ -733,10 +715,10 @@ export default function PluginMarketplace({
     if (mainView && showMySkills && !searchExpanded) setSearchExpanded(true);
   }, [mainView, showMySkills, searchExpanded]);
 
-  // 已安装的专家团（id → skillset slug）；列表里渲染成套件卡片，子技能收进卡片内。
+  // 已安装的 SkillHub 技能套件（id → skillset slug）；子技能收进套件卡片内。
   const skillsetSlugs = useMemo(() => collectSkillsetSlugs(), [refreshKey]);
 
-  // 属于这些已安装专家团的子技能 id：在「我的技能」里不单独平铺。
+  // 属于这些已安装技能套件的子技能 id：在「我的技能」里不单独平铺。
   // 「我的技能」在批量模式下不过滤 —— 那个场景要逐项勾选/卸载，
   // 隐藏项会让用户以为技能不见了。
   const skillsetChildIds = useMemo(
@@ -765,7 +747,7 @@ export default function PluginMarketplace({
       showMySkills || category === "全部"
         ? allPlugins
         : allPlugins.filter((m) => m.category === category);
-    // 子技能只在套件卡片内出现 —— 用户要的「按专家团一套展示，不散开」。
+    // 子技能只在套件卡片内出现，避免与所属技能套件重复展示。
     return hideSkillsetChildren
       ? list.filter((m) => !skillsetChildIds.has(m.id))
       : list;
@@ -828,7 +810,7 @@ export default function PluginMarketplace({
           icon: Bot,
           title: "没有找到匹配的专家",
           hint: onCreateExpert
-            ? "试试其他关键词，或点击「创建专家」新建一个"
+            ? "试试其他关键词，或用「对话制作」创建专家或专家团"
             : "试试其他关键词",
         };
       default:
@@ -1283,7 +1265,7 @@ export default function PluginMarketplace({
       );
       const isBuiltin = pluginRegistry.isBuiltin(manifest.id);
       const inBatch = batchMode && showMySkills && !isBuiltin;
-      // 已安装的专家团在「我的技能」里渲染为可展开的套件卡片
+      // 已安装的技能套件在「我的技能」里渲染为可展开的套件卡片
       // （批量模式仍用普通卡片，避免干扰选择逻辑）。
       const skillsetSlug =
         showMySkills && !inBatch
@@ -1839,7 +1821,7 @@ export default function PluginMarketplace({
                 onClick={() => setSource("suites")}
               >
                 <Package size={14} strokeWidth={1.8} />
-                <span>专家团</span>
+                <span>技能套件</span>
               </button>
               <button
                 type="button"
@@ -2162,7 +2144,7 @@ export default function PluginMarketplace({
                     if (targets.length === 0) return;
                     setConfirmDialog({
                       title: "确认批量卸载",
-                      message: `将卸载当前列表中全部 ${targets.length} 个已安装技能（含 SkillHub / 专家团 / 工具 / 连接器 / 专家预设）。内置基础栈不受影响。此操作无法撤销，是否继续？`,
+                      message: `将卸载当前列表中全部 ${targets.length} 个已安装技能（含 SkillHub / 技能套件 / 工具 / 连接器 / 专家预设）。内置基础栈不受影响。此操作无法撤销，是否继续？`,
                       danger: true,
                       onConfirm: () => handleBatchAllUninstall(),
                     });
@@ -2195,83 +2177,29 @@ export default function PluginMarketplace({
             <div className="plugin-marketplace__my-experts">
               <div className="plugin-marketplace__my-experts-toolbar">
                 <span>默认专家与自定义专家档案</span>
-                <button
-                  type="button"
-                  className="plugin-marketplace__create-expert plugin-marketplace__create-expert--secondary"
-                  onClick={() => setExpertTeamManagerOpen(true)}
-                >
-                  <UsersRound size={14} strokeWidth={1.8} />
-                  <span>管理专家团</span>
-                </button>
-                <div className="plugin-marketplace__create-menu" ref={expertCreateMenuRef}>
+                <div className="plugin-marketplace__expert-actions">
                   <button
                     type="button"
                     className="plugin-marketplace__create-expert"
-                    aria-label="制作专家菜单"
-                    aria-haspopup="menu"
-                    aria-expanded={expertCreateMenuOpen}
-                    onClick={() => setExpertCreateMenuOpen((open) => !open)}
+                    onClick={() => {
+                      if (onDraftExpert) {
+                        onDraftExpert(EXPERT_MANAGER_DRAFT_PROMPT);
+                      } else {
+                        onCreateExpert?.();
+                      }
+                    }}
                   >
-                    <Plus size={14} strokeWidth={1.8} />
-                    <span>制作专家</span>
-                    <ChevronDown size={13} strokeWidth={2} />
+                    {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
+                    <span>{onDraftExpert ? "对话制作" : "创建专家"}</span>
                   </button>
-                  {expertCreateMenuOpen && (
-                    <div className="plugin-marketplace__create-menu-popover" role="menu">
-                      {onDraftExpert && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setExpertCreateMenuOpen(false);
-                            onDraftExpert(
-                              "/expert-manager 帮我创建一个 XXX 专家，擅长 XXXXX。我的经验是：[请补充你的行业背景、相关经验]",
-                            );
-                          }}
-                        >
-                          <Sparkles size={15} strokeWidth={1.8} />
-                          <span>
-                            <strong>对话创建专家</strong>
-                            <small>通过专家管理对话生成角色、技能和工具配置</small>
-                          </span>
-                        </button>
-                      )}
-                      {onCreateExpert && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setExpertCreateMenuOpen(false);
-                            onCreateExpert();
-                          }}
-                        >
-                          <Plus size={15} strokeWidth={1.8} />
-                          <span>
-                            <strong>填写表单创建</strong>
-                            <small>直接录入名称、角色方法和行为边界</small>
-                          </span>
-                        </button>
-                      )}
-                      {onDraftExpert && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setExpertCreateMenuOpen(false);
-                            onDraftExpert(
-                              "/expert-manager 帮我创建一个 XXX 专家团，团队成员包括[请补充成员角色]，共同擅长 XXXXX。我的经验是：[请补充你的行业背景、相关经验]",
-                            );
-                          }}
-                        >
-                          <UsersRound size={15} strokeWidth={1.8} />
-                          <span>
-                            <strong>对话创建专家团</strong>
-                            <small>在同一个管理流程中定义团队角色和协作方式</small>
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    className="plugin-marketplace__create-expert plugin-marketplace__create-expert--secondary"
+                    onClick={() => setExpertTeamManagerOpen(true)}
+                  >
+                    <UsersRound size={14} strokeWidth={1.8} />
+                    <span>专家团管理</span>
+                  </button>
                 </div>
               </div>
               {builtinExperts.length > 0 && (
@@ -2287,23 +2215,21 @@ export default function PluginMarketplace({
                   <Bot size={40} strokeWidth={1.2} />
                   <p>还没有自定义专家</p>
                   <span>
-                    复制默认专家作为起点，或创建自己的专家档案；专家可用于 @ 对话和 Agent 委派。
+                    可在对话中制作单个专家或专家团；已保存的专家可用于 @ 对话和 Agent 委派。
                   </span>
                   <button
                     type="button"
                     className="plugin-marketplace__create-expert"
                     onClick={() => {
                       if (onDraftExpert) {
-                        onDraftExpert(
-                          "/expert-manager 帮我创建一个 XXX 专家，擅长 XXXXX。我的经验是：[请补充你的行业背景、相关经验]",
-                        );
+                        onDraftExpert(EXPERT_MANAGER_DRAFT_PROMPT);
                       } else {
                         onCreateExpert?.();
                       }
                     }}
                   >
                     {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
-                    <span>{onDraftExpert ? "制作专家" : "创建专家"}</span>
+                    <span>{onDraftExpert ? "对话制作" : "创建专家"}</span>
                   </button>
                 </div>
               ) : (

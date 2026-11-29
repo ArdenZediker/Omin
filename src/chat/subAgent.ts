@@ -3,6 +3,7 @@ import { executeChatTurn, type ToolCallOutcome } from "./engine";
 import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
+import { getTeamWorkflowDispatchCount } from "../plugins/expertTeams";
 import { canDelegateExpert } from "./expertDelegation";
 import { selectExpertTools } from "./expertTools";
 import { headTailClip } from "./textClip";
@@ -159,7 +160,7 @@ export function parseSubAgentBatchArgs(raw: string): { tasks: SubAgentTaskSpec[]
 
 export type ParsedSubAgentArgs =
   | { tasks: SubAgentTaskSpec[] }
-  | { teamId: string; memberIds: string[]; task: string }
+  | { teamId: string; memberIds: string[]; task: string; workflowId?: string }
   | { error: string };
 
 /** Parse a single explicit team dispatch; team/member authorization is rechecked at execution. */
@@ -178,13 +179,15 @@ export function parseSubAgentArgs(raw: string): ParsedSubAgentArgs {
   const memberIds = Array.isArray(record.memberIds)
     ? [...new Set(record.memberIds.filter((value): value is string => typeof value === "string").map((value) => value.trim()).filter(Boolean))]
     : [];
-  if (!teamId || !task || memberIds.length === 0) {
-    return { error: "专家团派遣需要提供 teamId、task 和至少一个 memberIds 成员 id。" };
+  const workflowId = typeof record.workflowId === "string" ? record.workflowId.trim() || undefined : undefined;
+  if (!teamId || !task || (memberIds.length === 0 && !workflowId)) {
+    return { error: "专家团派遣需要提供 teamId、task，以及 memberIds 或 workflowId。" };
   }
   if (record.tasks !== undefined || record.expertId !== undefined) {
     return { error: "专家团派遣不能与 tasks 批量或 expertId 单专家参数同时使用。" };
   }
-  return { teamId, memberIds, task };
+  if (workflowId && memberIds.length > 0) return { error: "使用 workflowId 时不要同时传 memberIds，场景会定义成员与阶段。" };
+  return { teamId, memberIds, task, ...(workflowId ? { workflowId } : {}) };
 }
 
 /** 过滤出子 Agent 可用工具：只读白名单 ∩ 父运行已启用工具（MCP 与写类工具一律排除）。 */
@@ -247,7 +250,7 @@ export type SubAgentRunContext = {
   dispatchBudget: SubAgentDispatchBudget;
   /** Only the team explicitly selected for this parent turn may be dispatched. */
   selectedExpertTeam?: ExpertTeam | null;
-  runExpertTeam?: (teamId: string, memberIds: string[], task: string) => Promise<{ outputText: string; status: "completed" | "failed" }>;
+  runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{ outputText: string; status: "completed" | "failed" }>;
   project?: Project | null;
   /** 父运行的完整工具声明集（runSubAgent 内部按白名单或专家声明过滤） */
   tools: ChatToolParam[];
@@ -441,7 +444,13 @@ export async function runSubAgent(options: {
       return { status: "rejected", outputText: "专家团派遣被拒绝：只能调用本轮用户已选择的专家团。" };
     }
     const validMemberIds = new Set(team.members.map((member) => member.id));
-    const invalidMember = parsed.memberIds.find((memberId) => !validMemberIds.has(memberId));
+    const selectedMemberIds = parsed.workflowId
+      ? [...new Set(team.workflows?.find((workflow) => workflow.id === parsed.workflowId)?.phases.flatMap((phase) => phase.assignments.map((assignment) => assignment.memberId)) ?? [])]
+      : parsed.memberIds;
+    if (parsed.workflowId && !team.workflows?.some((workflow) => workflow.id === parsed.workflowId)) {
+      return { status: "rejected", outputText: `专家团派遣被拒绝：协作场景 ${parsed.workflowId} 不存在。` };
+    }
+    const invalidMember = selectedMemberIds.find((memberId) => !validMemberIds.has(memberId));
     if (invalidMember) {
       return { status: "rejected", outputText: `专家团派遣被拒绝：成员 ${invalidMember} 不属于当前团队。` };
     }
@@ -449,12 +458,15 @@ export async function runSubAgent(options: {
       return { status: "rejected", outputText: "专家团运行器尚未就绪，本次未派遣成员。" };
     }
     const available = context.dispatchBudget.max - context.dispatchBudget.used;
-    if (parsed.memberIds.length > available) {
-      return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次需要 ${parsed.memberIds.length} 个。` };
+    const dispatchCount = parsed.workflowId ? getTeamWorkflowDispatchCount(team, parsed.workflowId) : selectedMemberIds.length;
+    if (dispatchCount > available) {
+      return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次协作场景需要 ${dispatchCount} 次派遣。` };
     }
-    context.dispatchBudget.used += parsed.memberIds.length;
+    context.dispatchBudget.used += dispatchCount;
     try {
-      return await context.runExpertTeam(parsed.teamId, parsed.memberIds, parsed.task);
+      return parsed.workflowId
+        ? await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task, parsed.workflowId)
+        : await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task);
     } catch (error) {
       return { status: "failed", outputText: `专家团运行失败：${error instanceof Error ? error.message : String(error)}。本轮结果不完整，请检查团队运行记录。` };
     }

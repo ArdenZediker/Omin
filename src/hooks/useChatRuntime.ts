@@ -1862,7 +1862,7 @@ export function useChatRuntime({
         );
         if (activeExpertTeam) {
           const teamSubAgentContext = turnSubAgentContext;
-          teamSubAgentContext.runExpertTeam = async (teamId, memberIds, task) => {
+          teamSubAgentContext.runExpertTeam = async (teamId, memberIds, task, workflowId) => {
             if (teamId !== activeExpertTeam.id) throw new Error("只能运行本轮已选择的专家团");
             const selectedMembers = activeExpertTeam.members.filter((member) => memberIds.includes(member.id));
             const memberExpertIds = selectedMembers.map((member) => member.expertId);
@@ -1878,16 +1878,21 @@ export function useChatRuntime({
               sessionId: sessionId ?? "draft-session",
               task,
               memberIds,
+              workflowId,
               signal: abortController.signal,
-              runMembers: (memberTask, selectedMemberIds) => runExpertTeamMembers({
-                tasks: selectedMembers.filter((member) => selectedMemberIds.includes(member.id)).map((member) => ({
+              runMembers: (memberTasks) => runExpertTeamMembers({
+                tasks: memberTasks.map((memberTask) => {
+                  const member = selectedMembers.find((entry) => entry.id === memberTask.memberId);
+                  if (!member) throw new Error(`协作阶段引用了未授权成员：${memberTask.memberId}`);
+                  return {
                   memberId: member.id,
                   memberName: member.name,
                   role: member.role,
                   expertId: member.expertId,
-                  task: memberTask,
+                  task: memberTask.task,
                   tier: "capable" as const,
-                })),
+                  };
+                }),
                 context: teamContext,
               }),
             });

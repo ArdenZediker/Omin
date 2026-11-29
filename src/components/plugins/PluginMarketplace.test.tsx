@@ -63,13 +63,13 @@ describe("PluginMarketplace「我的技能」实时刷新", () => {
 });
 
 /**
- * 回归：属于已安装专家团的子技能不能在「我的技能」里平铺。
+ * 回归：属于已安装技能套件的子技能不能在「我的技能」里平铺。
  *
- * 用户要的是「按专家团一套展示，不散开」—— 子技能只在套件卡片内出现。
+ * 子技能只在所属套件卡片内出现，避免重复展示。
  * 但**不能顺手把子技能永久藏起来**：套件卸载后它们必须重新成为独立卡片，
  * 否则这些技能会在 UI 上凭空消失（磁盘上还在、斜杠命令也还能用）。
  */
-describe("PluginMarketplace「我的技能」按专家团归组", () => {
+describe("PluginMarketplace「我的技能」按技能套件归组", () => {
   const renderMySkills = () =>
     render(
       <PluginMarketplace
@@ -86,7 +86,7 @@ describe("PluginMarketplace「我的技能」按专家团归组", () => {
       {
         id: suiteId,
         name: suiteName,
-        description: "成套展示测试用专家团",
+        description: "成套展示测试用技能套件",
         version: "1.0.0",
         kind: "skill",
       },
@@ -112,7 +112,7 @@ describe("PluginMarketplace「我的技能」按专家团归组", () => {
   it("已装子技能收进套件卡片不平铺；套件卸载后重新出现", async () => {
     pluginRegistry.load();
     const suiteId = "test-skillset-parent";
-    const suiteName = "归组测试专家团";
+    const suiteName = "归组测试技能套件";
     const childId = "ns-group/child-skill";
     const childName = "归组测试子技能";
 
@@ -122,6 +122,9 @@ describe("PluginMarketplace「我的技能」按专家团归组", () => {
     });
 
     renderMySkills();
+
+    expect(await screen.findByRole("tab", { name: "技能套件" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "专家团" })).toBeNull();
 
     // 套件本体渲染为套件卡片（带「套件」徽标）
     expect(await screen.findByText(suiteName)).toBeTruthy();
@@ -348,9 +351,10 @@ describe("PluginMarketplace DSH 专家目录", () => {
     expect(screen.getByText("使用示例 · 2")).toBeTruthy();
   });
 
-  it("使用单一「制作专家」菜单创建专家或专家团", async () => {
+  it("将专家制作和专家团管理作为两个独立操作", async () => {
     pluginRegistry.load();
     const onDraftExpert = vi.fn();
+    const onCreateExpert = vi.fn();
     render(
       <PluginMarketplace
         mainView
@@ -360,21 +364,20 @@ describe("PluginMarketplace DSH 专家目录", () => {
         onSourceChange={vi.fn()}
         onClose={vi.fn()}
         onDraftExpert={onDraftExpert}
-        onCreateExpert={vi.fn()}
+        onCreateExpert={onCreateExpert}
       />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "制作专家菜单" }));
-    expect(await screen.findByRole("menu")).toBeTruthy();
-    expect(screen.getByText("对话创建专家")).toBeTruthy();
-    expect(screen.getByText("填写表单创建")).toBeTruthy();
+    fireEvent.click((await screen.findAllByRole("button", { name: "对话制作" }))[0]);
+    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("判断适合创建单个专家还是专家团"));
+    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("等我确认后再保存"));
+    expect(onCreateExpert).not.toHaveBeenCalled();
+    expect(screen.queryByText("填写表单创建")).toBeNull();
 
-    fireEvent.click(screen.getByText("对话创建专家"));
-    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("/expert-manager 帮我创建一个 XXX 专家"));
-
-    fireEvent.click(screen.getByRole("button", { name: "制作专家菜单" }));
-    fireEvent.click(await screen.findByText("对话创建专家团"));
-    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("XXX 专家团"));
+    fireEvent.click(screen.getByRole("button", { name: "专家团管理" }));
+    expect(await screen.findByRole("dialog", { name: "专家团" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /新建专家团/ })).toBeTruthy();
+    expect(onDraftExpert).toHaveBeenCalledTimes(1);
   });
 
   it("从专家详情召唤时交给宿主创建绑定会话", async () => {

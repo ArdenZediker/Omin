@@ -92,10 +92,11 @@ describe("artifacts 产物模型", () => {
   });
 
   it("类型标签覆盖全部产物类型", () => {
-    expect(Object.keys(ARTIFACT_TYPE_LABEL)).toHaveLength(10);
+    expect(Object.keys(ARTIFACT_TYPE_LABEL)).toHaveLength(11);
     expect(ARTIFACT_TYPE_LABEL.docx).toBe("文档");
     expect(ARTIFACT_TYPE_LABEL.skill).toBe("技能");
     expect(ARTIFACT_TYPE_LABEL.expert).toBe("专家");
+    expect(ARTIFACT_TYPE_LABEL["expert-team"]).toBe("专家团");
   });
 
   it("未绑项目时产物按会话隔离，不同会话不互相可见", () => {

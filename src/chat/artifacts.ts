@@ -4,7 +4,7 @@
 
 import { readSqliteBackedJson, saveSqliteBackedValue } from "../app/sqliteStorage";
 
-export type ArtifactType = "docx" | "xlsx" | "pptx" | "web" | "skill" | "expert" | "image" | "code" | "text" | "file";
+export type ArtifactType = "docx" | "xlsx" | "pptx" | "web" | "skill" | "expert" | "expert-team" | "image" | "code" | "text" | "file";
 
 /** 未绑定项目会话的产物统一归属 key */
 export const NO_PROJECT_ARTIFACT_KEY = "__no_project__";
@@ -70,6 +70,7 @@ export const ARTIFACT_TYPE_LABEL: Record<ArtifactType, string> = {
   web: "网页",
   skill: "技能",
   expert: "专家",
+  "expert-team": "专家团",
   image: "图片",
   code: "代码",
   text: "文本",

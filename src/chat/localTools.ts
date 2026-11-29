@@ -5,6 +5,8 @@ import {
   getToolManifestById,
 } from "../config/manifests/tools";
 import type { PluginManifest } from "../plugins/types";
+import type { ExpertTeam } from "../plugins/expertTeams";
+import { expertTeamRegistry, MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES, validateTeam } from "../plugins/expertTeams";
 import { compileExpertTemplatePrompt, legacyExpertProfile } from "../plugins/expertProfiles";
 import { pluginRegistry, parseSkillMarkdown } from "../plugins/registry";
 import type { Project, PersonaConfig } from "./types";
@@ -416,6 +418,79 @@ export function normalizeExpertManifest(input: PluginManifest): PluginManifest {
   };
 }
 
+export function parseExpertTeamFromArgs(raw: string): ExpertTeam {
+  const parsed = parseToolJsonArgs(raw);
+  if (!parsed) throw new Error("无法解析专家团定义：请传入完整的 team JSON 对象");
+  const value = parsed.team && typeof parsed.team === "object" && !Array.isArray(parsed.team)
+    ? parsed.team as Record<string, unknown>
+    : parsed;
+  const id = typeof value.id === "string" ? value.id.trim() : "";
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  const description = typeof value.description === "string" ? value.description.trim() : "";
+  if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error("专家团 id 必须是稳定的 kebab-case 标识");
+  if (!name) throw new Error("专家团缺少名称");
+  if (!Array.isArray(value.members)) throw new Error("专家团必须包含 members 数组");
+  const members = value.members.map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`第 ${index + 1} 位成员定义无效`);
+    const member = item as Record<string, unknown>;
+    const expertId = typeof member.expertId === "string" ? member.expertId.trim() : "";
+    const role = typeof member.role === "string" ? member.role.trim() : "";
+    const expert = pluginRegistry.listExperts().find((entry) => entry.id === expertId);
+    if (!expert) throw new Error(`成员引用的专家「${expertId || "(empty)"}」不存在或未启用`);
+    return {
+      id: typeof member.id === "string" ? member.id.trim() : `member-${index + 1}`,
+      expertId,
+      name: expert.name,
+      role,
+    };
+  });
+  const workflows = Array.isArray(value.workflows) ? value.workflows.map((item, workflowIndex) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`第 ${workflowIndex + 1} 个协作场景定义无效`);
+    const workflow = item as Record<string, unknown>;
+    const phases = Array.isArray(workflow.phases) ? workflow.phases.map((phaseItem, phaseIndex) => {
+      if (!phaseItem || typeof phaseItem !== "object" || Array.isArray(phaseItem)) throw new Error("协作阶段定义无效");
+      const phase = phaseItem as Record<string, unknown>;
+      const assignments = Array.isArray(phase.assignments) ? phase.assignments.map((assignmentItem) => {
+        if (!assignmentItem || typeof assignmentItem !== "object" || Array.isArray(assignmentItem)) throw new Error("成员分工定义无效");
+        const assignment = assignmentItem as Record<string, unknown>;
+        return {
+          memberId: typeof assignment.memberId === "string" ? assignment.memberId.trim() : "",
+          instruction: typeof assignment.instruction === "string" ? assignment.instruction.trim() : "",
+        };
+      }) : [];
+      return {
+        id: typeof phase.id === "string" ? phase.id.trim() : `phase-${phaseIndex + 1}`,
+        name: typeof phase.name === "string" ? phase.name.trim() : "",
+        description: typeof phase.description === "string" ? phase.description.trim() : "",
+        dependsOn: Array.isArray(phase.dependsOn) ? phase.dependsOn.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean) : [],
+        assignments,
+      };
+    }) : [];
+    return {
+      id: typeof workflow.id === "string" ? workflow.id.trim() : `workflow-${workflowIndex + 1}`,
+      name: typeof workflow.name === "string" ? workflow.name.trim() : "",
+      description: typeof workflow.description === "string" ? workflow.description.trim() : "",
+      triggers: Array.isArray(workflow.triggers) ? workflow.triggers.filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean) : [],
+      phases,
+    };
+  }) : [];
+  const existing = expertTeamRegistry.get(id);
+  const team: ExpertTeam = {
+    id,
+    name,
+    description,
+    leadInstruction: typeof value.leadInstruction === "string" ? value.leadInstruction.trim() : "",
+    members,
+    workflows,
+    createdAt: existing?.createdAt ?? Date.now(),
+    updatedAt: Date.now(),
+  };
+  validateTeam(team, { allowLegacySingleMember: false });
+  const workflowDispatches = workflows.map((workflow) => workflow.phases.reduce((count, phase) => count + phase.assignments.length, 0));
+  if (workflowDispatches.some((count) => count > MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES)) throw new Error(`单个协作场景最多安排 ${MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES} 次成员派遣，以符合 Omni 每轮共享预算`);
+  return team;
+}
+
 /** 工具调用参数宽容解析为 JSON 对象（仅当整段 args 是 JSON 对象时成功）。 */
 function parseToolJsonArgs(raw: string): Record<string, unknown> | null {
   const text = raw.trim();
@@ -532,6 +607,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
   const readPersonaTool = requireTool("read_persona");
   const updatePersonaTool = requireTool("update_persona");
   const installExpertTool = requireTool("install_expert");
+  const installExpertTeamTool = requireTool("install_expert_team");
 
   registry.register({
     id: searchSessionsTool.id,
@@ -979,6 +1055,48 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           ok: false,
           error: error instanceof Error ? error.message : "专家定义校验失败",
         };
+      }
+    },
+  });
+
+  registry.register({
+    id: installExpertTeamTool.id,
+    command: installExpertTeamTool.command,
+    title: installExpertTeamTool.title,
+    execute: async (resolvedCommand) => {
+      try {
+        const team = parseExpertTeamFromArgs(resolvedCommand.args);
+        const existed = expertTeamRegistry.get(team.id);
+        if (existed && expertTeamRegistry.listRuns(team.id).some((run) => run.status === "provisioning" || run.status === "running")) {
+          throw new Error("该专家团当前有协作正在运行，请完成或中断后再更新");
+        }
+        const approved = await requestConfirmation({
+          source: "install_expert_team",
+          title: existed ? "更新专家团？" : "保存专家团？",
+          summary: "模型请求保存一组专家与可执行协作场景。",
+          riskLevel: "write",
+          details: [
+            { label: "专家团", value: `${team.name}（${team.id}）` },
+            { label: "成员", value: team.members.map((member) => member.name).join("、") },
+            { label: "协作场景", value: `${team.workflows?.length ?? 0} 个` },
+            { label: "操作", value: existed ? "更新已有团队" : "新建团队" },
+          ],
+          targets: [team.id],
+          warning: "保存会立即更新本地专家团配置，只有你确认后才会写入。",
+          confirmLabel: existed ? "确认更新" : "确认保存",
+        });
+        if (!approved) return { ok: false, error: "已取消：未确认保存专家团" };
+        const saved = expertTeamRegistry.save(team);
+        return {
+          ok: true,
+          outputText: existed
+            ? `专家团「${saved.name}」已更新，可在专家页的专家团管理中查看。`
+            : `专家团「${saved.name}」已创建，可在专家页的专家团管理中查看和使用。`,
+          data: { id: saved.id, name: saved.name, existed, memberCount: saved.members.length, workflowCount: saved.workflows?.length ?? 0 },
+          artifact: { type: "expert-team", title: `专家团：${saved.name}（${saved.id}）`, path: null },
+        };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "专家团定义校验失败" };
       }
     },
   });

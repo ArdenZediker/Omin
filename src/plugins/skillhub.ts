@@ -161,7 +161,7 @@ export interface SkillhubInstallOutcome {
  *  里缺失的视觉信息（尤其是 `iconUrl` —— SKILL.md 里通常没有这一行，
  *  不补的话已安装技能的图标会走 kind 兜底，显示成所有技能同款的占位 Wand2）。
  *
- *  可选 options.skillsetSlug 表示「这次安装是跟着某个专家团进来的」，会被写进
+ *  可选 options.skillsetSlug 表示「这次安装是跟着某个技能套件进来的」，会被写进
  *  `source.skillsetSlug`，让「我的技能」能把这些子技能收进套件卡片而不平铺。 */
 export async function installSkillhubSkill(
   slug: string,

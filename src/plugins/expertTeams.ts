@@ -1,6 +1,7 @@
 import { readSqliteBackedJson, saveSqliteBackedValue } from "../app/sqliteStorage";
 
 export const EXPERT_TEAMS_STORAGE_KEY = "omni_expert_teams_v1";
+export const MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES = 5;
 
 export type ExpertTeamMember = {
   id: string;
@@ -9,11 +10,34 @@ export type ExpertTeamMember = {
   role: string;
 };
 
+export type ExpertTeamWorkflowAssignment = {
+  memberId: string;
+  instruction: string;
+};
+
+export type ExpertTeamWorkflowPhase = {
+  id: string;
+  name: string;
+  description: string;
+  dependsOn: string[];
+  assignments: ExpertTeamWorkflowAssignment[];
+};
+
+export type ExpertTeamWorkflow = {
+  id: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  phases: ExpertTeamWorkflowPhase[];
+};
+
 export type ExpertTeam = {
   id: string;
   name: string;
   description: string;
+  leadInstruction?: string;
   members: ExpertTeamMember[];
+  workflows?: ExpertTeamWorkflow[];
   createdAt: number;
   updatedAt: number;
 };
@@ -108,9 +132,10 @@ export const expertTeamRegistry = {
   },
 
   save(team: ExpertTeam): ExpertTeam {
-    validateTeam(team);
     const store = readStore();
     const index = store.teams.findIndex((entry) => entry.id === team.id);
+    const isLegacySingleMember = index >= 0 && store.teams[index].members.length === 1 && team.members.length === 1;
+    validateTeam(team, { allowLegacySingleMember: isLegacySingleMember });
     const saved = { ...team, updatedAt: Date.now() };
     if (index < 0) store.teams.push(saved);
     else store.teams[index] = saved;
@@ -202,16 +227,62 @@ export const expertTeamRegistry = {
   },
 };
 
-export function validateTeam(team: ExpertTeam): void {
+export function validateTeam(team: ExpertTeam, options: { allowLegacySingleMember?: boolean } = {}): void {
   if (!team.id.trim() || !team.name.trim()) throw new Error("专家团需要唯一 id 和名称");
-  if (team.members.length === 0) throw new Error("专家团至少需要一名成员");
+  if (team.members.length < 2 && !options.allowLegacySingleMember) throw new Error("专家团至少需要两位不同专家");
   if (team.members.length > 5) throw new Error("每个专家团最多 5 名成员");
   const memberIds = new Set<string>();
+  const expertIds = new Set<string>();
   for (const member of team.members) {
     if (!member.id.trim() || !member.expertId.trim() || !member.role.trim()) throw new Error("每位成员都需要专家档案和明确分工");
     if (memberIds.has(member.id)) throw new Error(`专家团成员 id 重复：${member.id}`);
+    if (expertIds.has(member.expertId)) throw new Error(`专家档案不能重复加入团队：${member.expertId}`);
     memberIds.add(member.id);
+    expertIds.add(member.expertId);
   }
+  const knownMemberIds = new Set(team.members.map((member) => member.id));
+  const workflowIds = new Set<string>();
+  for (const workflow of team.workflows ?? []) {
+    if (!workflow.id.trim() || !workflow.name.trim()) throw new Error("协作场景需要唯一 id 和名称");
+    if (workflowIds.has(workflow.id)) throw new Error(`协作场景 id 重复：${workflow.id}`);
+    workflowIds.add(workflow.id);
+    if (workflow.triggers.length === 0) throw new Error(`协作场景「${workflow.name}」至少需要一个触发条件`);
+    if (workflow.phases.length === 0) throw new Error(`协作场景「${workflow.name}」至少需要一个阶段`);
+    const dispatchCount = workflow.phases.reduce((count, phase) => count + phase.assignments.length, 0);
+    if (dispatchCount > MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES) throw new Error(`协作场景「${workflow.name}」最多安排 ${MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES} 次成员派遣`);
+    const phaseIds = new Set<string>();
+    for (const phase of workflow.phases) {
+      if (!phase.id.trim() || !phase.name.trim()) throw new Error("协作阶段需要唯一 id 和名称");
+      if (phaseIds.has(phase.id)) throw new Error(`协作阶段 id 重复：${phase.id}`);
+      phaseIds.add(phase.id);
+      if (phase.assignments.length === 0) throw new Error(`阶段「${phase.name}」至少需要一位成员`);
+      const phaseMemberIds = new Set<string>();
+      for (const assignment of phase.assignments) {
+        if (!knownMemberIds.has(assignment.memberId)) throw new Error(`阶段「${phase.name}」引用了不存在的成员：${assignment.memberId}`);
+        if (!assignment.instruction.trim()) throw new Error(`阶段「${phase.name}」中每项分工都需要明确指令`);
+        if (phaseMemberIds.has(assignment.memberId)) throw new Error(`阶段「${phase.name}」不能重复派遣同一成员`);
+        phaseMemberIds.add(assignment.memberId);
+      }
+    }
+    for (const phase of workflow.phases) {
+      if (phase.dependsOn.includes(phase.id)) throw new Error(`阶段「${phase.name}」不能依赖自身`);
+      for (const dependency of phase.dependsOn) {
+        if (!phaseIds.has(dependency)) throw new Error(`阶段「${phase.name}」依赖了不存在的阶段：${dependency}`);
+      }
+    }
+    const resolved = new Set<string>();
+    while (resolved.size < workflow.phases.length) {
+      const ready = workflow.phases.filter((phase) => !resolved.has(phase.id) && phase.dependsOn.every((id) => resolved.has(id)));
+      if (ready.length === 0) throw new Error(`协作场景「${workflow.name}」的阶段依赖存在循环`);
+      ready.forEach((phase) => resolved.add(phase.id));
+    }
+  }
+}
+
+export function getTeamWorkflowDispatchCount(team: ExpertTeam, workflowId: string): number {
+  const workflow = team.workflows?.find((entry) => entry.id === workflowId);
+  if (!workflow) throw new Error(`找不到协作场景：${workflowId}`);
+  return workflow.phases.reduce((count, phase) => count + phase.assignments.length, 0);
 }
 
 export function projectTeamTasks(events: readonly ExpertTeamEvent[]): ExpertTeamTask[] {

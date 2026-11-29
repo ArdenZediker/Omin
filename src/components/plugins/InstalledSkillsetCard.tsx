@@ -1,8 +1,8 @@
 /**
- * 「我的技能」里已安装专家团的套件卡片。
+ * 「我的技能」里已安装 SkillHub 技能套件的卡片。
  *
  * 与普通技能卡片的区别（用户要求的「一套展示」）：
- *   - 带「套件」徽标，默认收起，点击可展开；
+ *   - 带「技能套件」徽标，默认收起，点击可展开；
  *   - 展开后懒加载 SkillHub 详情 + batch 子技能元数据，列出引用的子技能：
  *     已装的打勾，未装的给单装按钮，底部提供一键补装与卸载整套；
  *   - 启用开关沿用普通技能的 OmniSwitch 行为。
@@ -11,7 +11,7 @@
  *
  * 本卡片同时是子技能在「我的技能」里的**唯一落点**：凡 `source.skillsetSlug`
  * 指向本套件的子技能，都会被父级从平铺列表摘掉（见 collectSkillsetChildIds），
- * 只在展开态的子技能列表里出现 —— 用户要的「按专家团一套展示，不散开」。
+ * 只在展开态的子技能列表里出现，避免与所属套件重复展示。
  */
 import { memo, useCallback, useState } from "react";
 import {
@@ -37,7 +37,7 @@ import type { PluginManifest } from "../../plugins/types";
 import OmniSwitch from "../ui/OmniSwitch";
 
 /**
- * 收集已安装专家团：id → skillset slug。
+ * 收集已安装技能套件：id → skillset slug。
  * installSkillhubSkillset 注册时 source = { type: "marketplace", repository: "skillset/<slug>" }。
  */
 export function collectSkillsetSlugs(): Map<string, string> {
@@ -55,7 +55,7 @@ export function collectSkillsetSlugs(): Map<string, string> {
 }
 
 /**
- * 收集「属于这些已安装专家团」的子技能 id，供「我的技能」把它们从平铺列表里摘掉。
+ * 收集「属于这些已安装技能套件」的子技能 id，供「我的技能」把它们从平铺列表里摘掉。
  *
  * 依据是子技能自己 `source.skillsetSlug`（由 installSkillsetChildren 写入），
  * 因此完全同步、不需要再请求 skillset 详情接口。
@@ -222,7 +222,7 @@ function InstalledSkillsetCardImpl({
           </p>
           <div className="plugin-card__meta">
             <div className="plugin-card__meta-left">
-              <span>SkillHub 专家团</span>
+              <span>SkillHub 技能套件</span>
               {loaded && children.length > 0 && <span>· {children.length} 个子技能</span>}
             </div>
           </div>

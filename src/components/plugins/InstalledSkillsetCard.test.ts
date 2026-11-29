@@ -38,7 +38,7 @@ const childOf = (id: string, slug: string) => [
 const plain = (id: string) =>
   [manifestOf(id), { type: "marketplace" as const, repository: `skillhub/${id}` }] as const;
 
-describe("专家团归组：collectSkillsetSlugs / collectSkillsetChildIds", () => {
+describe("技能套件归组：collectSkillsetSlugs / collectSkillsetChildIds", () => {
   it("按 source 归属把子技能挂到对应套件下", () => {
     pluginRegistry.load();
     pluginRegistry.install(...suite("suite-one-plugin", "suite-one"));

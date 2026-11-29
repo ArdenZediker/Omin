@@ -8,8 +8,14 @@ const listFilesParams = getToolManifestById("list_files")?.parameters;
 const writeFileParams = getToolManifestById("write_file")?.parameters;
 const searchFilesParams = getToolManifestById("search_files")?.parameters;
 const installExpertParams = getToolManifestById("install_expert")?.parameters;
+const installExpertTeamParams = getToolManifestById("install_expert_team")?.parameters;
 
 describe("validateToolArgs（用下发给模型的同一份 schema 校验入参）", () => {
+  it("暴露完整专家团保存参数", () => {
+    expect(installExpertTeamParams?.properties).toHaveProperty("team");
+    expect(installExpertTeamParams?.required).toContain("team");
+  });
+
   it("未声明 parameters 的工具不校验", () => {
     expect(validateToolArgs(undefined, { anything: 1 })).toBeNull();
   });

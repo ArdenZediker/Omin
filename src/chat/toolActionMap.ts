@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Search,
   Terminal as TerminalIcon,
+  UsersRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { FileDiff } from "./fileDiff";
@@ -70,6 +71,7 @@ const VERB_MAP: Record<string, ToolActionMeta> = {
   read_persona: { verb: "读取", title: "Read Persona", icon: Eye, producesFile: false },
   update_persona: { verb: "更新", title: "Update Persona", icon: Pencil, producesFile: true },
   install_expert: { verb: "安装", title: "Install Expert", icon: PackagePlus, producesFile: false },
+  install_expert_team: { verb: "保存", title: "Install Expert Team", icon: UsersRound, producesFile: false },
   install_skill: { verb: "安装", title: "Install Skill", icon: PackagePlus, producesFile: false },
   use_skill: { verb: "载入", title: "Use Skill", icon: BookOpen, producesFile: false },
   todo_write: { verb: "规划", title: "Todo Write", icon: ListChecks, producesFile: false },

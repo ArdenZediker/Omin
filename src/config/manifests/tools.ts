@@ -341,6 +341,24 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     },
   },
   {
+    id: "install_expert_team",
+    command: "/install_expert_team",
+    title: "Install Expert Team",
+    description: "Create or update a complete expert team with configured members and dependency-aware workflows.",
+    promptContribution:
+      "Call /install_expert_team only after the user confirms saving a complete team. Pass {team:{id,name,description,leadInstruction,members,workflows}}; members reference enabled expertIds, and workflow phases define dependencies and member assignments. Existing team ids update in place.",
+    parameters: {
+      type: "object",
+      properties: {
+        team: {
+          type: "object",
+          description: "Complete team object: id (stable kebab-case), name, description, leadInstruction (lead routing/synthesis rules), members [{id,expertId,name,role}], workflows [{id,name,description,triggers,phases:[{id,name,description,dependsOn,assignments:[{memberId,instruction}]}]}]. At least two distinct enabled experts are required; workflow phases must form an acyclic dependency graph.",
+        },
+      },
+      required: ["team"],
+    },
+  },
+  {
     id: "web_search",
     command: "/web_search",
     title: "Web Search",
@@ -727,6 +745,7 @@ export const DEFAULT_MODEL_TOOL_IDS = [
   "use_skill",
   "install_skill",
   "install_expert",
+  "install_expert_team",
   "web_search",
   "web_fetch",
   "export_docx",
@@ -750,6 +769,7 @@ export const BUILTIN_TOOL_IDS = [
   "read_persona",
   "update_persona",
   "install_expert",
+  "install_expert_team",
   "install_skill",
   "web_search",
   "web_fetch",

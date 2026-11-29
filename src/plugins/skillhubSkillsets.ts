@@ -1,7 +1,7 @@
 /**
- * SkillHub 专家团（skillsets）接入。
+ * SkillHub 技能套件（skillsets）接入。
  *
- * 专家团是官方编排的 meta-skill 包，与单个技能的区别：
+ * 技能套件是官方编排的 meta-skill 包，与单个技能的区别：
  *   - content 本身就是一份完整的 SKILL.md 原文，frontmatter 里
  *     package_type: meta-skill，orchestration.children 列出引用的子技能 slug，
  *     正文是按步骤串联的工作流。装一条即可用，子技能属于按需增强。
@@ -14,7 +14,7 @@
  * 统一经 Rust 命令转发。
  *
  * 安装形态：content 直接落地为 skills_dir/<slug>/SKILL.md 并注册为**一条** skill
- * 插件（不是把子技能逐个展开成顶层技能），保持「一个专家团 = 一个包」的心智。
+ * 插件（不是把子技能逐个展开成顶层技能），保持「一个技能套件 = 一个包」的心智。
  * 支持两种口径：**一键安装**（本体 + 全部引用子技能，走 installSkillsetChildren）
  * 与**仅装本体**（子技能事后在详情抽屉里按需补）。
  *
@@ -27,7 +27,7 @@ import { pluginRegistry, parseSkillMarkdown } from "./registry";
 import { installSkillhubSkill, uninstallSkillhubSkill } from "./skillhub";
 import type { PluginManifest } from "./types";
 
-/** 专家团场景分类 key → 中文展示名（与 /api/v1/skillsets 的 scene 字段对应）。 */
+/** 技能套件场景分类 key → 中文展示名（与 /api/v1/skillsets 的 scene 字段对应）。 */
 const SKILLSET_SCENE_MAP: Record<string, string> = {
   academic: "学术研究",
   "content-creation": "内容创作",
@@ -102,7 +102,7 @@ export interface SkillsetChildrenResult {
   missing: Array<{ slug: string; namespace: string }>;
 }
 
-/** 专家团列表。接口一次返回全量（59 条，无分页字段）。 */
+/** 技能套件列表。接口一次返回全量（59 条，无分页字段）。 */
 export async function listSkillhubSkillsets(): Promise<SkillhubSkillset[]> {
   const raw = await invoke<unknown[]>("list_skillhub_skillsets");
   return (raw ?? [])
@@ -110,7 +110,7 @@ export async function listSkillhubSkillsets(): Promise<SkillhubSkillset[]> {
     .filter((s) => Boolean(s.slug));
 }
 
-/** 专家团详情：content（meta-skill 原文）+ 子技能精确映射。 */
+/** 技能套件详情：content（meta-skill 原文）+ 子技能精确映射。 */
 export async function getSkillhubSkillset(
   slug: string,
 ): Promise<SkillhubSkillset> {
@@ -141,21 +141,21 @@ export interface SkillsetInstallOutcome {
 }
 
 /**
- * 安装专家团：把 content 落地为一条 meta-skill 插件。
+ * 安装技能套件：把 content 落地为一条 meta-skill 插件。
  * 不走 zip 下载——详情接口的 content 已经是完整 SKILL.md 原文。
  */
 export async function installSkillhubSkillset(
   set: SkillhubSkillset,
 ): Promise<SkillsetInstallOutcome> {
   if (!set.content) {
-    throw new Error("专家团内容缺失，请先加载详情");
+    throw new Error("技能套件内容缺失，请先加载详情");
   }
   const res = await invoke<{ slug: string; path: string; skill_md: string }>(
     "install_skillhub_meta_skill",
     { slug: set.slug, content: set.content },
   );
   const parsed = parseSkillMarkdown(res.skill_md);
-  if (!parsed) throw new Error("专家团 SKILL.md 解析失败");
+  if (!parsed) throw new Error("技能套件 SKILL.md 解析失败");
   parsed.id = res.slug;
   parsed.kind = "skill";
   parsed.resourceBase = res.path;
@@ -170,7 +170,7 @@ export async function installSkillhubSkillset(
   return { slug: res.slug, path: res.path, manifest: parsed };
 }
 
-/** 卸载专家团：与单个技能共用同一目录与卸载命令。 */
+/** 卸载技能套件：与单个技能共用同一目录与卸载命令。 */
 export async function uninstallSkillhubSkillset(slug: string): Promise<void> {
   await uninstallSkillhubSkill(slug);
 }
@@ -214,7 +214,7 @@ function findInstalledChildId(c: SkillsetChildDetail): string | null {
 }
 
 /**
- * 安装（或认领）一个专家团的全部子技能，并记录归属关系。
+ * 安装（或认领）一个技能套件的全部子技能，并记录归属关系。
  *
  * **已装的不重装**，只补 `source.skillsetSlug`：`registry.install()` 会把 entry
  * 整个换掉、`enabled` 重置为 true，用户手工关掉的子技能会被悄悄打开。
@@ -247,14 +247,14 @@ export async function installSkillsetChildren(
   return { claimed, installed, failed };
 }
 
-/** 已经尝试过回填的专家团 slug（每个套件每会话只试一次）。 */
+/** 已经尝试过回填的套件 slug（每个套件每会话只试一次）。 */
 const repairedSkillsetSlugs = new Set<string>();
 
 /**
  * 回填历史数据的子技能归属。
  *
  * `skillsetSlug` 是本轮才引入的字段，在那之前装的子技能没有它，会一直平铺在
- * 「我的技能」里。这里对**已安装**的专家团各拉一次详情，把已装的子技能补上归属。
+ * 「我的技能」里。这里对**已安装**的技能套件各拉一次详情，把已装的子技能补上归属。
  *
  * best-effort：离线、套件下架等失败一律静默跳过（这只是展示归组，不该打扰用户）；
  * 且每个 slug 每会话最多尝试一次，避免网络抖动时反复请求。

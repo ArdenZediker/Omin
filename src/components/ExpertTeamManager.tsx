@@ -8,6 +8,8 @@ import {
   projectTeamTasks,
   type ExpertTeam,
   type ExpertTeamMember,
+  type ExpertTeamWorkflow,
+  type ExpertTeamWorkflowPhase,
 } from "../plugins/expertTeams";
 
 function newId(prefix: string): string {
@@ -16,7 +18,15 @@ function newId(prefix: string): string {
 
 function blankTeam(): ExpertTeam {
   const now = Date.now();
-  return { id: newId("team"), name: "", description: "", members: [], createdAt: now, updatedAt: now };
+  return { id: newId("team"), name: "", description: "", members: [], workflows: [], createdAt: now, updatedAt: now };
+}
+
+function blankPhase(index: number): ExpertTeamWorkflowPhase {
+  return { id: newId(`phase-${index + 1}`), name: `阶段 ${index + 1}`, description: "", dependsOn: [], assignments: [] };
+}
+
+function blankWorkflow(index: number): ExpertTeamWorkflow {
+  return { id: newId(`workflow-${index + 1}`), name: `协作场景 ${index + 1}`, description: "", triggers: [], phases: [blankPhase(0)] };
 }
 
 export default function ExpertTeamManager({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -32,6 +42,8 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
     () => draft ? expertTeamRegistry.listRuns(draft.id).sort((left, right) => right.updatedAt - left.updatedAt) : [],
     [draft?.id, runVersion],
   );
+  const existingDraft = draft ? teams.find((team) => team.id === draft.id) : undefined;
+  const canKeepLegacySingleMember = Boolean(existingDraft?.members.length === 1 && draft?.members.length === 1);
 
   if (!open) return null;
 
@@ -40,12 +52,24 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
     setError("");
   };
   const startEdit = (team: ExpertTeam) => {
-    setDraft({ ...team, members: team.members.map((member) => ({ ...member })) });
+    setDraft({
+      ...team,
+      members: team.members.map((member) => ({ ...member })),
+      workflows: (team.workflows ?? []).map((workflow) => ({
+        ...workflow,
+        triggers: [...workflow.triggers],
+        phases: workflow.phases.map((phase) => ({
+          ...phase,
+          dependsOn: [...phase.dependsOn],
+          assignments: phase.assignments.map((assignment) => ({ ...assignment })),
+        })),
+      })),
+    });
     setError("");
   };
   const addMember = () => {
     const expert = experts.find((entry) => entry.id === memberExpertId);
-    if (!expert || !memberRole.trim() || !draft) return;
+    if (!expert || !memberRole.trim() || !draft || draft.members.some((member) => member.expertId === expert.id)) return;
     const member: ExpertTeamMember = {
       id: newId("member"),
       expertId: expert.id,
@@ -55,6 +79,13 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
     setDraft({ ...draft, members: [...draft.members, member] });
     setMemberExpertId("");
     setMemberRole("");
+  };
+  const updateWorkflow = (workflowId: string, update: (workflow: ExpertTeamWorkflow) => ExpertTeamWorkflow) => {
+    if (!draft) return;
+    setDraft({ ...draft, workflows: (draft.workflows ?? []).map((workflow) => workflow.id === workflowId ? update(workflow) : workflow) });
+  };
+  const updatePhase = (workflowId: string, phaseId: string, update: (phase: ExpertTeamWorkflowPhase) => ExpertTeamWorkflowPhase) => {
+    updateWorkflow(workflowId, (workflow) => ({ ...workflow, phases: workflow.phases.map((phase) => phase.id === phaseId ? update(phase) : phase) }));
   };
   const save = () => {
     if (!draft) return;
@@ -75,6 +106,7 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+  const workflows = draft?.workflows ?? [];
 
   return createPortal((
     <>
@@ -103,34 +135,84 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
             {draft ? (
               <>
                 <label className="expert-team-manager__field">名称<input value={draft.name} maxLength={40} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="例如：产品发布评审组" /></label>
-                <label className="expert-team-manager__field">工作目标<textarea value={draft.description} rows={2} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="描述团队要共同完成的目标" /></label>
+                <label className="expert-team-manager__field">团队目标<textarea value={draft.description} rows={2} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="描述团队要共同完成的目标" /></label>
+                <label className="expert-team-manager__field">主理人职责<textarea value={draft.leadInstruction ?? ""} rows={3} onChange={(event) => setDraft({ ...draft, leadInstruction: event.target.value })} placeholder="描述何时直接回答、何时选择协作场景，以及如何核对成员结论并处理分歧" /></label>
 
-                <div className="expert-team-manager__section-head"><strong>成员与分工</strong><span>{draft.members.length}/5</span></div>
+                <div className="expert-team-manager__section-head"><strong>专家成员与职责</strong><span>{draft.members.length}/5</span></div>
                 <div className="expert-team-manager__members">
                   {draft.members.map((member) => (
                     <div className="expert-team-manager__member" key={member.id}>
                       <div><strong>{member.name}</strong><span>{member.role}</span></div>
-                      <button type="button" title={`移除 ${member.name}`} aria-label={`移除 ${member.name}`} onClick={() => setDraft({ ...draft, members: draft.members.filter((item) => item.id !== member.id) })}><X size={15} /></button>
+                      <button type="button" title={`移除 ${member.name}`} aria-label={`移除 ${member.name}`} onClick={() => setDraft({
+                        ...draft,
+                        members: draft.members.filter((item) => item.id !== member.id),
+                        workflows: (draft.workflows ?? []).map((workflow) => ({
+                          ...workflow,
+                          phases: workflow.phases.map((phase) => ({
+                            ...phase,
+                            assignments: phase.assignments.filter((assignment) => assignment.memberId !== member.id),
+                          })),
+                        })),
+                      })}><X size={15} /></button>
                     </div>
                   ))}
-                  {draft.members.length === 0 && <p className="expert-team-manager__empty">添加专家档案并说明它在团队中的具体职责。</p>}
+                  {draft.members.length === 0 && <p className="expert-team-manager__empty">至少添加两位不同专家，并为每位专家指定本团队中的职责。</p>}
+                  {draft.members.length === 1 && <p className="expert-team-manager__empty">{canKeepLegacySingleMember ? "这是旧版单成员团队；可继续维护，或添加一位不同专家升级为团队协作。" : "还需添加一位不同专家，专家团至少由两位专家组成。"}</p>}
                 </div>
 
                 {draft.members.length < 5 && (
                   <div className="expert-team-manager__add-member">
                     <select aria-label="选择成员专家" value={memberExpertId} onChange={(event) => setMemberExpertId(event.target.value)}>
                       <option value="">选择专家</option>
-                      {experts.map((expert) => <option key={expert.id} value={expert.id}>{expert.name}</option>)}
+                      {experts.filter((expert) => !draft.members.some((member) => member.expertId === expert.id)).map((expert) => <option key={expert.id} value={expert.id}>{expert.name}</option>)}
                     </select>
                     <input aria-label="成员分工" value={memberRole} onChange={(event) => setMemberRole(event.target.value)} placeholder="职责，例如：核对数据与证据" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addMember(); } }} />
                     <button type="button" title="添加成员" aria-label="添加成员" disabled={!memberExpertId || !memberRole.trim()} onClick={addMember}><Plus size={16} /></button>
                   </div>
                 )}
 
+                <div className="expert-team-manager__section-head">
+                  <strong>可复用协作场景</strong>
+                  <button type="button" className="expert-team-manager__inline-action" onClick={() => setDraft({ ...draft, workflows: [...workflows, blankWorkflow(workflows.length)] })}><Plus size={13} /> 添加场景</button>
+                </div>
+                {workflows.map((workflow) => (
+                  <section className="expert-team-manager__workflow" key={workflow.id}>
+                    <div className="expert-team-manager__workflow-header">
+                      <input aria-label="协作场景名称" value={workflow.name} onChange={(event) => updateWorkflow(workflow.id, (entry) => ({ ...entry, name: event.target.value }))} placeholder="场景名称，例如：发布风险评估" />
+                      <button type="button" className="expert-team-manager__workflow-remove" title="删除场景" aria-label="删除场景" onClick={() => setDraft({ ...draft, workflows: workflows.filter((entry) => entry.id !== workflow.id) })}><X size={14} /></button>
+                    </div>
+                    <input aria-label="场景触发条件" value={workflow.triggers.join("、")} onChange={(event) => updateWorkflow(workflow.id, (entry) => ({ ...entry, triggers: [...new Set(event.target.value.split(/[、,，\n]/).map((value) => value.trim()).filter(Boolean))] }))} placeholder="适用问法或触发条件，用顿号分隔" />
+                    <textarea aria-label="场景目标" value={workflow.description} rows={2} onChange={(event) => updateWorkflow(workflow.id, (entry) => ({ ...entry, description: event.target.value }))} placeholder="这个场景要解决什么问题、交付什么结果？" />
+                    <div className="expert-team-manager__phases">
+                      {workflow.phases.map((phase, phaseIndex) => (
+                        <article className="expert-team-manager__phase" key={phase.id}>
+                          <div className="expert-team-manager__phase-heading"><strong>{phaseIndex + 1}. 阶段</strong><button type="button" aria-label="删除阶段" title="删除阶段" onClick={() => updateWorkflow(workflow.id, (entry) => ({ ...entry, phases: entry.phases.filter((item) => item.id !== phase.id).map((item) => ({ ...item, dependsOn: item.dependsOn.filter((id) => id !== phase.id) })) }))}><X size={13} /></button></div>
+                          <input aria-label="阶段名称" value={phase.name} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, name: event.target.value }))} placeholder="阶段名称" />
+                          <input aria-label="阶段说明" value={phase.description} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, description: event.target.value }))} placeholder="阶段目标和交付" />
+                          {workflow.phases.length > 1 && <div className="expert-team-manager__dependencies"><span>依赖阶段</span>{workflow.phases.filter((item) => item.id !== phase.id).map((item) => <label key={item.id}><input type="checkbox" checked={phase.dependsOn.includes(item.id)} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, dependsOn: event.target.checked ? [...entry.dependsOn, item.id] : entry.dependsOn.filter((id) => id !== item.id) }))} />{item.name || "未命名阶段"}</label>)}</div>}
+                          <div className="expert-team-manager__assignments">
+                            {phase.assignments.map((assignment, assignmentIndex) => (
+                              <div className="expert-team-manager__assignment" key={`${phase.id}-${assignmentIndex}`}>
+                                <select aria-label="场景成员" value={assignment.memberId} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.map((item, index) => index === assignmentIndex ? { ...item, memberId: event.target.value } : item) }))}>
+                                  <option value="">选择专家成员</option>{draft.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                                </select>
+                                <input aria-label="场景成员任务" value={assignment.instruction} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.map((item, index) => index === assignmentIndex ? { ...item, instruction: event.target.value } : item) }))} placeholder="该成员在此阶段的具体任务" />
+                                <button type="button" aria-label="移除成员分工" title="移除成员分工" onClick={() => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.filter((_, index) => index !== assignmentIndex) }))}><X size={13} /></button>
+                              </div>
+                            ))}
+                            <button type="button" className="expert-team-manager__inline-action" disabled={draft.members.length === 0} onClick={() => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: [...entry.assignments, { memberId: draft.members[0]?.id ?? "", instruction: "" }] }))}><Plus size={12} /> 指定成员</button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                    <button type="button" className="expert-team-manager__inline-action" onClick={() => updateWorkflow(workflow.id, (entry) => ({ ...entry, phases: [...entry.phases, blankPhase(entry.phases.length)] }))}><Plus size={12} /> 添加阶段</button>
+                  </section>
+                ))}
+
                 {error && <p className="expert-team-manager__error" role="alert">{error}</p>}
                 <footer className="expert-team-manager__actions">
                   {teams.some((team) => team.id === draft.id) && <button type="button" className="expert-team-manager__delete" onClick={() => remove(draft)}><Trash2 size={14} /> 删除</button>}
-                  <button type="button" className="expert-team-manager__save" disabled={!draft.name.trim() || draft.members.length === 0} onClick={save}><Save size={14} /> 保存专家团</button>
+                  <button type="button" className="expert-team-manager__save" disabled={!draft.name.trim() || (draft.members.length < 2 && !canKeepLegacySingleMember)} onClick={save}><Save size={14} /> 保存专家团</button>
                 </footer>
 
                 {teamRuns.length > 0 && (
@@ -171,7 +253,7 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
                 )}
               </>
             ) : (
-              <div className="expert-team-manager__welcome"><UsersRound size={24} /><strong>按目标组合专家</strong><span>每位成员都绑定现有专家档案，并拥有清晰分工。</span></div>
+              <div className="expert-team-manager__welcome"><UsersRound size={24} /><strong>按目标组合专家</strong><span>主模型负责理解需求与汇总；至少两位不同专家按各自职责协作。</span></div>
             )}
             {experts.length === 0 && <p className="expert-team-manager__error">请先创建并启用专家档案，再配置团队成员。</p>}
           </div>

@@ -1,5 +1,5 @@
 /**
- * SkillHub 专家团浏览/安装面板（原 CB Teams 套件面板的替代实现）。
+ * SkillHub 技能套件浏览/安装面板。
  *
  * 数据来自 SkillHub 官方 skillsets 接口：列表一次拿全（59 条，已含 meta-skill
  * 原文 content），详情接口额外给出子技能的精确 {slug, namespace} 映射，
@@ -41,7 +41,7 @@ import {
   type SkillsetChildDetail,
 } from "../../plugins/skillhubSkillsets";
 
-/** 详情抽屉已懒加载好的内容：专家团详情 + 子技能元数据 + 查不到的项。 */
+/** 详情抽屉已懒加载好的内容：技能套件详情 + 子技能元数据 + 查不到的项。 */
 interface SkillsetDetailState {
   set: SkillhubSkillset;
   children: SkillsetChildDetail[];
@@ -100,7 +100,7 @@ const SkillsetCard = memo(function SkillsetCard({
           </p>
           <div className="plugin-card__meta">
             <div className="plugin-card__meta-left">
-              <span>SkillHub 专家团</span>
+              <span>SkillHub 技能套件</span>
             </div>
           </div>
         </div>
@@ -123,7 +123,7 @@ const SkillsetCard = memo(function SkillsetCard({
         ) : (
           <button
             className="plugin-card__button plugin-card__button--primary"
-            title="安装专家团本体与它引用的全部子技能（已装的不重复装）"
+            title="安装技能套件及其引用的全部子技能（已装的不重复装）"
             onClick={() => onInstallAll(set)}
             disabled={isInstalling}
           >
@@ -193,7 +193,7 @@ type SkillsetDetailDrawerProps = {
   onInstallChildren: (children: SkillsetChildDetail[]) => void;
 };
 
-/** 专家团详情抽屉：描述、场景、子技能列表、来源链接与安装操作。 */
+/** 技能套件详情抽屉：描述、场景、子技能列表、来源链接与安装操作。 */
 function SkillsetDetailDrawer({
   detail,
   loading,
@@ -249,7 +249,7 @@ function SkillsetDetailDrawer({
               <h2>{set.displayName}</h2>
               <div className="skillhub-detail__title-row">
                 <span className="plugin-card__badge">{mapSkillsetScene(set.scene)}</span>
-                <span className="skillhub-detail__source">SkillHub 专家团</span>
+                <span className="skillhub-detail__source">SkillHub 技能套件</span>
               </div>
             </div>
           </div>
@@ -350,7 +350,7 @@ function SkillsetDetailDrawer({
             <>
               <button
                 className="plugin-card__button plugin-card__button--primary"
-                title="安装专家团本体与它引用的全部子技能（已装的不重复装）"
+                title="安装技能套件及其引用的全部子技能（已装的不重复装）"
                 onClick={() => onInstallAll(set)}
                 disabled={isInstalling}
               >
@@ -363,7 +363,7 @@ function SkillsetDetailDrawer({
               </button>
               <button
                 className="plugin-card__button plugin-card__button--secondary"
-                title="只装专家团本体（一条 meta-skill），子技能以后按需再补"
+                title="只安装套件主技能（meta-skill），子技能以后按需再补"
                 onClick={() => onInstallBodyOnly(set)}
                 disabled={isInstalling}
               >
@@ -397,7 +397,7 @@ function SkillsetDetailDrawer({
   );
 }
 
-/** 专家团浏览面板主体。 */
+/** 技能套件浏览面板主体。 */
 export default function SkillsetsBrowser() {
   const [sets, setSets] = useState<SkillhubSkillset[]>([]);
   const [query, setQuery] = useState("");
@@ -495,7 +495,7 @@ export default function SkillsetsBrowser() {
   }, []);
 
   /**
-   * 一键安装：专家团本体 + 全部引用子技能。
+   * 一键安装：套件主技能 + 全部引用子技能。
    *
    * 必须先取一次详情再装子技能 —— 列表接口只给 skillSlugs，子技能的精确
    * `{slug, namespace}` 映射只在详情接口里，这一步请求省不掉。
@@ -513,7 +513,7 @@ export default function SkillsetsBrowser() {
       const res = await loadSkillsetChildren(set.slug);
       const { failed } = await installSkillsetChildren(res.items, set.slug);
       if (failed > 0) {
-        setError(`专家团已安装；${failed} 个子技能安装失败，其余已完成`);
+        setError(`技能套件已安装；${failed} 个子技能安装失败，其余已完成`);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -624,7 +624,7 @@ export default function SkillsetsBrowser() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索专家团名称、描述或场景…"
+          placeholder="搜索技能套件名称、描述或场景…"
         />
       </div>
 
@@ -639,7 +639,7 @@ export default function SkillsetsBrowser() {
         </div>
       )}
       {!loading && !error && filtered.length === 0 && (
-        <div className="skillhub-browser__empty">暂时没有找到匹配的专家团</div>
+        <div className="skillhub-browser__empty">暂时没有找到匹配的技能套件</div>
       )}
 
       <div
