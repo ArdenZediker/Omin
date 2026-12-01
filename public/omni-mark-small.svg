@@ -1,27 +1,6 @@
 <svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="orbit" x1="34" y1="24" x2="94" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#7C8FFF"/>
-      <stop offset="0.58" stop-color="#5C75FF"/>
-      <stop offset="1" stop-color="#63E3D5"/>
-    </linearGradient>
-    <radialGradient id="core" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(64 64) rotate(90) scale(18)">
-      <stop offset="0" stop-color="#EAF4FF"/>
-      <stop offset="0.48" stop-color="#BBD2FF"/>
-      <stop offset="1" stop-color="#8DAFFF"/>
-    </radialGradient>
-  </defs>
-
-  <path
-    d="M89 42.5C83.8 35.6 74.8 31 64.8 31C48.9 31 36 43.9 36 59.8C36 75.7 48.9 88.6 64.8 88.6C79.6 88.6 91.8 77.5 93.5 63.2"
-    stroke="url(#orbit)"
-    stroke-width="10"
-    stroke-linecap="round"
-  />
-
-  <circle cx="84.5" cy="38.5" r="7.5" fill="#67DDD2"/>
-  <circle cx="84.5" cy="38.5" r="3" fill="#F2FFFD"/>
-
-  <circle cx="64" cy="64" r="14" fill="url(#core)"/>
-  <circle cx="64" cy="64" r="5" fill="#F8FBFF"/>
+  <title>Omni</title>
+  <rect x="6" y="6" width="116" height="116" rx="30" fill="#111111"/>
+  <rect x="30" y="30" width="68" height="68" rx="20" fill="none" stroke="#FFFFFF" stroke-width="14"/>
+  <circle cx="64" cy="64" r="16" fill="#FFFFFF"/>
 </svg>
