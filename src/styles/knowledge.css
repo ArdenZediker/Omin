@@ -376,6 +376,15 @@
   -webkit-backdrop-filter: none;
 }
 
+/* knowledge.css loads after chat.css; reassert the 64px rail here because the
+ * base selector above would otherwise win over chat's collapsed rule. */
+.omni-knowledge-sidebar.omni-knowledge-sidebar--collapsed {
+  flex: 0 0 64px;
+  width: 64px;
+  min-width: 64px;
+  background: var(--omni-panel-bg) !important;
+}
+
 .omni-knowledge-empty-state {
   color: var(--omni-app-text);
 }
