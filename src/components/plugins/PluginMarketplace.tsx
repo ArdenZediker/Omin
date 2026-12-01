@@ -2773,7 +2773,7 @@ export default function PluginMarketplace({
                         </div>
                         {myExperts.length === 0 && expertDrafts.experts.length === 0 ? (
                           <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
-                            <Bot size={40} strokeWidth={1.2} />
+                            <Bot size={40} strokeWidth={1.8} />
                             <p>暂无可用专家</p>
                             <span>通过对话创建并保存专家后，会显示在这里。</span>
                           </div>
@@ -2832,7 +2832,7 @@ export default function PluginMarketplace({
                         </div>
                         {expertTeams.length === 0 && expertDrafts.teams.length === 0 ? (
                           <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
-                            <UsersRound size={40} strokeWidth={1.2} />
+                            <UsersRound size={40} strokeWidth={1.8} />
                             <p>暂无可用专家团</p>
                             <span>将多个专家组合起来，设置成员分工和可复用的协作流程。</span>
                           </div>
@@ -2883,7 +2883,7 @@ export default function PluginMarketplace({
               const EmptyIcon = emptyInfo.icon;
               return (
                 <div className="plugin-marketplace__empty">
-                  <EmptyIcon size={40} strokeWidth={1.2} />
+                  <EmptyIcon size={40} strokeWidth={1.8} />
                   <p>{emptyInfo.title}</p>
                   <span>{emptyInfo.hint}</span>
                 </div>

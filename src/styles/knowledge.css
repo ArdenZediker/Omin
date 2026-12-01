@@ -657,7 +657,9 @@
 }
 
 .main-chat-nav__brand .omni-knowledge-brand-icon {
-  color: var(--omni-accent);
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 
 .omni-knowledge-capability-icon {

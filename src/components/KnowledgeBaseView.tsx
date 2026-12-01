@@ -5,7 +5,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openPath } from "../app/storageApi";
 import {
-  Bot,
   FolderOpen,
   Grid2x2,
   MessageSquare,
@@ -22,10 +21,11 @@ import {
   SquarePlus,
   Search,
   Settings,
-  Sparkles,
   FileImage as LucideFileImage,
   FileText as LucideFileText,
 } from "lucide-react";
+import { CapabilityIcon } from "./icons/OmniIcons";
+import { omniIconSrc } from "../app/constants";
 import type {
   KnowledgeCollection,
   KnowledgeProcessingDeadLetter,
@@ -1330,7 +1330,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
       <div className="omni-knowledge-layout flex min-h-0 flex-1">
         <aside className="main-chat-nav">
           <button type="button" className="main-chat-nav__brand no-drag" title="Omni" aria-label="Omni">
-            <Bot size={20} strokeWidth={1.8} className="omni-knowledge-brand-icon" />
+            <img src={omniIconSrc} alt="" className="omni-knowledge-brand-icon" />
           </button>
           <div className="main-chat-nav__items">
             <button type="button" className="main-chat-nav__item no-drag" title="聊天" aria-label="聊天" onClick={onBackToChat}>
@@ -1342,7 +1342,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
               title="项目"
               onClick={() => onOpenMarketplace?.()}
             >
-              <Sparkles size={18} strokeWidth={1.8} />
+              <CapabilityIcon size={18} strokeWidth={1.8} />
             </button>
             <button type="button" className="main-chat-nav__item main-chat-nav__item--active no-drag" title="知识库" aria-label="知识库">
               <FolderOpen size={18} strokeWidth={1.8} />
@@ -1907,7 +1907,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
 
                 <div className="mt-4 rounded-xl border border-[var(--omni-panel-border)] bg-[var(--omni-soft-bg)] px-4 py-3 text-sm text-[var(--omni-app-muted)]">
                   <div className="flex items-center gap-2 font-medium text-[var(--omni-app-text)]">
-                    <Sparkles size={15} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--image" />
+                    <CapabilityIcon size={15} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--image" />
                     <span>当前入库策略</span>
                   </div>
                   <div className="mt-2 leading-6">

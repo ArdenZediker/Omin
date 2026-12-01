@@ -12,7 +12,6 @@ import { useLayoutEffect, useSyncExternalStore } from "react";
 import {
   ArrowDown,
   ArrowRight,
-  Bot,
   Cable,
   Clock,
   Compass,
@@ -33,7 +32,6 @@ import {
   Settings,
   Settings2,
   Share2,
-  Sparkles,
   Trash2,
   Wand2,
   X,
@@ -46,6 +44,7 @@ import { buildChatTools } from "../hooks/chatRuntimeHelpers";
 import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatalog";
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
+import { CapabilityIcon, ExpertIcon } from "./icons/OmniIcons";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
@@ -157,7 +156,7 @@ function MarketplaceSourceTabs({
     if (kind === "skill") {
       return [
         { value: "local", label: "我的技能", Icon: LayoutTemplate },
-        { value: "skillhub", label: "SkillHub 实时", Icon: Bot },
+        { value: "skillhub", label: "SkillHub 实时", Icon: ExpertIcon },
         { value: "suites", label: "技能套件", Icon: Package },
         { value: "connectors", label: "远程技能", Icon: Cable },
       ];
@@ -168,7 +167,7 @@ function MarketplaceSourceTabs({
       ];
     }
     if (kind === "expert") {
-      return [{ value: "my", label: "我的专家", Icon: Bot }];
+      return [{ value: "my", label: "我的专家", Icon: ExpertIcon }];
     }
     return [];
   }, [kind]);
@@ -1424,7 +1423,7 @@ export default function MainChatView({
           title="Omni"
           aria-label="Omni"
         >
-          <Bot size={20} strokeWidth={1.8} className="omni-knowledge-brand-icon" />
+          <img src={omniIconSrc} alt="" className="omni-knowledge-brand-icon" />
         </button>
         <div className="main-chat-nav__items">
           <button
@@ -1448,7 +1447,7 @@ export default function MainChatView({
               });
             }}
           >
-            <Sparkles size={18} strokeWidth={1.8} />
+            <CapabilityIcon size={18} strokeWidth={1.8} />
           </button>
           <button
             type="button"
@@ -1491,7 +1490,7 @@ export default function MainChatView({
               {[
                 { kind: "skill" as const, label: "技能", icon: Wand2 },
                 { kind: "connector" as const, label: "连接器", icon: Cable },
-                { kind: "expert" as const, label: "专家", icon: Bot },
+                { kind: "expert" as const, label: "专家", icon: ExpertIcon },
               ].map((item) => (
                 <button
                   key={item.kind}
@@ -2459,7 +2458,7 @@ export default function MainChatView({
                       {!isEmptyGuideCompact && (
                         <>
                           <div className="empty-chat-state__subhead">
-                            <Sparkles size={14} strokeWidth={1.8} />
+                            <CapabilityIcon size={14} strokeWidth={1.8} />
                             <span>推荐起步方式</span>
                           </div>
                           <div className="empty-chat-state__cards">
@@ -2474,7 +2473,7 @@ export default function MainChatView({
                                   {index % 2 === 0 ? (
                                     <Compass size={18} strokeWidth={1.8} />
                                   ) : (
-                                    <Sparkles size={18} strokeWidth={1.8} />
+                                    <CapabilityIcon size={18} strokeWidth={1.8} />
                                   )}
                                 </div>
                                 <div className="empty-chat-state__card-copy">

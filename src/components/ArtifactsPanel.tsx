@@ -318,7 +318,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
 
   const overviewList = artifacts.length === 0 ? (
     <div className="artifacts-panel__empty">
-      <Inbox size={26} strokeWidth={1.4} />
+      <Inbox size={26} strokeWidth={1.8} />
       <p>暂无产物</p>
       <span>让 AI 导出文档、抓取网页或安装技能后，成果会出现在这里</span>
     </div>
@@ -564,7 +564,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
       ) : (
         <div className="artifacts-panel__overview">
           <div className="artifacts-panel__empty">
-            <Inbox size={26} strokeWidth={1.4} />
+            <Inbox size={26} strokeWidth={1.8} />
             <p>标签已关闭</p>
             <span>在概览中点击产物即可重新打开</span>
           </div>

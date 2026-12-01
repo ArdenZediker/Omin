@@ -309,7 +309,7 @@ function parseHunkHeader(line: string) {
 function EmptyState() {
   return (
     <div className="changes-panel__empty">
-      <FileCode2 size={26} strokeWidth={1.4} />
+      <FileCode2 size={26} strokeWidth={1.8} />
       <p>暂无变更</p>
       <span>点击对话消息中的「查看所有变更」按钮，查看本次任务 agent 实际改动的文件。</span>
     </div>

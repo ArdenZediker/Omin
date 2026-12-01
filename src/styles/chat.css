@@ -347,6 +347,7 @@
   width: 17px;
   height: 17px;
   display: block;
+  stroke-width: var(--omni-icon-stroke);
 }
 
 .open-workspace-menu {
@@ -3161,6 +3162,7 @@
 .chat-composer__submit-icon {
   width: 18px;
   height: 18px;
+  stroke-width: var(--omni-icon-stroke);
 }
 
 @media (max-width: 760px) {

@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Bot,
   Check,
   ChevronRight,
   Command,
@@ -12,9 +11,9 @@ import {
   Send,
   Square,
   Target,
-  UsersRound,
   X,
 } from "lucide-react";
+import { ExpertIcon, ExpertTeamIcon } from "./icons/OmniIcons";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import {
@@ -1284,7 +1283,7 @@ export default function ChatInput({
                       }}
                       title="清除当前模式"
                     >
-                      <Bot size={13} strokeWidth={2} />
+                      <ExpertIcon size={13} strokeWidth={2} />
                       <span>{activeModeTypeLabel}: {activeModeLabel}</span>
                       <X size={12} strokeWidth={2} />
                     </button>
@@ -1316,7 +1315,7 @@ export default function ChatInput({
                       }}
                       title="取消本次专家对话（恢复默认角色）"
                     >
-                      <Bot size={13} strokeWidth={2} />
+                      <ExpertIcon size={13} strokeWidth={2} />
                       <span>专家: {selectedExpert.name}</span>
                       <X size={12} strokeWidth={2} />
                     </button>
@@ -1331,7 +1330,7 @@ export default function ChatInput({
                       }}
                       title="取消本次专家团"
                     >
-                      <UsersRound size={13} strokeWidth={2} />
+                      <ExpertTeamIcon size={13} strokeWidth={2} />
                       <span>专家团: {selectedExpertTeam.name}</span>
                       <X size={12} strokeWidth={2} />
                     </button>
@@ -1433,7 +1432,7 @@ export default function ChatInput({
                         onFocus={() => setOpenToolbarPicker("expert")}
                         onClick={() => setOpenToolbarPicker("expert")}
                       >
-                        <Bot size={17} strokeWidth={1.8} />
+                        <ExpertIcon size={17} strokeWidth={1.8} />
                         <span>专家</span>
                         <ChevronRight size={15} className="chat-composer__add-menu-chevron" />
                       </button>
@@ -1448,7 +1447,7 @@ export default function ChatInput({
                         onFocus={() => setOpenToolbarPicker("team")}
                         onClick={() => setOpenToolbarPicker("team")}
                       >
-                        <UsersRound size={17} strokeWidth={1.8} />
+                        <ExpertTeamIcon size={17} strokeWidth={1.8} />
                         <span>专家团</span>
                         <ChevronRight size={15} className="chat-composer__add-menu-chevron" />
                       </button>
@@ -1574,7 +1573,7 @@ export default function ChatInput({
                   title={`当前专家：${boundExpert.name}`}
                   aria-label={`当前专家：${boundExpert.name}`}
                 >
-                  <Bot size={16} strokeWidth={1.8} aria-hidden="true" />
+                  <ExpertIcon size={16} strokeWidth={1.8} aria-hidden="true" />
                   <span>{boundExpert.name}</span>
                   {onUnbindExpert && (
                     <button
@@ -1587,7 +1586,7 @@ export default function ChatInput({
                       title="取消当前专家"
                       aria-label={`取消当前专家：${boundExpert.name}`}
                     >
-                      <X size={12} strokeWidth={2.2} />
+                      <X size={12} strokeWidth={2} />
                     </button>
                   )}
                 </span>
@@ -1729,7 +1728,7 @@ export default function ChatInput({
                     onMouseEnter={() => setSelectedKnowledgeIndex(index)}
                   >
                     <span className="chat-composer__suggestion-icon" aria-hidden="true">
-                      {isExpert ? <Bot size={15} strokeWidth={1.8} /> : <BookOpen size={15} strokeWidth={1.8} />}
+                      {isExpert ? <ExpertIcon size={15} strokeWidth={1.8} /> : <BookOpen size={15} strokeWidth={1.8} />}
                     </span>
                     <span className="chat-composer__suggestion-copy chat-composer__suggestion-copy--knowledge">
                       <span className="chat-composer__suggestion-command">{title}</span>

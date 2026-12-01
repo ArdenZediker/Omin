@@ -1992,6 +1992,7 @@ body:has(.compact-menu-window),
   width: 16px;
   height: 16px;
   display: block;
+  stroke-width: var(--omni-icon-stroke);
 }
 
 .markdown-body {
