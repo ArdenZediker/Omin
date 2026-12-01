@@ -1,4 +1,4 @@
-import { BookOpen, EllipsisVertical, PanelLeftOpen, Plus } from "lucide-react";
+import { BookOpen, EllipsisVertical, Plus } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { KnowledgeCollection } from "../../chat/knowledgeTypes";
 
@@ -17,8 +17,6 @@ export type KnowledgeSidebarCategory = {
 
 type KnowledgeCollectionSidebarProps = {
   isCollapsed: boolean;
-  /** 收起态下唯一显示的"展开"按钮会调用此回调。 */
-  onToggleCollapsed?: () => void;
   categories: KnowledgeSidebarCategory[];
   activeCategoryId: string;
   collections: KnowledgeCollection[];
@@ -38,7 +36,6 @@ function KnowledgeCollectionIcon({ className }: { className?: string }) {
 
 export default function KnowledgeCollectionSidebar({
   isCollapsed,
-  onToggleCollapsed,
   categories,
   activeCategoryId,
   collections,
@@ -59,15 +56,6 @@ export default function KnowledgeCollectionSidebar({
   if (isCollapsed) {
     return (
       <aside className="omni-knowledge-sidebar omni-knowledge-sidebar--collapsed flex min-h-0 shrink-0 flex-col items-center pt-3">
-        <button
-          type="button"
-          onClick={onToggleCollapsed}
-          className="no-drag flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--omni-panel-border)] bg-[var(--omni-panel-bg)] text-[var(--omni-app-muted)] hover:bg-[var(--omni-soft-bg)] hover:text-[var(--omni-app-text)]"
-          title="展开侧栏"
-          aria-label="展开侧栏"
-        >
-          <PanelLeftOpen size={16} strokeWidth={1.8} />
-        </button>
       </aside>
     );
   }
