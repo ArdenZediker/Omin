@@ -17,3 +17,6 @@
 | [research/macos-build-verification-Tauri透明窗口浮层菜单闪烁.md](research/macos-build-verification-Tauri透明窗口浮层菜单闪烁.md) | **技术调研**：分析 Tauri/WebView2 透明窗口的几何与首帧时序风险，提供 instrumentation、固定宿主和独立 popup 的 A/B 决策门 | 调研稿（2026-11-08，静态分析；未做运行时验证） |
 | [research/macos-build-verification-宠物菜单边缘闪烁方案验证.md](research/macos-build-verification-宠物菜单边缘闪烁方案验证.md) | **技术调研**：结合最新 GIF 与当前代码，区分菜单关闭与重绘闪帧，并比较固定 viewport 和独立 popup | 调研稿（2026-11-09，静态分析 + GIF 帧观察；待运行时验证） |
 | [research/macos-build-verification-上下文优先级与召回排序.md](research/macos-build-verification-上下文优先级与召回排序.md) | **技术调研**：核验上下文管理文章并对比 Omni 的召回排序、近期保护和预算压缩策略 | 首期已实施（2026-11-27；回归测试通过，真实质量对照待观察） |
+| [research/v2.0-WorkBuddy-expert-library-size.md](research/v2.0-WorkBuddy-expert-library-size.md) | **技术调研**：评估 WorkBuddy 专家/专家团完整包对 Omni 体积的影响，比较内置、按需和独立离线数据包方案 | 调研稿（2026-12-01；全量包体积待低频实测） |
+| [research/v2.0-WorkBuddy-vs-Omni能力差距.md](research/v2.0-WorkBuddy-vs-Omni能力差距.md) | **技术调研**：对照 WorkBuddy 5.11.3 与 Omni 当前代码，区分任务工作台、企业连接、浏览器自动化和插件供给差异 | 调研稿（2026-12-01；静态对照，账号权限与实机差异待验） |
+| [research/v2.0-WorkBuddy专家目录按需下载.md](research/v2.0-WorkBuddy专家目录按需下载.md) | **技术调研**：评估将 WorkBuddy 轻量专家目录渲染到 Omni，并在使用时按需下载专家包的方案、安全边界与分阶段路径 | 调研稿（2026-12-01；基于公开清单、下载器源码及 Omni 当前实现） |

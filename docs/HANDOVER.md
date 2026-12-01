@@ -116,7 +116,7 @@ node node_modules/vite/bin/vite.js build
 1. **工具说明只经 function calling 的 `tools` 数组到达模型**（`promptContribution ?? description`，不截断）。
    **改工具说明 = 改模型行为**，不是改注释。
 2. **多参工具必须声明 `parameters`**，否则模型拿到空 schema；执行器要能吃 JSON 和纯文本两种入参。
-3. `buildChatTools()` **永不产出 `mcp__*`**；专家工具走 `chat/expertTools.ts::selectExpertTools()`。
+3. 专家继承父会话经过项目范围筛选的内置工具与已信任 MCP；专家自身只配置 `defaultSkillIds`。通用只读子 Agent 仍额外受工具白名单约束。
 
 ### 3.3 多窗口与数据一致性
 
