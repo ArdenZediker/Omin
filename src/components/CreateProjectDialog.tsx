@@ -7,7 +7,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { X, Bot, Wand2, FolderOpen } from "lucide-react";
+import { X, FolderOpen } from "lucide-react";
+import { ExpertIcon, SkillIcon } from "./icons/OmniIcons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ProjectDraft } from "../chat/types";
 import { pluginRegistry } from "../plugins/registry";
@@ -295,25 +296,25 @@ export default function CreateProjectDialog({
               留空则不限制）」——同一个 `boundExpertIds` 字段，一个不说、一个才说，
               而这个字段的真实含义（委派白名单）相当反直觉，新建时不说等于埋坑。 */}
           <PluginToggleRow
-            icon={<Bot size={16} strokeWidth={1.8} />}
+            icon={<ExpertIcon size={16} strokeWidth={1.8} />}
             label="绑定专家"
             hint="agent 委派白名单：只派给这些专家；留空 = 模型不自动委派任何专家（手动 @专家 不受限）"
             options={expertOptions}
             selectedIds={boundExpertIds}
             onToggle={toggleBoundExpert}
             emptyText="暂无专家（可在扩展中心「专家 → 我的专家」里创建）"
-            idleIcon={<Bot size={12} strokeWidth={2} />}
+            idleIcon={<ExpertIcon size={12} strokeWidth={2} />}
           />
 
           <PluginToggleRow
-            icon={<Wand2 size={16} strokeWidth={1.8} />}
+            icon={<SkillIcon size={16} strokeWidth={1.8} />}
             label="技能"
             hint="内置技能：勾选后可用斜杠调用"
             options={skillOptions}
             selectedIds={allowedSkillIds}
             onToggle={toggleAllowedSkill}
             emptyText="暂无内置技能"
-            idleIcon={<Wand2 size={12} strokeWidth={2} />}
+            idleIcon={<SkillIcon size={12} strokeWidth={2} />}
           />
 
           <p className="omni-dialog__hint">切换专家预设会覆盖「指令」中已编辑的内容</p>

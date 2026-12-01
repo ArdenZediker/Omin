@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
-  Bot,
   ChevronDown,
   Copy,
   FileDown,
@@ -23,6 +22,7 @@ import AttachmentChip from "./AttachmentChip";
 import TurnUsagePanel from "./TurnUsagePanel";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { savePastedFileAttachment, compressImageBlob } from "./attachmentUtils";
+import { ExpertIcon } from "./icons/OmniIcons";
 
 /** 用户消息正文 + 附件 + 图片的混合片段：文本段与附件/图片段交错，按 offset 决定先后顺序 */
 type UserMessageSegment =
@@ -429,7 +429,7 @@ export default function ChatMessage({
                   className="message-user-context message-user-context--expert"
                   title={`本轮使用专家：${message.selectedExpert.name}`}
                 >
-                  <Bot className="message-user-context__icon" size={14} strokeWidth={1.8} />
+                  <ExpertIcon className="message-user-context__icon" size={14} strokeWidth={1.8} />
                   <span className="message-user-context__label">专家</span>
                   <span className="message-user-context__name">{message.selectedExpert.name}</span>
                 </div>

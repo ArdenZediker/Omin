@@ -1,5 +1,5 @@
 import type { Project } from "../chat/types";
-import { Bot, FolderOpen } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 
 /** 会话头像中的气泡图标：圆润消息气泡 + 三个点。 */
@@ -101,9 +101,8 @@ export function renderProjectAvatar(project: Project | null) {
   }
 
   return (
-    <Bot
-      size={20}
-      strokeWidth={1.8}
+    <img
+      src="/omni-mark.svg"
       className="chat-history-panel__project-folder-icon"
     />
   );

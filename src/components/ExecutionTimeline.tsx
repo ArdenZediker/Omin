@@ -4,7 +4,6 @@
 // 与任务面板（MainChatView 回答链路）两处复用。
 import { useState } from "react";
 import {
-  Brain,
   ChevronRight,
   File,
   FolderSearch,
@@ -13,6 +12,7 @@ import {
   Terminal as TerminalIcon,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { ReasoningIcon } from "./icons/OmniIcons";
 import type { ChatStep, ChatToolCallResult } from "../adapters/types";
 import {
   getToolActionMeta,
@@ -218,7 +218,7 @@ function ReasoningSegment({ text, isStreaming }: { text: string; isStreaming: bo
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
       >
-        <Brain size={14} strokeWidth={1.8} className="exec-seg__icon" />
+        <ReasoningIcon size={14} strokeWidth={1.8} className="exec-seg__icon" />
         <span className="exec-seg__label">思考</span>
         <span className="exec-seg__separator" aria-hidden="true" />
         {!open && preview ? <span className="exec-seg__preview">{preview}</span> : null}

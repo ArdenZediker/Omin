@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { X, Bot, FolderOpen, Wand2, BookmarkPlus } from "lucide-react";
+import { X, FolderOpen, BookmarkPlus } from "lucide-react";
+import { ExpertIcon, SkillIcon } from "./icons/OmniIcons";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { Project } from "../chat/types";
 import { pluginRegistry } from "../plugins/registry";
@@ -309,14 +310,14 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
               候选是「已启用专家」全量平铺，不再走「添加 → 扩展中心挑选」弹层 ——
               那个弹层只列本地已有项、装不了东西，纯重复（见 PluginToggleRow 注释）。 */}
           <PluginToggleRow
-            icon={<Bot size={16} strokeWidth={1.8} />}
+            icon={<ExpertIcon size={16} strokeWidth={1.8} />}
             label="绑定专家"
             hint="agent 委派白名单：只派给这些专家；留空 = 模型不自动委派任何专家（手动 @专家 不受限）"
             options={expertOptions}
             selectedIds={boundExpertIds}
             onToggle={toggleBoundExpert}
             emptyText="暂无专家（可在扩展中心「专家 → 我的专家」里创建）"
-            idleIcon={<Bot size={12} strokeWidth={2} />}
+            idleIcon={<ExpertIcon size={12} strokeWidth={2} />}
           />
 
           {/* 候选只列**内置技能**（用户自装技能绕过这个白名单，列出来勾了也不生效）。
@@ -324,14 +325,14 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
               就会把新建时勾的技能整批抹掉。直接增删 `allowedSkillIds` 也让 `storage.ts`
               里那句「用户可在项目设置中关闭」终于落到实处（此前那个入口根本不存在）。 */}
           <PluginToggleRow
-            icon={<Wand2 size={16} strokeWidth={1.8} />}
+            icon={<SkillIcon size={16} strokeWidth={1.8} />}
             label="技能"
             hint="内置技能：勾选后可用斜杠调用"
             options={skillOptions}
             selectedIds={allowedSkillIds}
             onToggle={toggleAllowedSkill}
             emptyText="暂无内置技能"
-            idleIcon={<Wand2 size={12} strokeWidth={2} />}
+            idleIcon={<SkillIcon size={12} strokeWidth={2} />}
           />
         </div>
 

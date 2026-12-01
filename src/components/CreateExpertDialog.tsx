@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { X, Bot, Wand2, Check } from "lucide-react";
+import { X, Check } from "lucide-react";
+import { ExpertIcon, SkillIcon } from "./icons/OmniIcons";
 import { pluginRegistry } from "../plugins/registry";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { canonicalizeExpertManifest, legacyExpertProfile, compileExpertTemplatePrompt } from "../plugins/expertProfiles";
@@ -182,7 +183,7 @@ export default function CreateExpertDialog({
       const base = `expert-${slug}-${Date.now().toString(36)}`;
       let id = base;
       for (let n = 2; pluginRegistry.getManifest(id) || expertDraftRegistry.getExpert(id); n += 1) id = `${base}-${n}`;
-      manifest = { id, version: "1.0.0", author: "用户", kind: "expert", icon: "Bot", ...fields };
+      manifest = { id, version: "1.0.0", author: "用户", kind: "expert", icon: "UserCog", ...fields };
       manifest = canonicalizeExpertManifest(manifest);
     }
     expertDraftRegistry.saveExpert(manifest);
@@ -251,9 +252,9 @@ export default function CreateExpertDialog({
           ))}
 
           <div className="omni-dialog__section-heading"><strong>绑定技能</strong><span>只绑定当前可调用且与专家职责相关的技能；工具和已信任 MCP 由运行环境提供</span></div>
-          <PluginChips icon={<Wand2 size={16} strokeWidth={1.8} />} title="技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
+          <PluginChips icon={<SkillIcon size={16} strokeWidth={1.8} />} title="技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
 
-          <p className="omni-dialog__hint"><Bot size={12} strokeWidth={2} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
+          <p className="omni-dialog__hint"><ExpertIcon size={12} strokeWidth={2} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
         </div>
         <div className="omni-dialog__footer">
           <button type="button" className="omni-dialog__button omni-dialog__button--secondary" onClick={onClose}>取消</button>

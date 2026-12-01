@@ -7,7 +7,6 @@ import {
   ExternalLink,
   Loader2,
   AlertTriangle,
-  Bot,
   ChevronDown,
   X,
   Hash,
@@ -21,6 +20,7 @@ import {
 import { open } from "@tauri-apps/plugin-shell";
 import { pluginRegistry } from "../../plugins/registry";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
+import { SkillIcon } from "../icons/OmniIcons";
 import {
   listSkillhubSkills,
   listSkillhubSkillCategories,
@@ -168,7 +168,7 @@ function SkillDetailDrawer({
               {skill.iconUrl ? (
                 <img src={skill.iconUrl} alt="" loading="lazy" />
               ) : (
-                <Bot size={28} />
+                <SkillIcon size={28} />
               )}
             </div>
             <div className="skillhub-detail__title-wrap">
@@ -377,7 +377,7 @@ const SkillCard = memo(function SkillCard({
           {skill.iconUrl ? (
             <img src={skill.iconUrl} alt="" className="plugin-card__icon-img" loading="lazy" />
           ) : (
-            <Bot size={18} />
+            <SkillIcon size={18} />
           )}
         </div>
         <div className="plugin-card__main">

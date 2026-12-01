@@ -9,7 +9,8 @@ import {
 import { omniSmallIconSrc } from "../../app/constants";
 import { type ThemeMode } from "../../app/settings";
 import { useThemeSync } from "../../hooks/useThemeSync";
-import { Bot, Check, ChevronRight, Circle, MessageSquareMore, Minimize2, MonitorCog, Moon, Palette, PawPrint, RotateCcw, Settings2, Sun } from "lucide-react";
+import { Check, ChevronRight, Circle, MessageSquareMore, Minimize2, MonitorCog, Moon, Palette, PawPrint, RotateCcw, Settings2, Sun } from "lucide-react";
+import { ExpertIcon } from "../icons/OmniIcons";
 import anthropicLogoSrc from "@lobehub/icons-static-svg/icons/claude.svg?url";
 import baichuanLogoSrc from "@lobehub/icons-static-svg/icons/baichuan.svg?url";
 import chatgptLogoSrc from "@lobehub/icons-static-svg/icons/openai.svg?url";
@@ -134,7 +135,7 @@ export default function CompactMenu({
     if (appearance === "compact") return <Minimize2 className="compact-menu__icon" />;
     if (appearance === "large") return <MonitorCog className="compact-menu__icon" />;
     if (appearance === "pet") return <PawPrint className="compact-menu__icon" />;
-    return <Bot className="compact-menu__icon" />;
+    return <ExpertIcon className="compact-menu__icon" />;
   };
 
   return (

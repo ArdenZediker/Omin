@@ -8,9 +8,7 @@ import {
   Check,
   Star,
   Puzzle,
-  Bot,
   Cable,
-  Wand2,
   LayoutTemplate,
   Settings,
   Loader2,
@@ -31,11 +29,11 @@ import {
   ShieldAlert,
   Terminal,
   Globe,
-  Sparkles,
   UsersRound,
 } from "lucide-react";
 import { pluginRegistry } from "../../plugins/registry";
 import { isModelInvocable } from "../../plugins/invocation";
+import { CapabilityIcon, ExpertIcon, SkillIcon } from "../icons/OmniIcons";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import {
   ensureMcpConnector,
@@ -79,12 +77,12 @@ import ExpertTeamManager from "../ExpertTeamManager";
 const EXPERT_DRAFT_PROMPT = "/expert-manager 帮我创建一位专家。专业领域：[填写领域]。主要职责、使用场景和预期交付物：[描述需求]。请按专家职责查询真实可调用技能，选择相关技能并写入草稿；完成后给我审阅，不要发布安装。";
 const EXPERT_TEAM_DRAFT_PROMPT = "/expert-manager 帮我创建一个专家团。团队目标：[填写目标]。成员角色：[填写已有想法]。请设计成员分工和协作流程，先给我完整草案，等我确认后再保存。";
 const EXPERT_SECTION_TABS = [
-  { value: "experts", label: "专家", Icon: Bot },
+  { value: "experts", label: "专家", Icon: ExpertIcon },
   { value: "teams", label: "专家团", Icon: UsersRound },
-  { value: "mine", label: "我的专家（管理）", Icon: Bot },
+  { value: "mine", label: "我的专家（管理）", Icon: ExpertIcon },
 ] as const;
 const MY_EXPERT_TABS = [
-  { value: "experts", label: "专家", Icon: Bot },
+  { value: "experts", label: "专家", Icon: ExpertIcon },
   { value: "teams", label: "专家团", Icon: UsersRound },
 ] as const;
 
@@ -151,19 +149,19 @@ export type MarketplaceSource =
 const KIND_TABS: {
   kind: PluginKind;
   label: string;
-  icon: typeof Puzzle;
+  icon: typeof SkillIcon;
 }[] = [
-  { kind: "skill", label: "技能", icon: Wand2 },
+  { kind: "skill", label: "技能", icon: SkillIcon },
   { kind: "tool", label: "工具", icon: Puzzle },
   { kind: "connector", label: "连接器", icon: Cable },
-  { kind: "expert", label: "专家", icon: Bot },
+  { kind: "expert", label: "专家", icon: ExpertIcon },
 ];
 
-const ICON_MAP: Record<string, typeof Puzzle> = {
-  skill: Wand2,
+const ICON_MAP: Record<string, typeof SkillIcon> = {
+  skill: SkillIcon,
   tool: Puzzle,
   connector: Cable,
-  expert: Bot,
+  expert: ExpertIcon,
 };
 
 /** 内置工具在 Marketplace 中的功能分组展示顺序。 */
@@ -514,7 +512,7 @@ function PluginDetailDrawer({
               className="plugin-card__button plugin-card__button--primary"
               onClick={() => onSummonExpert(manifest)}
             >
-              <Sparkles size={14} strokeWidth={1.8} />
+              <CapabilityIcon size={14} strokeWidth={1.8} />
               <span>召唤专家</span>
             </button>
           )}
@@ -538,7 +536,7 @@ function PluginDetailDrawer({
               aria-expanded={configureSkillsOpen}
               onClick={() => setConfigureSkillsOpen((current) => !current)}
             >
-              <Wand2 size={14} strokeWidth={1.8} />
+              <SkillIcon size={14} strokeWidth={1.8} />
               <span>{configureSkillsOpen ? "收起技能" : "配置技能"}</span>
             </button>
           )}
@@ -1113,7 +1111,7 @@ export default function PluginMarketplace({
     switch (kind) {
       case "skill":
         return {
-          icon: Wand2,
+          icon: SkillIcon,
           title: "没有找到匹配的技能",
           hint: "试试其他关键词，或切换到「SkillHub 实时」发现更多技能",
         };
@@ -1127,7 +1125,7 @@ export default function PluginMarketplace({
         };
       case "expert":
         return {
-          icon: Bot,
+          icon: ExpertIcon,
           title: "没有找到匹配的专家",
           hint: onCreateExpert
             ? "试试其他关键词，或用「对话制作」创建专家或专家团"
@@ -2218,7 +2216,7 @@ export default function PluginMarketplace({
                 className={`plugin-marketplace__source-tab ${source === "skillhub" ? "plugin-marketplace__source-tab--active" : ""}`}
                 onClick={() => setSource("skillhub")}
               >
-                <Bot size={14} strokeWidth={1.8} />
+                <ExpertIcon size={14} strokeWidth={1.8} />
                 <span>SkillHub 实时</span>
               </button>
               <button
@@ -2655,7 +2653,7 @@ export default function PluginMarketplace({
                             <article className="plugin-card plugin-workbuddy-directory__card" key={entry.id}>
                               <div className="plugin-card__header">
                                 <div className="plugin-card__icon">
-                                  {entry.avatar ? <img src={entry.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Bot size={17} />}
+                                  {entry.avatar ? <img src={entry.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <ExpertIcon size={17} />}
                                 </div>
                                 <div className="plugin-card__main">
                                   <div className="plugin-card__title-row"><h3 title={entry.profession || entry.name}>{entry.profession || entry.name}</h3></div>
@@ -2666,7 +2664,7 @@ export default function PluginMarketplace({
                               </div>
                               <div className="plugin-workbuddy-directory__actions">
                                 {installed && installedManifest ? (
-                                  <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => onSummonExpert?.(installedManifest)}><Bot size={14} /><span>使用专家</span></button>
+                                  <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => onSummonExpert?.(installedManifest)}><ExpertIcon size={14} /><span>使用专家</span></button>
                                 ) : installed && installedTeam ? (
                                   <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => { setExpertSection("mine"); setMyExpertSection("teams"); }}><UsersRound size={14} /><span>查看已安装专家团</span></button>
                                 ) : (
@@ -2767,13 +2765,13 @@ export default function PluginMarketplace({
                               }
                             }}
                           >
-                            {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
+                            {onDraftExpert ? <CapabilityIcon size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
                             <span>{onDraftExpert ? "专家制作" : "创建专家"}</span>
                           </button>
                         </div>
                         {myExperts.length === 0 && expertDrafts.experts.length === 0 ? (
                           <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
-                            <Bot size={40} strokeWidth={1.8} />
+                            <ExpertIcon size={40} strokeWidth={1.8} />
                             <p>暂无可用专家</p>
                             <span>通过对话创建并保存专家后，会显示在这里。</span>
                           </div>
@@ -2826,7 +2824,7 @@ export default function PluginMarketplace({
                               }
                             }}
                           >
-                            {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
+                            {onDraftExpert ? <CapabilityIcon size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
                             <span>{onDraftExpert ? "专家团制作" : "创建专家团"}</span>
                           </button>
                         </div>
