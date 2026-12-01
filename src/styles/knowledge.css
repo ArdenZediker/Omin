@@ -376,13 +376,18 @@
   -webkit-backdrop-filter: none;
 }
 
-/* knowledge.css loads after chat.css; reassert the 64px rail here because the
- * base selector above would otherwise win over chat's collapsed rule. */
+/* knowledge.css loads after chat.css; reassert the fully collapsed rail here
+ * because the base selector above would otherwise win over chat's rule. */
 .omni-knowledge-sidebar.omni-knowledge-sidebar--collapsed {
-  flex: 0 0 64px;
-  width: 64px;
-  min-width: 64px;
-  background: var(--omni-panel-bg) !important;
+  flex: 0 0 0;
+  width: 0;
+  min-width: 0;
+  margin-left: -14px;
+  margin-right: -14px;
+  border-color: transparent !important;
+  background: transparent !important;
+  overflow: hidden;
+  visibility: hidden;
 }
 
 .omni-knowledge-empty-state {
