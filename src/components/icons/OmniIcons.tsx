@@ -46,12 +46,13 @@ function createOmniIcon(name: string, title: string, geometry: ReactNode): OmniS
   return OmniIcon;
 }
 
-/** 专家：中心配置点 + 外框执行边界，避免机器人形象。 */
+/** 专家：专家档案卡：头像、肩部轮廓与能力行，避免机器人形象。 */
 export const ExpertIcon = createOmniIcon("Expert", "Expert", (
   <>
-    <rect x="3.5" y="5.5" width="17" height="13" rx="4" />
-    <circle cx="12" cy="12" r="2.6" />
-    <path d="M8 18.5v1.8M16 18.5v1.8" />
+    <rect x="3.5" y="4.5" width="17" height="15" rx="4" />
+    <circle cx="9.7" cy="10.2" r="2.4" />
+    <path d="M6.4 16.5c.5-1.7 1.7-2.7 3.3-2.7s2.8 1 3.3 2.7" />
+    <path d="M15.7 9.5h2.6M15.7 13h2.6" />
   </>
 ));
 
@@ -64,14 +65,13 @@ export const SkillIcon = createOmniIcon("Skill", "Skill", (
   </>
 ));
 
-/** 专家团：三个人形轮廓重叠，保留群体语义。 */
+/** 专家团：前后两个成员轮廓重叠，保留群体语义。 */
 export const ExpertTeamIcon = createOmniIcon("ExpertTeam", "Expert team", (
   <>
-    <circle cx="8.2" cy="8.8" r="2.9" />
-    <circle cx="15.8" cy="8.8" r="2.9" />
-    <path d="M4 18.2c0-2.5 1.9-4.1 4.2-4.1 1 0 1.9.3 2.6.8" />
-    <path d="M20 18.2c0-2.5-1.9-4.1-4.2-4.1-1 0-1.9.3-2.6.8" />
-    <path d="M9.2 20c.7.6 1.7.9 2.8.9s2.1-.3 2.8-.9" />
+    <circle cx="15.5" cy="9" r="2.7" />
+    <path d="M11.8 18.8c.5-2.8 1.9-4.4 3.7-4.4s3.2 1.6 3.7 4.4" />
+    <circle cx="8.6" cy="10.3" r="3.1" />
+    <path d="M3.7 19.6c.6-3.2 2.4-5.1 4.9-5.1 1.4 0 2.6.6 3.5 1.6" />
   </>
 ));
 
