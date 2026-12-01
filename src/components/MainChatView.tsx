@@ -33,7 +33,6 @@ import {
   Settings2,
   Share2,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import type { Message, ChatAttachment, ChatImage, ChatToolParam } from "../adapters/types";
@@ -45,6 +44,7 @@ import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatal
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
 import { CapabilityIcon, ExpertIcon } from "./icons/OmniIcons";
+import { SkillIcon } from "./icons/OmniIcons";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
@@ -1488,7 +1488,7 @@ export default function MainChatView({
             </div>
             <div className="chat-history-panel__marketplace-kind-list">
               {[
-                { kind: "skill" as const, label: "技能", icon: Wand2 },
+                { kind: "skill" as const, label: "技能", icon: SkillIcon },
                 { kind: "connector" as const, label: "连接器", icon: Cable },
                 { kind: "expert" as const, label: "专家", icon: ExpertIcon },
               ].map((item) => (

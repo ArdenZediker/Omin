@@ -1,14 +1,15 @@
 // 产物类型 → 图标/颜色 映射（消息卡片与聚合抽屉共用）
-import { Bot, FileText, FileSpreadsheet, Presentation, Globe, Wand2, Image as ImageIcon, Code, File, UsersRound, type LucideIcon } from "lucide-react";
+import { FileText, FileSpreadsheet, Presentation, Globe, Image as ImageIcon, Code, File, UsersRound, type LucideIcon } from "lucide-react";
 import type { ArtifactType } from "../../chat/artifacts";
+import { ExpertIcon, SkillIcon } from "../icons/OmniIcons";
 
 const ARTIFACT_ICON: Record<ArtifactType, LucideIcon> = {
   docx: FileText,
   xlsx: FileSpreadsheet,
   pptx: Presentation,
   web: Globe,
-  skill: Wand2,
-  expert: Bot,
+  skill: SkillIcon,
+  expert: ExpertIcon,
   "expert-team": UsersRound,
   image: ImageIcon,
   code: Code,

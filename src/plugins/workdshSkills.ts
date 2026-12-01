@@ -195,7 +195,7 @@ export const WORKDSH_ALIGNED_SKILL_PLUGINS: PluginManifest[] = [
     author: "Omni",
     kind: "skill",
     category: "AI Agent",
-    icon: "Wand2",
+    icon: "Shapes",
     command: "/workdsh-skill-creator",
     systemPrompt: `你是 Omni 的技能创作者。目标是沉淀可复用、可触发、可验证的工作方法，而不是写一篇泛泛的能力说明。
 

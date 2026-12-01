@@ -250,7 +250,7 @@ function buildExpert(
     author: typeof plugin.author === "string" ? plugin.author : plugin.author?.name || "WorkBuddy 导入",
     kind: "expert",
     category: plugin.categoryId || "WorkBuddy 导入",
-    icon: "Bot",
+    icon: "UserCog",
     tags,
     templatePrompt: "",
     expertProfile: profileFor(name, profession, description, agent.body, promptExamples),

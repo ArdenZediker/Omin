@@ -351,7 +351,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
     type: "action",
     label: expert ? "委派专家" : "派出子Agent",
     title: expert?.name ?? "Sub Agent",
-    icon: "Bot",
+    icon: "UserCog",
     detail: expert ? expertActionDetail(expert, task) : `${summarizeTask(task)} · ${model}`,
   });
 
@@ -380,7 +380,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
 
     const report = result.content?.trim() || "";
     if (!report) {
-      onToolStep?.({ type: "action", label: "子Agent失败", title: "Sub Agent", icon: "Bot", detail: "未返回有效报告" });
+      onToolStep?.({ type: "action", label: "子Agent失败", title: "Sub Agent", icon: "UserCog", detail: "未返回有效报告" });
       return { status: "failed", outputText: "子 Agent 未返回有效报告，请直接自行完成该子任务。" };
     }
     const rounds = typeof result.toolRounds === "number" ? result.toolRounds : 0;
@@ -388,7 +388,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
       type: "action",
       label: "子Agent完成",
       title: "Sub Agent",
-      icon: "Bot",
+      icon: "UserCog",
       detail: `${rounds} 轮工具调用，报告 ${truncateSubAgentOutput(report).length} 字符`,
     });
     return {
@@ -411,7 +411,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
       type: "action",
       label: "子Agent失败",
       title: expert?.name ?? "Sub Agent",
-      icon: "Bot",
+      icon: "UserCog",
       detail: error instanceof Error ? error.message : String(error),
     });
     return {
@@ -511,7 +511,7 @@ export async function runSubAgent(options: {
       type: "action",
       label: failedCount === 0 ? "子Agent完成" : "子Agent部分失败",
       title: "Sub Agent",
-      icon: "Bot",
+      icon: "UserCog",
       detail: `${specs.length - failedCount}/${specs.length} 个并行子任务成功（共 ${toolRounds} 轮工具调用）`,
     });
 

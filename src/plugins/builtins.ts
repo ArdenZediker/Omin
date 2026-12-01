@@ -39,7 +39,7 @@ export const BUILTIN_SKILL_PLUGINS: PluginManifest[] = [
 - author：作者（"Omni" 或用户名）
 - kind：固定 "expert"，不可改
 - category：行业分类，从 Omni 分类中选择（开发编程/内容创作/数据分析/知识管理/商业运营/设计多媒体/AI Agent/教育学习/行业专业 等），须与专家核心能力匹配并说明理由
-- icon：lucide 图标名（如 Code2、PenTool、Bot、BarChart3、Store）
+- icon：lucide 图标名（如 Code2、PenTool、Shapes、BarChart3、Store）
 - tags：擅长领域标签，固定 3 个（中英文均可）
 - templatePrompt：可直接执行的角色定义，写明角色定位 + 工作方式 + 输出偏好，不含占位符；子 Agent 运行规则由系统运行时统一追加，此处不要重复
 - expertProfile：必须包含 role、methodology、boundaries、deliverables，以及至少 2 个 examples；templatePrompt 必须由这些字段完整编译，不要与它们写成两套内容
@@ -253,7 +253,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     kind: "tool",
     category: "专家管理",
     group: "专家制作",
-    icon: "Wand2",
+    icon: "Shapes",
     command: "/list_expert_skills",
     promptContribution: "During expert creation, call /list_expert_skills {expertId} after saving the draft. Select only directly relevant selectable skill IDs, then resave the same draft with defaultSkillIds; do not guess. An empty list is valid when none apply.",
   },
@@ -441,7 +441,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     kind: "tool",
     category: "AI Agent",
     group: "插件安装",
-    icon: "Sparkles",
+    icon: "Shapes",
     command: "/install_skill",
     promptContribution:
       "Call /install_skill to persist a produced skill definition as a local skill (id kebab-case, name, description, content as Markdown body). Only use when the user asks to create/save a skill.",
@@ -491,7 +491,7 @@ export const BUILTIN_DSH_EXPERT_PLUGINS: PluginManifest[] = [
     author: "Omni",
     kind: "expert",
     category: "产品管理",
-    icon: "Bot",
+    icon: "UserCog",
     tags: ["需求分析", "产品", "用户故事", "验收标准"],
     expertProfile: {
       role: "你是一名资深需求分析师，擅长把利益相关方零散、含糊甚至互相矛盾的诉求，转化为结构化、可验证的需求说明。你关注真实业务目标而非表面功能，善于区分“想要”和“需要”。",

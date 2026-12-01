@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
-  Bot,
   Eye,
   FileDown,
   FilePen,
@@ -25,6 +24,8 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { FileDiff } from "./fileDiff";
+import { ExpertIcon } from "../components/icons/OmniIcons";
+import { UserCog } from "lucide-react";
 
 /** 「查看所有变更」面板中一条文件产出/修改记录。
  *  由 ChatMessage 基于工具步骤汇总产出，由 ChangesPanel 消费渲染（非 git，纯任务级文件改动清单）。 */
@@ -85,7 +86,7 @@ const VERB_MAP: Record<string, ToolActionMeta> = {
   export_pptx: { verb: "导出", title: "Export PPT", icon: FileDown, producesFile: true },
   export_md: { verb: "导出", title: "Export Markdown", icon: FileDown, producesFile: true },
   // 本地工具可能以工具名直接作为 step.name 出现
-  agent: { verb: "调度", title: "Sub Agent", icon: Bot, producesFile: false },
+  agent: { verb: "调度", title: "Sub Agent", icon: ExpertIcon, producesFile: false },
   write_file: { verb: "写入", title: "Write File", icon: FilePen, producesFile: true },
   edit_file: { verb: "修改", title: "Edit File", icon: Pencil, producesFile: true },
   write_text_file: { verb: "写入", title: "Write File", icon: FilePen, producesFile: true },
@@ -162,7 +163,7 @@ export function iconByName(name?: string): LucideIcon | undefined {
     Search,
     Archive,
     AlertTriangle,
-    Bot,
+    UserCog,
     Eye,
     FolderTree,
     GitBranch,

@@ -3,13 +3,14 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { showCompactWindow } from "../app/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Cuboid, Database, MessageSquareText, Paintbrush, PawPrint, Settings, Sparkles, X } from "lucide-react";
+import { Cuboid, Database, MessageSquareText, Paintbrush, PawPrint, Settings, X } from "lucide-react";
 import { modelRegistry, saveProviderConfigs } from "../adapters/registry";
 import { PROVIDER_DEFAULTS } from "../adapters/modelCatalog";
 import { MODEL_PARAM_COMPAT_CHANGED_EVENT } from "../adapters/paramCompat";
 import { ReasoningEffort } from "../adapters/types";
 import type { CustomModelConfig, DiscoveredModel, ModelProtocol, UnsupportedParam } from "../adapters/types";
 import type { ChatUsagePreferences } from "../chat/types";
+import { CapabilityIcon } from "./icons/OmniIcons";
 import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
 import {
   loadCodexPetLibraryState,
@@ -197,7 +198,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     multimodal: {
       title: "多模态模型",
       description: "管理知识库图片、音频分析模型及默认能力映射。",
-      icon: Sparkles,
+      icon: CapabilityIcon,
       count: knowledgeMultimodalConfig.models.length,
     },
   };

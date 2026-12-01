@@ -1190,7 +1190,7 @@ export default function PluginMarketplace({
           pluginRegistry.install(patched, source);
           setRefreshKey((current) => current + 1);
         } catch (e) {
-          // 拉取失败不抛，保留 Wand2 占位图，下一次启动再试
+          // 拉取失败不抛，保留技能占位图标，下一次启动再试
           if (!cancelled) {
             // eslint-disable-next-line no-console
             console.warn(`SkillHub icon migration failed for ${slug}:`, e);
