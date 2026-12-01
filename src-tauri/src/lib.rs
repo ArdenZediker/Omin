@@ -44,6 +44,7 @@ mod tool_output_spill;
 mod webtools;
 mod workspace_files;
 mod workspace_launcher;
+mod workbuddy_expert_import;
 
 // 从 lib.rs 拆分出去的四个模块，用私有 glob 取回其中的函数与类型。
 // 这些模块内部**不要**写 `use super::*`：那会把 crate 根的 `__cmd__*` 宏吸进模块，
@@ -657,7 +658,11 @@ pub fn run() {
             agent_host::agent_host_stop,
             agent_host::agent_host_status,
             agent_host::agent_host_request,
-            agent_host::agent_host_client_tool_result
+            agent_host::agent_host_client_tool_result,
+            workbuddy_expert_import::inspect_workbuddy_expert_package,
+            workbuddy_expert_import::fetch_workbuddy_expert_catalog,
+            workbuddy_expert_import::download_workbuddy_expert_package,
+            workbuddy_expert_import::store_workbuddy_expert_package
         ])
         .setup(|app| {
             let host_state = app.state::<agent_host::AgentHostState>().inner().clone();

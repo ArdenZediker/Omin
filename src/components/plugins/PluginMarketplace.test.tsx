@@ -1,8 +1,30 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PluginMarketplace from "./PluginMarketplace";
 import { pluginRegistry } from "../../plugins/registry";
+import { expertDraftRegistry } from "../../plugins/expertDrafts";
 import { saveAgentPreset } from "../../plugins/agentPresets";
+
+const tauriMocks = vi.hoisted(() => ({
+  fetchWorkBuddyCatalog: vi.fn<() => Promise<unknown> | undefined>(),
+  downloadWorkBuddyPackage: vi.fn<() => Promise<unknown> | undefined>(),
+}));
+
+vi.mock("@tauri-apps/api/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tauri-apps/api/core")>();
+  const invoke: typeof actual.invoke = <T,>(command: string, ...args: Parameters<typeof actual.invoke<T>> extends [string, ...infer Rest] ? Rest : never) => {
+    const result = command === "fetch_workbuddy_expert_catalog" ? tauriMocks.fetchWorkBuddyCatalog()
+      : command === "download_workbuddy_expert_package" ? tauriMocks.downloadWorkBuddyPackage()
+      : undefined;
+    return (result as Promise<T> | undefined) ?? actual.invoke<T>(command, ...args);
+  };
+  return { ...actual, invoke };
+});
+
+vi.mock("../../plugins/workBuddyCatalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../plugins/workBuddyCatalog")>();
+  return { ...actual, cacheWorkBuddyCatalog: vi.fn() };
+});
 
 // ensureMcpConnector 的真实实现会 invoke Tauri 命令；这里只关心「连接中」这段 UI，
 // 用手动 resolve 的 promise 把连接悬停在飞行中，才能断言中间态。
@@ -281,14 +303,15 @@ describe("PluginMarketplace 紧凑卡片布局", () => {
     expect(skillCard?.className ?? "").not.toContain("plugin-card--compact");
 
     // 专家预设卡片不承载项目操作，保持普通卡片布局。
-    const template = pluginRegistry.listExperts()[0];
+    const template = pluginRegistry.list({ kind: "expert" })[0];
     expect(template).toBeTruthy();
     render(
       <PluginMarketplace
         mainView
         embedded
-        source="local"
+        source="my"
         initialFilter={{ kind: "expert" }}
+        initialExpertSection="mine"
         onSourceChange={vi.fn()}
         onClose={vi.fn()}
       />,
@@ -313,7 +336,7 @@ describe("PluginMarketplace 紧凑卡片布局", () => {
  * ⇒ 卡片一个按钮都没有；点开详情抽屉，
  * footer 只有「已安装（内置）」灰按钮，还显示无意义的「命令 /」—— 用户看得到、用不了。
  * 现在预设卡片/抽屉有主操作「新建项目」（把 instruction 写进新项目）与次操作
- * 「插入输入框」（把 starterPrompt 放进输入框草稿）。两者都**必须由宿主提供回调
+ * 专家详情的项目应用入口**必须由宿主提供回调
  * 才渲染**：没传就退回纯浏览态，而不是渲染一排点了没反应的按钮。
  */
 describe("PluginMarketplace DSH 专家目录", () => {
@@ -323,7 +346,7 @@ describe("PluginMarketplace DSH 专家目录", () => {
       <PluginMarketplace
         mainView
         embedded
-        source="local"
+        source="my"
         initialFilter={{ kind: "expert" }}
         onSourceChange={vi.fn()}
         onClose={vi.fn()}
@@ -331,18 +354,21 @@ describe("PluginMarketplace DSH 专家目录", () => {
       />,
     );
 
-  it("展示三位 DSH 默认专家及完整结构化资料", async () => {
+  it("展示三位 Omni 专家且不显示默认专家标题", async () => {
     pluginRegistry.load();
-    const defaults = pluginRegistry.listExperts().filter((manifest) => pluginRegistry.isBuiltin(manifest.id));
+    const defaults = pluginRegistry.list({ kind: "expert" }).filter((manifest) => pluginRegistry.isBuiltin(manifest.id));
     expect(defaults.map((manifest) => manifest.name)).toEqual(["需求分析顾问", "文档评审顾问", "工作复盘顾问"]);
 
-    renderPresets();
+    renderPresets({ source: "my", initialExpertSection: "mine" });
 
     expect(await screen.findByText("需求分析顾问")).toBeTruthy();
     expect(screen.getByText("文档评审顾问")).toBeTruthy();
     expect(screen.getByText("工作复盘顾问")).toBeTruthy();
+    expect(screen.getAllByText("Omni")).toHaveLength(3);
+    expect(screen.queryByText("DSH")).toBeNull();
+    expect(screen.queryByText("默认专家")).toBeNull();
     expect(screen.queryByText("新建项目")).toBeNull();
-    expect(screen.queryByText("插入输入框")).toBeNull();
+    expect(screen.queryByRole("button", { name: "插入输入框" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "需求分析顾问 详情" }));
     expect(await screen.findByText("角色定位")).toBeTruthy();
     expect(screen.getByText("工作方法")).toBeTruthy();
@@ -351,7 +377,86 @@ describe("PluginMarketplace DSH 专家目录", () => {
     expect(screen.getByText("使用示例 · 2")).toBeTruthy();
   });
 
-  it("将专家制作和专家团管理作为两个独立操作", async () => {
+  it("外部专家目录提供专家和专家团两个 Tab，列表底部不展示额外导航区", async () => {
+    pluginRegistry.load();
+    renderPresets();
+
+    const catalogTabs = screen.getByRole("tablist", { name: "专家类型" });
+    expect(within(catalogTabs).getByRole("tab", { name: /^专家$/ })).toHaveAttribute("aria-selected", "true");
+    expect(within(catalogTabs).getByRole("tab", { name: /我的专家/ })).not.toHaveTextContent(/\d/);
+    fireEvent.click(within(catalogTabs).getByRole("tab", { name: "专家团" }));
+
+    expect(screen.getByRole("tabpanel", { name: "专家团" })).toBeInTheDocument();
+    expect(screen.getByText("专家团目录")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看我的专家团" })).not.toBeInTheDocument();
+    expect(screen.queryByText("已安装的专家团可在“我的专家 → 专家团”管理并用于对话。")).not.toBeInTheDocument();
+  });
+
+  it("专家目录优先显示职业身份，并将目录昵称作为次级信息", async () => {
+    tauriMocks.fetchWorkBuddyCatalog.mockResolvedValueOnce({
+      categories: [{ id: "content", name: { zh: "内容创作" } }],
+      experts: [{
+        id: "ContentCreator",
+        plugin: "content-creator",
+        expertType: "agent",
+        categoryId: "content",
+        displayName: { zh: "文博凯" },
+        profession: { zh: "内容创作专家" },
+        description: { zh: "创作多平台内容" },
+      }],
+      meta: {},
+      sourceUrl: "https://example.test/catalog.json",
+      fetchedAt: 1,
+    });
+    pluginRegistry.load();
+    renderPresets();
+
+    expect(await screen.findByRole("heading", { name: "内容创作专家" })).toBeInTheDocument();
+    expect(screen.getByText("昵称：文博凯")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "文博凯" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "选择 .tar.gz" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "选择文件夹" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { section: "experts", type: "agent", label: "下载并使用" },
+    { section: "teams", type: "team", label: "下载并安装" },
+  ])("$section 目录只在被点击的卡片显示下载状态", async ({ section, type, label }) => {
+    tauriMocks.fetchWorkBuddyCatalog.mockResolvedValueOnce({
+      categories: [{ id: "content", name: "内容创作" }],
+      experts: ["第一条目", "第二条目"].map((displayName, index) => ({
+        id: `download-${index}`,
+        plugin: `download-${index}`,
+        expertType: type,
+        categoryId: "content",
+        displayName,
+      })),
+    });
+    let rejectDownload!: (reason: Error) => void;
+    tauriMocks.downloadWorkBuddyPackage.mockReturnValueOnce(new Promise((_, reject) => {
+      rejectDownload = reject;
+    }));
+    renderPresets({ initialExpertSection: section });
+
+    const first = within((await screen.findByRole("heading", { name: "第一条目" })).closest("article")!);
+    const second = within(screen.getByRole("heading", { name: "第二条目" }).closest("article")!);
+    fireEvent.click(first.getByRole("button", { name: label }));
+
+    const pending = first.getByRole("button", { name: "正在下载…" });
+    expect(pending).toBeDisabled();
+    expect(pending.querySelector(".spin")).not.toBeNull();
+    const inactive = second.getByRole("button", { name: label });
+    expect(inactive).toBeDisabled();
+    expect(inactive.querySelector(".spin")).toBeNull();
+
+    await act(async () => rejectDownload(new Error("测试下载失败")));
+    expect(first.getByRole("button", { name: label })).toBeEnabled();
+    expect(second.getByRole("button", { name: label })).toBeEnabled();
+    const directory = screen.getByRole("region", { name: type === "agent" ? "WorkBuddy 专家目录" : "WorkBuddy 专家团目录" });
+    expect(within(directory).getByRole("alert")).toHaveTextContent("测试下载失败");
+  });
+
+  it("分别将单个专家和专家团的制作草稿交给聊天入口", async () => {
     pluginRegistry.load();
     const onDraftExpert = vi.fn();
     const onCreateExpert = vi.fn();
@@ -368,22 +473,104 @@ describe("PluginMarketplace DSH 专家目录", () => {
       />,
     );
 
-    fireEvent.click((await screen.findAllByRole("button", { name: "对话制作" }))[0]);
-    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("判断适合创建单个专家还是专家团"));
-    expect(onDraftExpert).toHaveBeenCalledWith(expect.stringContaining("等我确认后再保存"));
+    expect(screen.queryByRole("button", { name: "专家制作" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /我的专家/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "专家制作" }));
+    expect(onDraftExpert).toHaveBeenNthCalledWith(1, expect.stringMatching(/^\/expert-manager 帮我创建一位专家。.*查询真实可调用技能.*不要发布安装。$/));
     expect(onCreateExpert).not.toHaveBeenCalled();
     expect(screen.queryByText("填写表单创建")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "专家团管理" }));
-    expect(await screen.findByRole("dialog", { name: "专家团" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /新建专家团/ })).toBeTruthy();
-    expect(onDraftExpert).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tablist", { name: "专家类型" })).toBeNull();
+    expect(screen.getByRole("button", { name: "返回专家目录" })).toBeInTheDocument();
+    const mineTabs = screen.getByRole("tablist", { name: "我的专家分类" });
+    expect(within(mineTabs).getByRole("tab", { name: /^专家（/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(within(mineTabs).getByRole("tab", { name: /^专家团（/ }));
+    expect(screen.getByRole("tabpanel", { name: "专家团（0）" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "专家团制作" }));
+    expect(onDraftExpert).toHaveBeenCalledTimes(2);
+    expect(onDraftExpert).toHaveBeenNthCalledWith(2, expect.stringMatching(/^\/expert-manager 帮我创建一个专家团。.*成员分工和协作流程.*等我确认后再保存。$/));
+
+    fireEvent.click(screen.getByRole("button", { name: "返回专家目录" }));
+    expect(screen.getByRole("tablist", { name: "专家类型" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^专家$/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("草稿只进入对应我的专家分类，确认发布后才变为可用专家", async () => {
+    pluginRegistry.load();
+    const manifest = {
+      id: "marketplace-expert-draft-test",
+      name: "草稿测试专家",
+      description: "验证未发布专家不可用",
+      version: "1.0.0",
+      kind: "expert" as const,
+      templatePrompt: "只用于生命周期测试。",
+    };
+    act(() => expertDraftRegistry.saveExpert(manifest));
+    try {
+      renderPresets({ source: "my" });
+      fireEvent.click(screen.getByRole("tab", { name: /我的专家/ }));
+
+      expect(screen.getByRole("region", { name: "待发布专家" })).toHaveTextContent("草稿测试专家");
+      expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "发布并安装" }));
+      const confirmation = screen.getByRole("alertdialog");
+      expect(confirmation).toHaveTextContent("发布后");
+      fireEvent.click(within(confirmation).getByRole("button", { name: "发布并安装" }));
+
+      expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(true);
+      expect(expertDraftRegistry.getExpert(manifest.id)).toBeNull();
+    } finally {
+      pluginRegistry.uninstall(manifest.id);
+      expertDraftRegistry.removeExpert(manifest.id);
+    }
+  });
+
+  it("我的专家只统计并展示实际安装的专家", async () => {
+    pluginRegistry.load();
+    const builtinAdvisorCount = pluginRegistry.list({ kind: "expert" }).filter((manifest) => pluginRegistry.isBuiltin(manifest.id)).length;
+    const id = "test-installed-expert-entry";
+    const manifest = {
+      id,
+      name: "已安装测试专家",
+      description: "用于验证我的专家入口的测试专家",
+      version: "1.0.0",
+      kind: "expert" as const,
+      systemPrompt: "负责验证我的专家入口。",
+    };
+    const installedBefore = builtinAdvisorCount + pluginRegistry
+      .listInstalled()
+      .filter(({ entry }) => entry.manifest.kind === "expert").length;
+
+    act(() => {
+      pluginRegistry.install(manifest, { type: "local", path: "test" });
+    });
+
+    renderPresets({ source: "my" });
+
+    const expertTypeTabs = screen.getByRole("tablist", { name: "专家类型" });
+    const mineTab = within(expertTypeTabs).getByRole("tab", { name: /我的专家/ });
+    fireEvent.click(mineTab);
+    expect(screen.queryByRole("tablist", { name: "专家类型" })).toBeNull();
+    const mineTabs = screen.getByRole("tablist", { name: "我的专家分类" });
+    const mineExpertTab = within(mineTabs).getByRole("tab", { name: /^专家（/ });
+    expect(mineExpertTab).toHaveTextContent(String(installedBefore + 1));
+    expect(within(mineTabs).getByRole("tab", { name: /^专家团（/ })).toHaveTextContent("0");
+    expect(await screen.findByText("已安装测试专家")).toBeTruthy();
+
+    act(() => {
+      pluginRegistry.uninstall(id);
+    });
   });
 
   it("从专家详情召唤时交给宿主创建绑定会话", async () => {
     pluginRegistry.load();
     const onSummonExpert = vi.fn();
-    renderPresets({ onSummonExpert });
+    const manifest = pluginRegistry.getManifest("requirement-analysis-advisor");
+    expect(manifest).toBeTruthy();
+    act(() => {
+      pluginRegistry.install(manifest!, { type: "local", path: "test" });
+    });
+    renderPresets({ onSummonExpert, source: "my", initialExpertSection: "mine" });
 
     fireEvent.click(await screen.findByRole("button", { name: "需求分析顾问 详情" }));
     fireEvent.click(await screen.findByRole("button", { name: "召唤专家" }));
@@ -391,18 +578,11 @@ describe("PluginMarketplace DSH 专家目录", () => {
     expect(onSummonExpert).toHaveBeenCalledWith(
       expect.objectContaining({ id: expect.any(String), kind: "expert" }),
     );
+    act(() => pluginRegistry.uninstall("requirement-analysis-advisor"));
   });
 });
 
-/**
- * 自建预设必须能删。
- *
- * 「另存为预设」上线后，用户存的预设会落在注册表里。而详情抽屉 footer 原本是
- * `kind === "template" ? (只有「用它新建项目 / 插入输入框」) : (isInstalled && !isBuiltin ? 卸载 : …)`
- * —— template 分支直接抢在前面，于是**任何**非内置预设都拿不到卸载入口：
- * 存进去就再也删不掉。这里锁住：自建预设给「删除」且点了真的从注册表消失；
- * 内置预设不给（它本来也不可卸载）。
- */
+/** 自建专家预设需支持卸载与删除；内置专家只提供安装状态操作。 */
 describe("PluginMarketplace 自建预设的删除入口", () => {
   const createdIds: string[] = [];
 
@@ -413,19 +593,20 @@ describe("PluginMarketplace 自建预设的删除入口", () => {
     }
   });
 
-  const renderPresets = () =>
+  const renderPresets = (props: Record<string, unknown> = {}) =>
     render(
       <PluginMarketplace
         mainView
         embedded
-        source="local"
+        source="my"
         initialFilter={{ kind: "expert" }}
         onSourceChange={vi.fn()}
         onClose={vi.fn()}
+        {...props}
       />,
     );
 
-  it("自建预设的详情抽屉给出「删除」并能删掉；内置预设不给", async () => {
+  it("自建预设的详情抽屉给出「删除」；内置预设只有安装/卸载", async () => {
     pluginRegistry.load();
     const saved = saveAgentPreset({
       name: "抽屉删除用例",
@@ -436,11 +617,11 @@ describe("PluginMarketplace 自建预设的删除入口", () => {
     createdIds.push(saved.manifest.id);
 
     const builtin = pluginRegistry
-      .listExperts()
+      .list({ kind: "expert" })
       .find((manifest) => pluginRegistry.isBuiltin(manifest.id));
     expect(builtin).toBeTruthy();
 
-    renderPresets();
+    renderPresets({ source: "my", initialExpertSection: "mine" });
 
     // 内置预设：抽屉里没有删除
     const trigger = await screen.findByRole("button", { name: `${builtin!.name} 详情` });
@@ -461,9 +642,120 @@ describe("PluginMarketplace 自建预设的删除入口", () => {
     fireEvent.click(await screen.findByRole("button", { name: `${saved.manifest.name} 详情` }));
     const removeButton = await screen.findByText("删除");
     fireEvent.click(removeButton.closest("button")!);
+    const confirmation = await screen.findByRole("alertdialog", { name: "删除自建专家？" });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除专家" }));
 
     await waitFor(() => {
       expect(pluginRegistry.isInstalled(saved.manifest.id)).toBe(false);
+    });
+  });
+
+  it("自建专家详情同时提供卸载和删除，卸载保留档案并停用", async () => {
+    pluginRegistry.load();
+    const manifest = {
+      id: "test-custom-expert-uninstall-delete",
+      name: "卸载删除测试专家",
+      description: "验证专家档案和启用状态分开管理",
+      version: "1.0.0",
+      kind: "expert" as const,
+      templatePrompt: "生命周期测试专家。",
+    };
+    createdIds.push(manifest.id);
+    pluginRegistry.install(manifest, { type: "local", path: "expert-created" });
+
+    renderPresets();
+    fireEvent.click(screen.getByRole("tab", { name: /我的专家/ }));
+    fireEvent.click(await screen.findByRole("button", { name: `${manifest.name} 详情` }));
+
+    let detail = await screen.findByRole("dialog", { name: `${manifest.name} 详情` });
+    expect(within(detail).getByRole("button", { name: "卸载" })).toBeInTheDocument();
+    fireEvent.click(within(detail).getByRole("button", { name: "卸载" }));
+
+    expect(pluginRegistry.isInstalled(manifest.id)).toBe(false);
+    expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(false);
+    expect(expertDraftRegistry.getExpert(manifest.id)?.manifest.name).toBe(manifest.name);
+
+    act(() => {
+      expertDraftRegistry.removeExpert(manifest.id);
+      pluginRegistry.install(manifest, { type: "local", path: "expert-created" });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: `${manifest.name} 详情` }));
+    detail = await screen.findByRole("dialog", { name: `${manifest.name} 详情` });
+    expect(within(detail).getByRole("button", { name: "卸载" })).toBeInTheDocument();
+    expect(within(detail).getByRole("button", { name: "删除" })).toBeInTheDocument();
+
+    fireEvent.click(within(detail).getByRole("button", { name: "删除" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "删除自建专家？" });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除专家" }));
+    await waitFor(() => expect(pluginRegistry.isInstalled(manifest.id)).toBe(false));
+  });
+
+  it("已安装目录专家只配置技能；工具/MCP 由运行环境提供且目录定义不被覆盖", async () => {
+    pluginRegistry.load();
+    const expert = {
+      id: "test-configurable-expert",
+      name: "可配置能力专家",
+      description: "验证已安装专家的能力配置",
+      version: "1.0.0",
+      kind: "expert" as const,
+      templatePrompt: "目录专家原始定义。",
+      defaultSkillIds: ["original-skill"],
+      defaultToolIds: ["read_file"],
+      defaultMcpConnectorIds: ["original-mcp"],
+    };
+    act(() => {
+      pluginRegistry.install(
+        {
+          id: "test-live-refresh-skill",
+          name: "能力配置测试技能",
+          description: "用于验证已安装专家的能力配置",
+          version: "1.0.0",
+          kind: "skill",
+          systemPrompt: "echo configure-expert-skill",
+        },
+        { type: "local", path: "test" },
+      );
+      pluginRegistry.install(expert, { type: "marketplace", repository: "test/expert" });
+      pluginRegistry.install(
+        {
+          id: "test-configurable-mcp",
+          name: "能力配置测试连接器",
+          description: "用于验证当前技能配置",
+          version: "1.0.0",
+          kind: "connector",
+        },
+        { type: "local", path: "test" },
+      );
+    });
+
+    renderPresets({ source: "my" });
+    fireEvent.click(screen.getByRole("tab", { name: /我的专家/ }));
+    fireEvent.click(await screen.findByRole("button", { name: `${expert.name} 详情` }));
+    const detail = await screen.findByRole("dialog", { name: `${expert.name} 详情` });
+    expect(within(detail).getByRole("button", { name: "配置技能" })).toBeInTheDocument();
+    expect(within(detail).queryByRole("button", { name: "编辑专家" })).toBeNull();
+
+    fireEvent.click(within(detail).getByRole("button", { name: "配置技能" }));
+    const checkboxes = within(detail).getAllByRole("checkbox");
+    const newSkillCheckbox = checkboxes.find((checkbox) =>
+      checkbox.closest("label")?.textContent?.includes("能力配置测试技能"));
+    expect(newSkillCheckbox).toBeTruthy();
+    fireEvent.click(newSkillCheckbox!);
+    expect(within(detail).queryByText("Write File")).toBeNull();
+    expect(within(detail).queryByText("能力配置测试连接器")).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "保存技能配置" }));
+
+    expect(pluginRegistry.getExpertCapabilities(expert.id)).toEqual({
+      defaultSkillIds: ["original-skill", "test-live-refresh-skill"],
+    });
+    expect(pluginRegistry.getManifest(expert.id)?.defaultSkillIds).toEqual(["original-skill"]);
+    expect(pluginRegistry.getManifest(expert.id)?.defaultToolIds).toEqual(["read_file"]);
+    expect(pluginRegistry.getManifest(expert.id)?.defaultMcpConnectorIds).toEqual(["original-mcp"]);
+
+    act(() => {
+      pluginRegistry.uninstall(expert.id);
+      pluginRegistry.uninstall("test-configurable-mcp");
+      pluginRegistry.uninstall("test-live-refresh-skill");
     });
   });
 });

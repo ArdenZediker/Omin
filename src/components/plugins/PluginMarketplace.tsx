@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   X,
+  ArrowLeft,
   Search,
   Download,
   Check,
@@ -33,6 +35,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { pluginRegistry } from "../../plugins/registry";
+import { isModelInvocable } from "../../plugins/invocation";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
 import {
   ensureMcpConnector,
@@ -65,10 +68,36 @@ import ConnectorhubBrowser from "./ConnectorhubBrowser";
 import { getMcpCommandTemplate } from "../../plugins/connectorhub";
 import { uninstallSkillhubSkill } from "../../plugins/skillhub";
 import { repairSkillsetChildLinks } from "../../plugins/skillhubSkillsets";
+import { expertTeamRegistry, type ExpertTeam } from "../../plugins/expertTeams";
+import { EXPERT_DRAFT_SAVED_EVENT, expertDraftRegistry } from "../../plugins/expertDrafts";
+import { expertLibraryRegistry, type ExpertLibraryRecord } from "../../plugins/expertLibrary";
+import { analyzeWorkBuddyExpertPackage, type WorkBuddyImportPreview, type WorkBuddyPackage } from "../../plugins/workBuddyExpertImport";
+import { cacheWorkBuddyCatalog, normalizeWorkBuddyCatalog, readCachedWorkBuddyCatalog, type WorkBuddyCatalog, type WorkBuddyCatalogEntry } from "../../plugins/workBuddyCatalog";
 import OmniSwitch from "../ui/OmniSwitch";
 import ExpertTeamManager from "../ExpertTeamManager";
 
-const EXPERT_MANAGER_DRAFT_PROMPT = "/expert-manager 帮我设计可复用的专家能力。请先根据我的需求判断适合创建单个专家还是专家团；如果是专家团，请设计成员、分工和协作场景。先给我完整草案，等我确认后再保存。我的需求是：[描述目标、使用场景和期望成果]";
+const EXPERT_DRAFT_PROMPT = "/expert-manager 帮我创建一位专家。专业领域：[填写领域]。主要职责、使用场景和预期交付物：[描述需求]。请按专家职责查询真实可调用技能，选择相关技能并写入草稿；完成后给我审阅，不要发布安装。";
+const EXPERT_TEAM_DRAFT_PROMPT = "/expert-manager 帮我创建一个专家团。团队目标：[填写目标]。成员角色：[填写已有想法]。请设计成员分工和协作流程，先给我完整草案，等我确认后再保存。";
+const EXPERT_SECTION_TABS = [
+  { value: "experts", label: "专家", Icon: Bot },
+  { value: "teams", label: "专家团", Icon: UsersRound },
+  { value: "mine", label: "我的专家（管理）", Icon: Bot },
+] as const;
+const MY_EXPERT_TABS = [
+  { value: "experts", label: "专家", Icon: Bot },
+  { value: "teams", label: "专家团", Icon: UsersRound },
+] as const;
+
+type StoredWorkBuddyPackage = Pick<WorkBuddyPackage, "packageId" | "packagePath" | "sha256" | "compressedSize" | "expandedSize">;
+type DownloadedWorkBuddyPackage = { path: string; sha256: string; compressedSize: number; integrity: "unverified-source" | "catalog-sha256-verified" };
+
+function getPluginAuthorLabel(manifest: PluginManifest): string {
+  const author = manifest.author?.trim();
+  if (!author || (pluginRegistry.isBuiltin(manifest.id) && author.toLocaleLowerCase() === "omni")) {
+    return "Omni";
+  }
+  return author;
+}
 
 type PluginMarketplaceProps = {
   initialFilter?: Omit<PluginFilter, "kind"> & { kind?: PluginKind };
@@ -77,6 +106,8 @@ type PluginMarketplaceProps = {
   mainView?: boolean;
   /** 「创建专家」入口：点击后由宿主打开创建对话框。 */
   onCreateExpert?: () => void;
+  initialExpertSection?: "experts" | "teams" | "mine";
+  initialMyExpertSection?: "experts" | "teams";
   /** 「编辑专家」入口：点击后由宿主打开编辑对话框（传入待编辑 manifest）。 */
   onEditExpert?: (manifest: PluginManifest) => void;
   /** 从一个可用的专家预设复制出用户自己的档案。 */
@@ -103,11 +134,6 @@ type PluginMarketplaceProps = {
    * 不传则不渲染该操作 —— 预设卡片退回纯浏览态，和其它 kind 一致。
    */
   onUseAgentPreset?: (manifest: PluginManifest) => void;
-  /**
-   * 专家预设的次操作：点「插入输入框」时把预设的**起手一句**交给宿主写入输入框草稿。
-   * 传的是文本而非 manifest，宿主无需知道预设结构。不传则不渲染该按钮。
-   */
-  onInsertPrompt?: (text: string) => void;
 };
 
 /** Marketplace 二级数据源（在「一级 kind」之下的二级切换）。
@@ -183,11 +209,13 @@ function PluginDetailDrawer({
   onClose,
   onInstall,
   onUninstall,
+  onDeleteExpert,
   onUseAgentPreset,
-  onInsertPrompt,
   onCopyExpert,
   onEditExpert,
+  onConfigureExpertCapabilities,
   onSummonExpert,
+  canDeleteExpert,
 }: {
   manifest: PluginManifest | null;
   isInstalled: boolean;
@@ -195,16 +223,29 @@ function PluginDetailDrawer({
   onClose: () => void;
   onInstall: (m: PluginManifest) => void;
   onUninstall: (m: PluginManifest) => void;
+  onDeleteExpert: (m: PluginManifest) => void;
   /** 将专家预设应用到新项目。 */
   onUseAgentPreset?: (m: PluginManifest) => void;
-  /** 专家预设的次操作：把起手一句交给宿主写进输入框草稿。 */
-  onInsertPrompt?: (text: string) => void;
   onCopyExpert?: (manifest: PluginManifest) => void;
   onEditExpert?: (manifest: PluginManifest) => void;
+  onConfigureExpertCapabilities?: (manifest: PluginManifest, capabilities: {
+    skillIds?: string[];
+  }) => void;
   onSummonExpert?: (manifest: PluginManifest) => void;
+  canDeleteExpert: boolean;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
+  const [configureSkillsOpen, setConfigureSkillsOpen] = useState(false);
+  const [selectedExpertSkillIds, setSelectedExpertSkillIds] = useState<string[]>([]);
   useDialogFocus(dialogRef, Boolean(manifest));
+
+  useEffect(() => {
+    if (!manifest || manifest.kind !== "expert") return;
+    setSelectedExpertSkillIds(
+      pluginRegistry.getExpertCapabilities(manifest.id)?.defaultSkillIds ?? manifest.defaultSkillIds ?? [],
+    );
+    setConfigureSkillsOpen(false);
+  }, [manifest?.id]);
 
   useEffect(() => {
     if (!manifest) return;
@@ -217,10 +258,18 @@ function PluginDetailDrawer({
 
   if (!manifest) return null;
 
+  const installed = isInstalled;
   const description =
     manifest.description ||
     (manifest.body ? manifest.body.split("\n")[0] : "（暂无描述）");
   const sourceUrl = manifest.sourceUrl ?? "";
+  const callableSkills = pluginRegistry.listEnabledSkills()
+    .filter((skill) => isModelInvocable(skill.invocation) && Boolean((skill.systemPrompt ?? skill.body)?.trim()));
+  const callableSkillIds = new Set(callableSkills.map((skill) => skill.id));
+  const selectedUnavailableSkills = selectedExpertSkillIds
+    .filter((id) => !callableSkillIds.has(id))
+    .map((id) => pluginRegistry.getManifest(id) ?? ({ id, name: id } as PluginManifest));
+  const expertSkillOptions = [...callableSkills, ...selectedUnavailableSkills];
 
   return (
     <div
@@ -281,7 +330,7 @@ function PluginDetailDrawer({
                 <Hash size={12} /> 作者
               </span>
               <span className="skillhub-detail__meta-value">
-                {manifest.author ?? "Omni"}
+                {getPluginAuthorLabel(manifest)}
               </span>
             </div>
             {!isBuiltin && (
@@ -391,6 +440,54 @@ function PluginDetailDrawer({
             </div>
           )}
 
+          {manifest.kind === "expert" && onConfigureExpertCapabilities && configureSkillsOpen && (
+            <section className="plugin-expert-skill-config" aria-label="配置专家能力">
+              <div className="plugin-expert-skill-config__header">
+                <strong>专家技能</strong>
+                <span>内置工具默认提供给专家；已信任且当前项目允许的 MCP 也可用。此处只选择专家专属技能。</span>
+              </div>
+              <div className="plugin-expert-skill-config__group">
+                <strong>技能</strong>
+                {expertSkillOptions.length > 0 ? (
+                  <div className="plugin-expert-skill-config__list">
+                    {expertSkillOptions.map((skill) => {
+                      const available = callableSkillIds.has(skill.id);
+                      const checked = selectedExpertSkillIds.includes(skill.id);
+                      return (
+                        <label className="plugin-expert-skill-config__option" key={`skill-${skill.id}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => setSelectedExpertSkillIds((current) => checked
+                              ? current.filter((id) => id !== skill.id)
+                              : [...current, skill.id])}
+                          />
+                          <span>{skill.name}</span>
+                          {!available && <small>不可用，取消勾选以解除绑定</small>}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="plugin-expert-skill-config__empty">没有已启用且可调用的技能。</p>
+                )}
+              </div>
+              <div className="plugin-expert-skill-config__actions">
+                <span>{selectedExpertSkillIds.length} 项技能</span>
+                <button
+                  type="button"
+                  className="plugin-card__button plugin-card__button--primary"
+                  onClick={() => {
+                    onConfigureExpertCapabilities(manifest, {
+                      skillIds: selectedExpertSkillIds,
+                    });
+                    setConfigureSkillsOpen(false);
+                  }}
+                >保存技能配置</button>
+              </div>
+            </section>
+          )}
+
           {/* 展示专家预设的项目长期指令与起手句，让用户明白这份档案可如何复用。 */}
           {manifest.instruction && (
             <details className="skillhub-detail__description-en" open>
@@ -408,25 +505,10 @@ function PluginDetailDrawer({
             </details>
           )}
 
-          {manifest.starterPrompt && (
-            <details className="skillhub-detail__description-en">
-              <summary>起手句（「插入输入框」用，一次性）</summary>
-              <pre
-                style={{
-                  whiteSpace: "pre-wrap",
-                  fontFamily: "inherit",
-                  fontSize: "12px",
-                  lineHeight: 1.55,
-                }}
-              >
-                {manifest.starterPrompt}
-              </pre>
-            </details>
-          )}
         </div>
 
         <footer className="skillhub-detail__footer">
-          {manifest.kind === "expert" && onSummonExpert && (
+          {manifest.kind === "expert" && installed && onSummonExpert && (
             <button
               type="button"
               className="plugin-card__button plugin-card__button--primary"
@@ -449,7 +531,18 @@ function PluginDetailDrawer({
               <span>复制专家</span>
             </button>
           )}
-          {manifest.kind === "expert" && !isBuiltin && onEditExpert && (
+          {manifest.kind === "expert" && installed && !pluginRegistry.canEditExpertDefinition(manifest.id) && onConfigureExpertCapabilities && (
+            <button
+              type="button"
+              className="plugin-card__button plugin-card__button--secondary"
+              aria-expanded={configureSkillsOpen}
+              onClick={() => setConfigureSkillsOpen((current) => !current)}
+            >
+              <Wand2 size={14} strokeWidth={1.8} />
+              <span>{configureSkillsOpen ? "收起技能" : "配置技能"}</span>
+            </button>
+          )}
+          {manifest.kind === "expert" && installed && pluginRegistry.canEditExpertDefinition(manifest.id) && onEditExpert && (
             <button
               type="button"
               className="plugin-card__button plugin-card__button--secondary"
@@ -462,7 +555,66 @@ function PluginDetailDrawer({
               <span>编辑专家</span>
             </button>
           )}
-          {manifest.instruction ? (
+          {manifest.kind === "expert" ? (
+            <>
+              {manifest.instruction && onUseAgentPreset && (
+                <button
+                  type="button"
+                  className="plugin-card__button plugin-card__button--primary"
+                  onClick={() => onUseAgentPreset(manifest)}
+                >
+                  <Plus size={14} strokeWidth={1.8} />
+                  <span>用它新建项目</span>
+                </button>
+              )}
+              {installed ? (
+                <>
+                  {canDeleteExpert && !isBuiltin ? (
+                    <>
+                      <button
+                        type="button"
+                        className="plugin-card__button plugin-card__button--secondary"
+                        onClick={() => onUninstall(manifest)}
+                        title="卸载后移出我的专家；可从待发布专家中重新发布"
+                      >
+                        <Unplug size={14} strokeWidth={1.8} />
+                        卸载
+                      </button>
+                      <button
+                        type="button"
+                        className="plugin-card__button plugin-card__button--danger"
+                        onClick={() => onDeleteExpert(manifest)}
+                        title="永久删除这个自建专家（不影响已有对话记录）"
+                      >
+                        <Trash2 size={14} strokeWidth={1.8} />
+                        删除
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="plugin-card__button plugin-card__button--secondary"
+                      onClick={() => onUninstall(manifest)}
+                      title="卸载后暂停使用，可从目录重新安装"
+                    >
+                      <Unplug size={14} strokeWidth={1.8} />
+                      卸载
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="plugin-card__button plugin-card__button--primary"
+                  onClick={() => onInstall(manifest)}
+                  title="安装后才可用于对话、委派和项目配置"
+                >
+                  <Download size={14} strokeWidth={1.8} />
+                  安装
+                </button>
+              )}
+            </>
+          ) : manifest.instruction ? (
             <>
               {onUseAgentPreset && (
                 <button
@@ -474,17 +626,7 @@ function PluginDetailDrawer({
                   <span>用它新建项目</span>
                 </button>
               )}
-              {onInsertPrompt && manifest.starterPrompt && (
-                <button
-                  type="button"
-                  className="plugin-card__button plugin-card__button--secondary"
-                  onClick={() => onInsertPrompt(manifest.starterPrompt ?? "")}
-                >
-                  <Wand2 size={14} strokeWidth={1.8} />
-                  <span>插入输入框</span>
-                </button>
-              )}
-              {/* 自建预设可以删除；内置预设保持只读。 */}
+              {/* 自建项目预设可以删除。 */}
               {isInstalled && !isBuiltin && (
                 <button
                   type="button"
@@ -497,7 +639,15 @@ function PluginDetailDrawer({
                 </button>
               )}
             </>
-          ) : isInstalled && !isBuiltin ? (
+          ) : isBuiltin ? (
+            <button
+              type="button"
+              className="plugin-card__button plugin-card__button--installed"
+              disabled
+            >
+              <Check size={14} /> 已安装（内置）
+            </button>
+          ) : isInstalled ? (
             <>
               <button
                 type="button"
@@ -512,17 +662,9 @@ function PluginDetailDrawer({
                 onClick={() => onUninstall(manifest)}
               >
                 <Trash2 size={14} strokeWidth={1.8} />
-                卸载
+                删除
               </button>
             </>
-          ) : isInstalled ? (
-            <button
-              type="button"
-              className="plugin-card__button plugin-card__button--installed"
-              disabled
-            >
-              <Check size={14} /> 已安装（内置）
-            </button>
           ) : (
             <button
               type="button"
@@ -552,6 +694,8 @@ export default function PluginMarketplace({
   embedded = false,
   mainView = false,
   onCreateExpert,
+  initialExpertSection = "experts",
+  initialMyExpertSection = "experts",
   onEditExpert,
   onCopyExpert,
   onDraftExpert,
@@ -561,7 +705,6 @@ export default function PluginMarketplace({
   onSourceChange,
   omitTopTabs = false,
   onUseAgentPreset,
-  onInsertPrompt,
 }: PluginMarketplaceProps) {
   const [query, setQuery] = useState(initialFilter.query ?? "");
   // 搜索框以「开关」形式展开/收起：mainView 顶部为折叠图标，点击展开全宽单行搜索框。
@@ -604,7 +747,159 @@ export default function PluginMarketplace({
     [isSourceControlled, onSourceChange],
   );
   const [refreshKey, setRefreshKey] = useState(0);
-  const [expertTeamManagerOpen, setExpertTeamManagerOpen] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<ExpertTeam | "new" | null>(null);
+  const [editingTeamDraft, setEditingTeamDraft] = useState(false);
+  const [workBuddyImportPreview, setWorkBuddyImportPreview] = useState<WorkBuddyImportPreview | null>(null);
+  const [workBuddyImportError, setWorkBuddyImportError] = useState<string | null>(null);
+  const [workBuddyImportBusy, setWorkBuddyImportBusy] = useState(false);
+  const [workBuddyCatalogEntryLoadingId, setWorkBuddyCatalogEntryLoadingId] = useState<string | null>(null);
+  const [workBuddyCatalogEntryError, setWorkBuddyCatalogEntryError] = useState<{ type: WorkBuddyCatalogEntry["expertType"]; message: string } | null>(null);
+  const [workBuddyCatalog, setWorkBuddyCatalog] = useState<WorkBuddyCatalog | null>(() => readCachedWorkBuddyCatalog());
+  const [workBuddyCatalogLoading, setWorkBuddyCatalogLoading] = useState(false);
+  const [workBuddyCatalogError, setWorkBuddyCatalogError] = useState<string | null>(null);
+  const [workBuddyCatalogCategory, setWorkBuddyCatalogCategory] = useState("全部");
+  const [workBuddyCatalogRefreshKey, setWorkBuddyCatalogRefreshKey] = useState(0);
+  const [expertSection, setExpertSection] = useState<(typeof EXPERT_SECTION_TABS)[number]["value"]>(initialExpertSection);
+  const [myExpertSection, setMyExpertSection] = useState<(typeof MY_EXPERT_TABS)[number]["value"]>(initialMyExpertSection);
+  const expertTabId = useId();
+  useEffect(() => {
+    const onDraftTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ section?: "experts" | "teams" | "mine"; mySection?: "experts" | "teams" }>).detail;
+      if (detail?.section) setExpertSection(detail.section);
+      if (detail?.mySection) setMyExpertSection(detail.mySection);
+    };
+    window.addEventListener("omni:expert-draft-tab", onDraftTab);
+    return () => window.removeEventListener("omni:expert-draft-tab", onDraftTab);
+  }, []);
+  const expertTeams = useSyncExternalStore(
+    expertTeamRegistry.subscribe,
+    expertTeamRegistry.getSnapshot,
+  );
+  const expertDrafts = useSyncExternalStore(
+    expertDraftRegistry.subscribe,
+    expertDraftRegistry.getSnapshot,
+  );
+  const expertLibraryRecords = useSyncExternalStore(
+    expertLibraryRegistry.subscribe,
+    expertLibraryRegistry.getSnapshot,
+  );
+  useEffect(() => {
+    if (kind !== "expert") return;
+    let cancelled = false;
+    setWorkBuddyCatalogLoading(true);
+    setWorkBuddyCatalogError(null);
+    void invoke<WorkBuddyCatalog>("fetch_workbuddy_expert_catalog")
+      .then((payload) => {
+        const catalog = normalizeWorkBuddyCatalog(payload);
+        if (cancelled) return;
+        cacheWorkBuddyCatalog(catalog);
+        setWorkBuddyCatalog(catalog);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setWorkBuddyCatalogError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => { if (!cancelled) setWorkBuddyCatalogLoading(false); });
+    return () => { cancelled = true; };
+  }, [kind, workBuddyCatalogRefreshKey]);
+  const useWorkBuddyCatalogEntry = useCallback(async (entry: WorkBuddyCatalogEntry) => {
+    setWorkBuddyImportError(null);
+    setWorkBuddyCatalogEntryError(null);
+    setWorkBuddyImportBusy(true);
+    setWorkBuddyCatalogEntryLoadingId(entry.id);
+    try {
+      const downloaded = await invoke<DownloadedWorkBuddyPackage>("download_workbuddy_expert_package", {
+        request: { plugin: entry.plugin, expectedSha256: entry.sha256, updatedAt: entry.updatedAt },
+      });
+      const pkg = await invoke<WorkBuddyPackage>("inspect_workbuddy_expert_package", { path: downloaded.path });
+      const preview = analyzeWorkBuddyExpertPackage(pkg);
+      if ((entry.expertType === "team") !== (preview.source === "team")) {
+        throw new Error("目录条目标记的类型与下载包内容不一致，已停止导入");
+      }
+      setWorkBuddyImportPreview({
+        ...preview,
+        experts: preview.experts.map((expert) => ({
+          ...expert,
+          name: expert.name || entry.name,
+          description: expert.description || entry.description,
+          category: workBuddyCatalog?.categories.find((categoryItem) => categoryItem.id === entry.categoryId)?.name ?? entry.categoryId,
+        })),
+        ...(entry.license ? { license: entry.license } : {}),
+        catalogEntryId: entry.id,
+        catalogPlugin: entry.plugin,
+        sourceIntegrity: downloaded.integrity,
+        sourcePackageSha256: downloaded.sha256,
+      });
+    } catch (error) {
+      setWorkBuddyCatalogEntryError({ type: entry.expertType, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setWorkBuddyCatalogEntryLoadingId(null);
+      setWorkBuddyImportBusy(false);
+    }
+  }, [workBuddyCatalog]);
+  const installWorkBuddyPackage = useCallback(async () => {
+    if (!workBuddyImportPreview) return;
+    setWorkBuddyImportError(null);
+    if (workBuddyImportPreview.team && expertTeamRegistry.listRuns(workBuddyImportPreview.team.id)
+      .some((run) => run.status === "provisioning" || run.status === "running")) {
+      setWorkBuddyImportError("同 ID 的专家团正在运行，完成或中断运行后才能导入更新。");
+      return;
+    }
+    setWorkBuddyImportBusy(true);
+    try {
+    const stored = await invoke<StoredWorkBuddyPackage>("store_workbuddy_expert_package", {
+      path: workBuddyImportPreview.package.packagePath,
+      expectedSha256: workBuddyImportPreview.package.sha256,
+    });
+    const preview = { ...workBuddyImportPreview, package: { ...workBuddyImportPreview.package, ...stored } };
+    const importedSkillIds = preview.dependencies
+      .filter((dependency) => dependency.kind === "skill" && dependency.selected && dependency.omniId)
+      .map((dependency) => dependency.omniId!);
+    const installedIds = preview.experts.map((expert) => expert.id);
+    for (const sourceExpert of preview.experts) {
+      const expert = { ...sourceExpert, defaultSkillIds: importedSkillIds };
+      pluginRegistry.install(expert, { type: "local", path: preview.package.packagePath });
+      expertDraftRegistry.removeExpert(expert.id);
+    }
+    if (preview.team) {
+      expertTeamRegistry.save(preview.team);
+      expertDraftRegistry.removeTeam(preview.team.id);
+      installedIds.push(preview.team.id);
+    }
+    const first = preview.experts[0];
+    const record: ExpertLibraryRecord = {
+      id: preview.package.packageId,
+      name: preview.team?.name ?? first?.name ?? "WorkBuddy 导入包",
+      description: preview.team?.description ?? first?.description ?? "",
+      category: first?.category ?? "WorkBuddy 导入",
+      ...(preview.avatar ? { avatar: preview.avatar } : {}),
+      kind: preview.source,
+      packageVersion: first?.version ?? "1.0.0",
+      packageSize: preview.package.compressedSize,
+      expandedSize: preview.package.expandedSize,
+      sha256: preview.package.sha256,
+      packageId: preview.package.packageId,
+      packagePath: preview.package.packagePath,
+      source: preview.catalogEntryId ? "WorkBuddy 在线目录" : "WorkBuddy 本地导入",
+      ...(preview.catalogEntryId ? { catalogEntryId: preview.catalogEntryId } : {}),
+      ...(preview.catalogPlugin ? { catalogPlugin: preview.catalogPlugin } : {}),
+      ...(preview.catalogEntryId && preview.sourcePackageSha256 ? { sourceSha256: preview.sourcePackageSha256 } : {}),
+      ...(preview.catalogEntryId && preview.sourceIntegrity ? { sourceIntegrity: preview.sourceIntegrity } : {}),
+      license: preview.license,
+      importedAt: Date.now(),
+      installedIds,
+    };
+    expertLibraryRegistry.save(record);
+    setWorkBuddyImportPreview(null);
+    setExpertSection("mine");
+    setMyExpertSection(preview.team ? "teams" : "experts");
+    if (!preview.team && preview.catalogEntryId && first) onSummonExpert?.(first);
+    } catch (error) {
+      setWorkBuddyImportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setWorkBuddyImportBusy(false);
+    }
+  }, [workBuddyImportPreview, onSummonExpert]);
   // 注册表一变更就重算：安装/卸载可能发生在**本组件之外**（SkillHub 子面板、
   // 远程技能子面板、技能创作、对话里模型调用 /install_skill），这些路径收不到
   // 本组件的任何回调 —— 只靠自身 handler bump 刷新键会漏，表现为「已安装
@@ -614,6 +909,15 @@ export default function PluginMarketplace({
     () => pluginRegistry.subscribe(() => setRefreshKey((current) => current + 1)),
     [],
   );
+  useEffect(() => {
+    const refreshAfterDraftSave = (event: Event) => {
+      const kind = (event as CustomEvent<{ kind?: "expert" | "team" }>).detail?.kind;
+      setExpertSection("mine");
+      setMyExpertSection(kind === "team" ? "teams" : "experts");
+    };
+    window.addEventListener(EXPERT_DRAFT_SAVED_EVENT, refreshAfterDraftSave);
+    return () => window.removeEventListener(EXPERT_DRAFT_SAVED_EVENT, refreshAfterDraftSave);
+  }, []);
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
   // 详情抽屉选中（点击整卡打开）。
@@ -674,8 +978,8 @@ export default function PluginMarketplace({
   const showSkillhub = source === "skillhub" && kind === "skill";
   const showSuites = source === "suites" && kind === "skill";
   const showConnectorhub = source === "connectors" && kind === "skill";
-  // 「我的专家」：用户自己创建/安装的专家（非内置）。
-  const showMyExperts = source === "my" && kind === "expert";
+  // 外部目录提供专家与专家团两个入口；我的专家是独立页面，进入后收起外层导航。
+  const showMyExperts = kind === "expert";
   // 「我的技能」：用户已安装/内置的本地技能（不混入 SkillHub/技能套件），按用户要求不分类、一栏通览。
   const showMySkills = source === "local" && kind === "skill";
 
@@ -689,6 +993,7 @@ export default function PluginMarketplace({
     title: string;
     message: string;
     danger: boolean;
+    confirmLabel?: string;
     onConfirm: () => void;
   } | null>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
@@ -776,18 +1081,33 @@ export default function PluginMarketplace({
 
   const stats = useMemo(() => pluginRegistry.stats(), [refreshKey]);
   const myExperts = useMemo(
-    () =>
-      pluginRegistry
-        .list({ kind: "expert" })
-        .filter((manifest) => !pluginRegistry.isBuiltin(manifest.id)),
+    () => {
+      const installedExperts = pluginRegistry
+        .listInstalled()
+        .map(({ entry }) => entry.manifest)
+        .filter((manifest) => manifest.kind === "expert");
+      // 内置顾问属于“我的专家”候选，不放在外部专家目录里。
+      const builtinExperts = pluginRegistry.list({ kind: "expert" }).filter((manifest) => pluginRegistry.isBuiltin(manifest.id));
+      const experts = new Map<string, PluginManifest>();
+      for (const manifest of installedExperts) experts.set(manifest.id, manifest);
+      for (const manifest of builtinExperts) experts.set(manifest.id, manifest);
+      return [...experts.values()];
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [refreshKey],
   );
-  const builtinExperts = useMemo(
-    () => pluginRegistry.list({ kind: "expert" }).filter((manifest) =>
-      pluginRegistry.isBuiltin(manifest.id)),
-    [refreshKey],
-  );
+  const visibleWorkBuddyEntries = useMemo(() => {
+    if (!workBuddyCatalog) return [];
+    const targetType = expertSection === "teams" ? "team" : "agent";
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    return workBuddyCatalog.experts.filter((entry) => {
+      if (entry.expertType !== targetType) return false;
+      if (workBuddyCatalogCategory !== "全部" && entry.categoryId !== workBuddyCatalogCategory) return false;
+      if (!normalizedQuery) return true;
+      return [entry.name, entry.profession, entry.description, entry.plugin]
+        .some((value) => value.toLocaleLowerCase().includes(normalizedQuery));
+    });
+  }, [workBuddyCatalog, expertSection, workBuddyCatalogCategory, query]);
 
   const emptyInfo = useMemo(() => {
     switch (kind) {
@@ -892,7 +1212,61 @@ export default function PluginMarketplace({
       type: "marketplace",
       repository: `skillhub/${manifest.id}`,
     });
+    expertDraftRegistry.removeExpert(manifest.id);
     setRefreshKey((current) => current + 1);
+  }, []);
+
+  const confirmPublishExpert = useCallback((manifest: PluginManifest) => {
+    const callableSkillIds = new Set(
+      pluginRegistry.listEnabledSkills()
+        .filter((skill) => isModelInvocable(skill.invocation) && Boolean((skill.systemPrompt ?? skill.body)?.trim()))
+        .map((skill) => skill.id),
+    );
+    const unavailableSkills = (manifest.defaultSkillIds ?? []).filter((id) => !callableSkillIds.has(id));
+    if (unavailableSkills.length > 0) {
+      setConfirmDialog({
+        title: "专家技能依赖不可用",
+        message: `「${manifest.name}」绑定的技能当前未安装、未启用或不能由模型调用：${unavailableSkills.join("、")}。请编辑草稿后移除或替换这些技能，再发布。`,
+        danger: false,
+        confirmLabel: "知道了",
+        onConfirm: () => undefined,
+      });
+      return;
+    }
+    setConfirmDialog({
+      title: "发布并安装专家？",
+      message: `发布后「${manifest.name}」将进入可用专家列表，并可用于对话和 Agent 委派。`,
+      danger: false,
+      confirmLabel: "发布并安装",
+      onConfirm: () => {
+        pluginRegistry.install(manifest, { type: "local", path: "expert-created" });
+        expertDraftRegistry.removeExpert(manifest.id);
+        setRefreshKey((current) => current + 1);
+      },
+    });
+  }, []);
+
+  const confirmPublishTeam = useCallback((team: ExpertTeam) => {
+    const enabledExpertIds = new Set(pluginRegistry.listExperts().map((expert) => expert.id));
+    const unavailableMembers = team.members.filter((member) => !enabledExpertIds.has(member.expertId));
+    const hasActiveRun = expertTeamRegistry.listRuns(team.id).some((run) => run.status === "provisioning" || run.status === "running");
+    const cannotPublish = unavailableMembers.length > 0 || hasActiveRun;
+    setConfirmDialog({
+      title: "发布并安装专家团？",
+      message: unavailableMembers.length > 0
+        ? `无法发布「${team.name}」：成员专家 ${unavailableMembers.map((member) => member.name).join("、")} 尚未安装或已停用。请先发布并启用这些专家。`
+        : hasActiveRun
+          ? `专家团「${team.name}」当前仍有协作运行，完成或中断后再发布更新。`
+        : `发布后「${team.name}」将进入可用专家团列表，可在新对话中选择并运行。`,
+      danger: false,
+      confirmLabel: cannotPublish ? "知道了" : "发布并安装",
+      onConfirm: () => {
+        if (cannotPublish) return;
+        expertTeamRegistry.save(team);
+        expertDraftRegistry.removeTeam(team.id);
+        setMyExpertSection("teams");
+      },
+    });
   }, []);
 
   /** 卸载非内置插件：
@@ -913,8 +1287,34 @@ export default function PluginMarketplace({
         .finally(() => setRefreshKey((current) => current + 1));
     } else {
       pluginRegistry.uninstall(manifest.id);
+      if (manifest.kind === "expert") expertLibraryRegistry.removeInstalledId(manifest.id);
       setRefreshKey((current) => current + 1);
     }
+  }, []);
+
+  const handleUninstallCustomExpert = useCallback((manifest: PluginManifest) => {
+    // 卸载保留自建专家档案，移回待发布区；删除才会永久清除此档案。
+    expertDraftRegistry.saveExpert(manifest);
+    pluginRegistry.uninstall(manifest.id);
+    expertLibraryRegistry.removeInstalledId(manifest.id);
+    setDetailManifest(null);
+    setRefreshKey((current) => current + 1);
+  }, []);
+
+  const confirmDeleteExpert = useCallback((manifest: PluginManifest) => {
+    setConfirmDialog({
+      title: "删除自建专家？",
+      message: `删除后「${manifest.name}」将从我的专家中移除，且需要重新制作才能恢复。已有对话记录不会受影响。`,
+      danger: true,
+      confirmLabel: "删除专家",
+      onConfirm: () => {
+        pluginRegistry.uninstall(manifest.id);
+        expertDraftRegistry.removeExpert(manifest.id);
+        expertLibraryRegistry.removeInstalledId(manifest.id);
+        setDetailManifest(null);
+        setRefreshKey((current) => current + 1);
+      },
+    });
   }, []);
 
   /** 切换/设置单张卡的选中状态（在 batchMode 下被整卡 onClick 调用）。 */
@@ -927,8 +1327,11 @@ export default function PluginMarketplace({
     });
   }, []);
 
-  const isInstalled = (id: string) =>
-    pluginRegistry.isInstalled(id) || pluginRegistry.isBuiltin(id);
+  const isInstalled = (id: string) => {
+    if (pluginRegistry.isInstalled(id)) return true;
+    const manifest = pluginRegistry.getManifest(id);
+    return Boolean(pluginRegistry.isBuiltin(id) && manifest?.kind !== "expert");
+  };
 
   /** 切换技能启用状态：内置项固定 enabled=true 不允许关闭（保护内置基础栈）。 */
   const handleToggleEnabled = useCallback(
@@ -1263,7 +1666,7 @@ export default function PluginMarketplace({
       const mcpConnected = connectedList.find(
         (s) => s.connectorId === manifest.id,
       );
-      const isBuiltin = pluginRegistry.isBuiltin(manifest.id);
+              const isBuiltin = pluginRegistry.isBuiltin(manifest.id);
       const inBatch = batchMode && showMySkills && !isBuiltin;
       // 已安装的技能套件在「我的技能」里渲染为可展开的套件卡片
       // （批量模式仍用普通卡片，避免干扰选择逻辑）。
@@ -1291,7 +1694,13 @@ export default function PluginMarketplace({
       const cardClass =
         (inBatch
           ? `plugin-card plugin-card--batch ${isSelected ? "plugin-card--batch-selected" : ""} ${enabled || isBuiltin ? "" : "plugin-card--disabled"}`
-          : `plugin-card plugin-card--clickable ${enabled || isBuiltin ? "" : "plugin-card--disabled"}`
+                  : `plugin-card plugin-card--clickable ${
+                      manifest.kind === "expert"
+                        ? ""
+                        : enabled || isBuiltin
+                          ? ""
+                          : "plugin-card--disabled"
+                    }`
         ).trim() + compactClass;
       const cardRole: "button" | "checkbox" = inBatch ? "checkbox" : "button";
       return (
@@ -1376,14 +1785,13 @@ export default function PluginMarketplace({
                 </div>
               )}
               <div className="plugin-card__meta">
-                <span>{manifest.author ?? "Omni"}</span>
+                <span>{getPluginAuthorLabel(manifest)}</span>
                 {manifest.category && <span>· {manifest.category}</span>}
                 {!isBuiltin && <span>· v{manifest.version}</span>}
               </div>
             </div>
           </div>
-          {/* 卡片底部操作区仅用于连接器状态管理。专家预设的项目操作放在详情抽屉，
-              避免每张专家卡都重复显示「新建项目 / 插入输入框」。 */}
+          {/* 专家安装、卸载和删除统一收纳到详情抽屉；连接器保留即时状态操作。 */}
           {manifest.kind === "connector" && (
             <div
               className="plugin-card__actions"
@@ -1855,25 +2263,6 @@ export default function PluginMarketplace({
             </div>
           )}
 
-          {!omitTopTabs && kind === "expert" && (
-            <div
-              className="plugin-marketplace__source-tabs"
-              role="tablist"
-              aria-label="专家来源"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={source === "my"}
-                className={`plugin-marketplace__source-tab ${source === "my" ? "plugin-marketplace__source-tab--active" : ""}`}
-                onClick={() => setSource("my")}
-              >
-                <Bot size={14} strokeWidth={1.8} />
-                <span>我的专家</span>
-              </button>
-            </div>
-          )}
-
           {showSkillhub ||
           showSuites ||
           showConnectorhub ||
@@ -2175,68 +2564,319 @@ export default function PluginMarketplace({
             <ConnectorhubBrowser />
           ) : showMyExperts ? (
             <div className="plugin-marketplace__my-experts">
-              <div className="plugin-marketplace__my-experts-toolbar">
-                <span>默认专家与自定义专家档案</span>
-                <div className="plugin-marketplace__expert-actions">
+              {expertSection !== "mine" ? (
+                <div className="plugin-marketplace__expert-tabs" role="tablist" aria-label="专家类型">
+                  {EXPERT_SECTION_TABS.map(({ value, label, Icon }, index) => (
                   <button
+                    key={value}
                     type="button"
-                    className="plugin-marketplace__create-expert"
-                    onClick={() => {
-                      if (onDraftExpert) {
-                        onDraftExpert(EXPERT_MANAGER_DRAFT_PROMPT);
-                      } else {
-                        onCreateExpert?.();
+                    role="tab"
+                    id={`${expertTabId}-${value}-tab`}
+                    aria-selected={expertSection === value}
+                    aria-controls={`${expertTabId}-${value}-panel`}
+                    tabIndex={expertSection === value ? 0 : -1}
+                    className={`plugin-marketplace__expert-tab${value === "mine" ? " plugin-marketplace__expert-tab--mine" : ""}${expertSection === value ? " plugin-marketplace__expert-tab--active" : ""}`}
+                    onClick={() => setExpertSection(value)}
+                    onKeyDown={(event) => {
+                      let nextIndex: number;
+                      switch (event.key) {
+                        case "ArrowLeft":
+                        case "ArrowRight":
+                          nextIndex = (index + (event.key === "ArrowRight" ? 1 : EXPERT_SECTION_TABS.length - 1)) % EXPERT_SECTION_TABS.length;
+                          break;
+                        case "Home":
+                          nextIndex = 0;
+                          break;
+                        case "End":
+                          nextIndex = EXPERT_SECTION_TABS.length - 1;
+                          break;
+                        default:
+                          return;
                       }
+                      event.preventDefault();
+                      const next = EXPERT_SECTION_TABS[nextIndex].value;
+                      setExpertSection(next);
+                      event.currentTarget.ownerDocument.getElementById(`${expertTabId}-${next}-tab`)?.focus();
                     }}
                   >
-                    {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
-                    <span>{onDraftExpert ? "对话制作" : "创建专家"}</span>
+                    <Icon size={16} strokeWidth={1.8} /> {label}
                   </button>
-                  <button
-                    type="button"
-                    className="plugin-marketplace__create-expert plugin-marketplace__create-expert--secondary"
-                    onClick={() => setExpertTeamManagerOpen(true)}
-                  >
-                    <UsersRound size={14} strokeWidth={1.8} />
-                    <span>专家团管理</span>
-                  </button>
-                </div>
-              </div>
-              {builtinExperts.length > 0 && (
-                <section className="plugin-marketplace__group">
-                  <h3 className="plugin-marketplace__group-title">默认专家</h3>
-                  <div className="plugin-marketplace__grid">
-                    {builtinExperts.map((manifest) => renderPluginCard(manifest))}
-                  </div>
-                </section>
-              )}
-              {myExperts.length === 0 ? (
-                <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
-                  <Bot size={40} strokeWidth={1.2} />
-                  <p>还没有自定义专家</p>
-                  <span>
-                    可在对话中制作单个专家或专家团；已保存的专家可用于 @ 对话和 Agent 委派。
-                  </span>
-                  <button
-                    type="button"
-                    className="plugin-marketplace__create-expert"
-                    onClick={() => {
-                      if (onDraftExpert) {
-                        onDraftExpert(EXPERT_MANAGER_DRAFT_PROMPT);
-                      } else {
-                        onCreateExpert?.();
-                      }
-                    }}
-                  >
-                    {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
-                    <span>{onDraftExpert ? "对话制作" : "创建专家"}</span>
-                  </button>
+                  ))}
                 </div>
               ) : (
-                <div className="plugin-marketplace__grid">
-                  {myExperts.map((manifest) => renderPluginCard(manifest))}
-                </div>
+                <button
+                  type="button"
+                  className="plugin-marketplace__experts-back"
+                  onClick={() => setExpertSection("experts")}
+                >
+                  <ArrowLeft size={15} strokeWidth={1.8} />
+                  <span>返回专家目录</span>
+                </button>
               )}
+
+              {expertSection === "experts" && <section role="tabpanel" id={`${expertTabId}-experts-panel`} aria-labelledby={`${expertTabId}-experts-tab`}>
+                {expertSection === "experts" && (
+                  <>
+                  <section className="plugin-workbuddy-directory" aria-label="WorkBuddy 专家目录">
+                    <div className="plugin-workbuddy-directory__heading">
+                      <div>
+                        <strong>专家目录</strong>
+                        <span>{workBuddyCatalog
+                          ? `${visibleWorkBuddyEntries.length} 位专家 · ${workBuddyCatalog.meta.lastUpdated ? `目录更新于 ${new Date(workBuddyCatalog.meta.lastUpdated).toLocaleDateString()}` : "在线目录"}`
+                          : "按需下载，安装后可离线使用"}</span>
+                      </div>
+                      <button type="button" className="plugin-marketplace__icon-btn" aria-label="刷新专家目录" title="刷新目录" disabled={workBuddyCatalogLoading} onClick={() => setWorkBuddyCatalogRefreshKey((value) => value + 1)}>
+                        {workBuddyCatalogLoading ? <Loader2 size={14} className="spin" /> : <Globe size={14} />}
+                      </button>
+                    </div>
+                    {workBuddyCatalog && (
+                      <div className="plugin-marketplace__category-tabs" role="group" aria-label="专家业务分类">
+                        <button type="button" className={`plugin-marketplace__category-tab${workBuddyCatalogCategory === "全部" ? " plugin-marketplace__category-tab--active" : ""}`} onClick={() => setWorkBuddyCatalogCategory("全部")}>全部</button>
+                        {workBuddyCatalog.categories.map((item) => (
+                          <button type="button" key={item.id} title={item.description} className={`plugin-marketplace__category-tab${workBuddyCatalogCategory === item.id ? " plugin-marketplace__category-tab--active" : ""}`} onClick={() => setWorkBuddyCatalogCategory(item.id)}>{item.name}</button>
+                        ))}
+                      </div>
+                    )}
+                    {workBuddyCatalogError && <div className="plugin-workbuddy-directory__status" role="status">{workBuddyCatalog ? `目录刷新失败，正在显示缓存：${workBuddyCatalogError}` : `暂时无法加载在线目录：${workBuddyCatalogError}`}</div>}
+                    {workBuddyCatalogEntryError?.type === "agent" && <p className="plugin-workbuddy-directory__status" role="alert">无法下载或预检专家包：{workBuddyCatalogEntryError.message}</p>}
+                    {!workBuddyCatalog && workBuddyCatalogLoading && <div className="plugin-workbuddy-directory__status"><Loader2 size={15} className="spin" /> 正在加载专家目录…</div>}
+                    {workBuddyCatalog && visibleWorkBuddyEntries.length > 0 && (
+                      <div className="plugin-marketplace__grid plugin-workbuddy-directory__grid">
+                        {visibleWorkBuddyEntries.map((entry) => {
+                          const categoryName = workBuddyCatalog.categories.find((item) => item.id === entry.categoryId)?.name ?? entry.categoryId;
+                          const installedRecord = expertLibraryRecords.find((record) => record.catalogPlugin === entry.plugin && record.installedIds.length > 0);
+                          const installedManifest = installedRecord?.installedIds
+                            .map((id) => pluginRegistry.getManifest(id))
+                            .find((manifest): manifest is PluginManifest => Boolean(manifest && manifest.kind === "expert"));
+                          const installedTeam = installedRecord?.installedIds.some((id) => expertTeamRegistry.get(id));
+                          const installed = Boolean(installedManifest || installedTeam);
+                          const entryLoading = workBuddyCatalogEntryLoadingId === entry.id;
+                          return (
+                            <article className="plugin-card plugin-workbuddy-directory__card" key={entry.id}>
+                              <div className="plugin-card__header">
+                                <div className="plugin-card__icon">
+                                  {entry.avatar ? <img src={entry.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Bot size={17} />}
+                                </div>
+                                <div className="plugin-card__main">
+                                  <div className="plugin-card__title-row"><h3 title={entry.profession || entry.name}>{entry.profession || entry.name}</h3></div>
+                                  {entry.profession && entry.name !== entry.profession && <span className="plugin-workbuddy-directory__nickname" title={`昵称：${entry.name}`}>昵称：{entry.name}</span>}
+                                  <p className="plugin-card__description" title={entry.description || entry.profession}>{entry.description || entry.profession}</p>
+                                  <div className="plugin-card__meta"><span>{categoryName}</span><span>·</span><span>{entry.expertType === "team" ? "专家团" : "专家"}</span></div>
+                                </div>
+                              </div>
+                              <div className="plugin-workbuddy-directory__actions">
+                                {installed && installedManifest ? (
+                                  <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => onSummonExpert?.(installedManifest)}><Bot size={14} /><span>使用专家</span></button>
+                                ) : installed && installedTeam ? (
+                                  <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => { setExpertSection("mine"); setMyExpertSection("teams"); }}><UsersRound size={14} /><span>查看已安装专家团</span></button>
+                                ) : (
+                                  <button type="button" className="plugin-card__button plugin-card__button--primary" disabled={workBuddyImportBusy} onClick={() => void useWorkBuddyCatalogEntry(entry)}>
+                                    {entryLoading ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                                    <span>{entryLoading ? "正在下载…" : entry.expertType === "team" ? "下载并安装" : "下载并使用"}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {workBuddyCatalog && visibleWorkBuddyEntries.length === 0 && <div className="plugin-workbuddy-directory__status">当前分类没有匹配的专家。</div>}
+                  </section>
+                  </>
+                )}
+              </section>}
+              {expertSection === "teams" && <section role="tabpanel" id={`${expertTabId}-teams-panel`} aria-labelledby={`${expertTabId}-teams-tab`}>
+                <section className="plugin-workbuddy-directory" aria-label="WorkBuddy 专家团目录">
+                  <div className="plugin-workbuddy-directory__heading"><div><strong>专家团目录</strong><span>{workBuddyCatalog ? `${visibleWorkBuddyEntries.length} 个专家团` : "按需下载，安装后可离线使用"}</span></div><button type="button" className="plugin-marketplace__icon-btn" aria-label="刷新专家目录" title="刷新目录" disabled={workBuddyCatalogLoading} onClick={() => setWorkBuddyCatalogRefreshKey((value) => value + 1)}>{workBuddyCatalogLoading ? <Loader2 size={14} className="spin" /> : <Globe size={14} />}</button></div>
+                  {workBuddyCatalog && <div className="plugin-marketplace__category-tabs" role="group" aria-label="专家团业务分类"><button type="button" className={`plugin-marketplace__category-tab${workBuddyCatalogCategory === "全部" ? " plugin-marketplace__category-tab--active" : ""}`} onClick={() => setWorkBuddyCatalogCategory("全部")}>全部</button>{workBuddyCatalog.categories.map((item) => <button type="button" key={item.id} title={item.description} className={`plugin-marketplace__category-tab${workBuddyCatalogCategory === item.id ? " plugin-marketplace__category-tab--active" : ""}`} onClick={() => setWorkBuddyCatalogCategory(item.id)}>{item.name}</button>)}</div>}
+                  {workBuddyCatalogError && <div className="plugin-workbuddy-directory__status" role="status">{workBuddyCatalog ? `目录刷新失败，正在显示缓存：${workBuddyCatalogError}` : `暂时无法加载在线目录：${workBuddyCatalogError}`}</div>}
+                  {workBuddyCatalogEntryError?.type === "team" && <p className="plugin-workbuddy-directory__status" role="alert">无法下载或预检专家团包：{workBuddyCatalogEntryError.message}</p>}
+                  {!workBuddyCatalog && workBuddyCatalogLoading && <div className="plugin-workbuddy-directory__status"><Loader2 size={15} className="spin" /> 正在加载专家目录…</div>}
+                  {workBuddyCatalog && visibleWorkBuddyEntries.length > 0 && <div className="plugin-marketplace__grid plugin-workbuddy-directory__grid">{visibleWorkBuddyEntries.map((entry) => {
+                    const categoryName = workBuddyCatalog.categories.find((item) => item.id === entry.categoryId)?.name ?? entry.categoryId;
+                    const installedRecord = expertLibraryRecords.find((record) => record.catalogPlugin === entry.plugin && record.installedIds.length > 0);
+                    const installedTeam = installedRecord?.installedIds.some((id) => expertTeamRegistry.get(id));
+                    const entryLoading = workBuddyCatalogEntryLoadingId === entry.id;
+                    return <article className="plugin-card plugin-workbuddy-directory__card" key={entry.id}><div className="plugin-card__header"><div className="plugin-card__icon">{entry.avatar ? <img src={entry.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <UsersRound size={17} />}</div><div className="plugin-card__main"><div className="plugin-card__title-row"><h3 title={entry.profession || entry.name}>{entry.profession || entry.name}</h3></div>{entry.profession && entry.name !== entry.profession && <span className="plugin-workbuddy-directory__nickname" title={`昵称：${entry.name}`}>昵称：{entry.name}</span>}<p className="plugin-card__description" title={entry.description || entry.profession}>{entry.description || entry.profession}</p><div className="plugin-card__meta"><span>{categoryName}</span><span>·</span><span>专家团</span></div></div></div><div className="plugin-workbuddy-directory__actions">{installedTeam ? <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => { setExpertSection("mine"); setMyExpertSection("teams"); }}><UsersRound size={14} /><span>查看已安装专家团</span></button> : <button type="button" className="plugin-card__button plugin-card__button--primary" disabled={workBuddyImportBusy} onClick={() => void useWorkBuddyCatalogEntry(entry)}>{entryLoading ? <Loader2 size={14} className="spin" /> : <Download size={14} />}<span>{entryLoading ? "正在下载…" : "下载并安装"}</span></button>}</div></article>;
+                  })}</div>}
+                  {workBuddyCatalog && visibleWorkBuddyEntries.length === 0 && <div className="plugin-workbuddy-directory__status">当前分类没有匹配的专家团。</div>}
+                </section>
+              </section>}
+              {expertSection === "mine" && <section role="tabpanel" id={`${expertTabId}-mine-panel`} aria-labelledby={`${expertTabId}-mine-tab`}>
+                {expertSection === "mine" && (
+                  <>
+                  <div className="plugin-marketplace__expert-tabs" role="tablist" aria-label="我的专家分类">
+                  {MY_EXPERT_TABS.map(({ value, label, Icon }, index) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        id={`${expertTabId}-mine-${value}-tab`}
+                        aria-label={value === "experts" ? `专家（${myExperts.length}）` : `专家团（${expertTeams.length}）`}
+                        aria-selected={myExpertSection === value}
+                        aria-controls={`${expertTabId}-mine-${value}-panel`}
+                        tabIndex={myExpertSection === value ? 0 : -1}
+                        className={`plugin-marketplace__expert-tab${myExpertSection === value ? " plugin-marketplace__expert-tab--active" : ""}`}
+                        onClick={() => setMyExpertSection(value)}
+                        onKeyDown={(event) => {
+                          let nextIndex: number;
+                          switch (event.key) {
+                            case "ArrowLeft":
+                            case "ArrowRight":
+                              nextIndex = (index + (event.key === "ArrowRight" ? 1 : MY_EXPERT_TABS.length - 1)) % MY_EXPERT_TABS.length;
+                              break;
+                            case "Home":
+                              nextIndex = 0;
+                              break;
+                            case "End":
+                              nextIndex = MY_EXPERT_TABS.length - 1;
+                              break;
+                            default:
+                              return;
+                          }
+                          event.preventDefault();
+                          const next = MY_EXPERT_TABS[nextIndex].value;
+                          setMyExpertSection(next);
+                          event.currentTarget.ownerDocument.getElementById(`${expertTabId}-mine-${next}-tab`)?.focus();
+                        }}
+                      >
+                        <Icon size={16} strokeWidth={1.8} /> {label}
+                        <span
+                          className="plugin-marketplace__expert-tab-count"
+                          aria-hidden="true"
+                        >
+                          {value === "experts" ? myExperts.length : expertTeams.length}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <section role="tabpanel" id={`${expertTabId}-mine-experts-panel`} aria-labelledby={`${expertTabId}-mine-experts-tab`} hidden={myExpertSection !== "experts"}>
+                    {myExpertSection === "experts" && (
+                      <>
+                        <div className="plugin-marketplace__my-experts-toolbar">
+                          <span>我的专家</span>
+                          <button
+                            type="button"
+                            className="plugin-marketplace__create-expert"
+                            onClick={() => {
+                              if (onDraftExpert) {
+                                onDraftExpert(EXPERT_DRAFT_PROMPT);
+                              } else {
+                                onCreateExpert?.();
+                              }
+                            }}
+                          >
+                            {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
+                            <span>{onDraftExpert ? "专家制作" : "创建专家"}</span>
+                          </button>
+                        </div>
+                        {myExperts.length === 0 && expertDrafts.experts.length === 0 ? (
+                          <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
+                            <Bot size={40} strokeWidth={1.2} />
+                            <p>暂无可用专家</p>
+                            <span>通过对话创建并保存专家后，会显示在这里。</span>
+                          </div>
+                        ) : myExperts.length > 0 ? (
+                          <div className="plugin-marketplace__grid">
+                            {myExperts.map((manifest) => renderPluginCard(manifest))}
+                          </div>
+                        ) : null}
+                        {expertDrafts.experts.length > 0 && (
+                          <section className="plugin-marketplace__draft-list" aria-label="待发布专家">
+                            <h3>待发布（不可用）</h3>
+                            {expertDrafts.experts.map(({ manifest, updatedAt }) => (
+                              <div className="plugin-marketplace__draft-row" key={manifest.id}>
+                                <div className="plugin-marketplace__draft-copy">
+                                  <strong>{manifest.name}</strong>
+                                  <span>{manifest.description}</span>
+                                  <small>草稿 · {new Date(updatedAt).toLocaleDateString()}</small>
+                                </div>
+                                <button type="button" className="plugin-marketplace__create-expert" onClick={() => confirmPublishExpert(manifest)}>
+                                  <Check size={14} strokeWidth={1.8} />
+                                  <span>发布并安装</span>
+                                </button>
+                                {onEditExpert && (
+                                  <button type="button" className="plugin-card__button plugin-card__button--secondary" onClick={() => onEditExpert(manifest)}>
+                                    <Pencil size={14} strokeWidth={1.8} />
+                                    <span>编辑草稿</span>
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </section>
+                        )}
+                      </>
+                    )}
+                  </section>
+                  <section role="tabpanel" id={`${expertTabId}-mine-teams-panel`} aria-labelledby={`${expertTabId}-mine-teams-tab`} hidden={myExpertSection !== "teams"}>
+                    {myExpertSection === "teams" && (
+                      <>
+                        <div className="plugin-marketplace__my-experts-toolbar">
+                          <span>{expertTeams.length === 0 ? "专家团" : `${expertTeams.length} 个专家团`}</span>
+                          <button
+                            type="button"
+                            className="plugin-marketplace__create-expert"
+                            onClick={() => {
+                              if (onDraftExpert) {
+                                onDraftExpert(EXPERT_TEAM_DRAFT_PROMPT);
+                              } else {
+                                setEditingTeamDraft(true);
+                                setEditingTeam("new");
+                              }
+                            }}
+                          >
+                            {onDraftExpert ? <Sparkles size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
+                            <span>{onDraftExpert ? "专家团制作" : "创建专家团"}</span>
+                          </button>
+                        </div>
+                        {expertTeams.length === 0 && expertDrafts.teams.length === 0 ? (
+                          <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
+                            <UsersRound size={40} strokeWidth={1.2} />
+                            <p>暂无可用专家团</p>
+                            <span>将多个专家组合起来，设置成员分工和可复用的协作流程。</span>
+                          </div>
+                        ) : expertTeams.length > 0 ? (
+                          <div className="plugin-marketplace__team-list">
+                            {expertTeams.map((team) => (
+                              <button type="button" className="plugin-marketplace__team-row" key={team.id} onClick={() => { setEditingTeamDraft(true); setEditingTeam(team); }}>
+                                <span className="plugin-marketplace__team-icon"><UsersRound size={18} strokeWidth={1.8} /></span>
+                                <span className="plugin-marketplace__team-copy">
+                                  <strong>{team.name || "未命名专家团"}</strong>
+                                  {team.description && <span>{team.description}</span>}
+                                </span>
+                                <span className="plugin-marketplace__team-meta">{team.members.length} 位专家 · {(team.workflows ?? []).length} 个流程</span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                        {expertDrafts.teams.length > 0 && (
+                          <section className="plugin-marketplace__draft-list" aria-label="待发布专家团">
+                            <h3>待发布（不可用）</h3>
+                            {expertDrafts.teams.map(({ team, updatedAt }) => (
+                              <div className="plugin-marketplace__draft-row" key={team.id}>
+                                <div className="plugin-marketplace__draft-copy">
+                                  <strong>{team.name}</strong>
+                                  <span>{team.description}</span>
+                                  <small>草稿 · {team.members.length} 位成员 · {new Date(updatedAt).toLocaleDateString()}</small>
+                                </div>
+                                <button type="button" className="plugin-marketplace__create-expert" onClick={() => confirmPublishTeam(team)}>
+                                  <Check size={14} strokeWidth={1.8} />
+                                  <span>发布并安装</span>
+                                </button>
+                                <button type="button" className="plugin-card__button plugin-card__button--secondary" onClick={() => { setEditingTeamDraft(true); setEditingTeam(team); }}>
+                                  <span>编辑草稿</span>
+                                </button>
+                              </div>
+                            ))}
+                          </section>
+                        )}
+                      </>
+                    )}
+                  </section>
+                  </>
+                )}
+              </section>}
             </div>
           ) : filteredPlugins.length === 0 ? (
             (() => {
@@ -2301,12 +2941,19 @@ export default function PluginMarketplace({
           }
           onClose={() => setDetailManifest(null)}
           onInstall={(m) => void handleInstall(m)}
-          onUninstall={(m) => void handleUninstall(m)}
+          onUninstall={(m) => void (expertSection === "mine" && m.kind === "expert" && !pluginRegistry.isBuiltin(m.id)
+            ? handleUninstallCustomExpert(m)
+            : handleUninstall(m))}
+          onDeleteExpert={(m) => confirmDeleteExpert(m)}
           onUseAgentPreset={onUseAgentPreset}
-          onInsertPrompt={onInsertPrompt}
           onCopyExpert={onCopyExpert}
           onEditExpert={onEditExpert}
+          onConfigureExpertCapabilities={(manifest, capabilities) => {
+            pluginRegistry.setExpertCapabilities(manifest.id, { skillIds: capabilities.skillIds });
+            setRefreshKey((current) => current + 1);
+          }}
           onSummonExpert={onSummonExpert}
+          canDeleteExpert={expertSection === "mine" && Boolean(detailManifest && !pluginRegistry.isBuiltin(detailManifest.id))}
         />
 
         {/* 危险操作二次确认 dialog（参考 .omni-confirm-overlay / .omni-confirm-dialog
@@ -2371,7 +3018,7 @@ export default function PluginMarketplace({
                     cb();
                   }}
                 >
-                  {confirmDialog.danger ? "确认卸载" : "确认"}
+                  {confirmDialog.confirmLabel ?? (confirmDialog.danger ? "确认卸载" : "确认")}
                 </button>
               </div>
             </div>
@@ -2465,7 +3112,77 @@ export default function PluginMarketplace({
             </div>
           </div>
         )}
-        <ExpertTeamManager open={expertTeamManagerOpen} onClose={() => setExpertTeamManagerOpen(false)} />
+        {workBuddyImportPreview && (
+          <div className="omni-confirm-overlay" role="presentation" onClick={() => { if (!workBuddyImportBusy) setWorkBuddyImportPreview(null); }}>
+            <section className="omni-confirm-dialog plugin-workbuddy-import-dialog" role="dialog" aria-modal="true" aria-labelledby="workbuddy-import-title" onClick={(event) => event.stopPropagation()}>
+              <header className="plugin-workbuddy-import-dialog__header">
+                <div>
+                  <h2 id="workbuddy-import-title">WorkBuddy {workBuddyImportPreview.source === "team" ? "专家团" : "专家"}导入预检</h2>
+                  <p>{workBuddyImportPreview.team?.name ?? workBuddyImportPreview.experts[0]?.name} · 包 {workBuddyImportPreview.package.packageId}</p>
+                </div>
+                <button type="button" className="omni-tools-dialog__close" aria-label="关闭" disabled={workBuddyImportBusy} onClick={() => setWorkBuddyImportPreview(null)}><X size={18} /></button>
+              </header>
+              <div className="plugin-workbuddy-import-dialog__body">
+                <div className="plugin-workbuddy-import-dialog__summary">
+                  <span>{workBuddyImportPreview.experts.length} 个专家草稿</span>
+                  {workBuddyImportPreview.team && <span>1 个专家团草稿</span>}
+                  <span>{(workBuddyImportPreview.package.expandedSize / 1024 / 1024).toFixed(2)} MiB 解压</span>
+                  <span>SHA-256 {workBuddyImportPreview.package.sha256.slice(0, 16)}…</span>
+                </div>
+                <h3>转换出的专家</h3>
+                <ul className="plugin-workbuddy-import-dialog__experts">
+                  {workBuddyImportPreview.experts.map((expert) => <li key={expert.id}><strong>{expert.name}</strong><span>{expert.description}</span></li>)}
+                </ul>
+                {workBuddyImportPreview.team && <p className="plugin-workbuddy-import-dialog__team">专家团「{workBuddyImportPreview.team.name}」将引用上方成员专家，含 {workBuddyImportPreview.team.workflows?.length ?? 0} 个 Omni 初始协作流程。</p>}
+                <h3>能力依赖</h3>
+                {workBuddyImportPreview.team && <p className="plugin-workbuddy-import-dialog__empty">所选技能会绑定到本包生成的成员专家；工具由 Omni 运行环境提供，MCP 仍受当前项目范围与信任状态控制。</p>}
+                {workBuddyImportPreview.dependencies.length === 0 ? <p className="plugin-workbuddy-import-dialog__empty">包未声明技能依赖；角色提示词中的能力描述不会自动安装或映射。</p> : (
+                  <ul className="plugin-workbuddy-import-dialog__dependencies">
+                    {workBuddyImportPreview.dependencies.map((dependency, index) => <li key={`${dependency.kind}-${dependency.name}-${index}`} data-state={dependency.state}>
+                      <div className="plugin-workbuddy-import-dialog__dependency-map">
+                        <strong>{dependency.kind === "skill" ? "技能" : dependency.kind === "tool" ? "工具" : dependency.kind === "mcp" ? "MCP" : "服务"} · {dependency.name}</strong>
+                        <span>{dependency.detail}</span>
+                        {dependency.kind === "skill" && (dependency.candidates?.length ?? 0) > 0 && (
+                          <select aria-label={`为 ${dependency.name} 选择 Omni 能力`} value={dependency.selected ? dependency.omniId ?? "" : ""} onChange={(event) => setWorkBuddyImportPreview((current) => current ? ({
+                            ...current,
+                            dependencies: current.dependencies.map((item, itemIndex) => itemIndex === index ? {
+                              ...item,
+                              omniId: event.target.value || undefined,
+                              selected: Boolean(event.target.value),
+                              state: event.target.value ? "needs-review" : "missing",
+                            } : item),
+                          }) : current)}>
+                            <option value="">不绑定</option>
+                            {dependency.candidates?.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                          </select>
+                        )}
+                      </div>
+                    </li>)}
+                  </ul>
+                )}
+                <h3>导入说明</h3>
+                <ul className="plugin-workbuddy-import-dialog__warnings">{workBuddyImportPreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+                {workBuddyImportPreview.catalogEntryId && <p className="plugin-workbuddy-import-dialog__hash">来源包 SHA-256：{workBuddyImportPreview.sourcePackageSha256 ?? workBuddyImportPreview.package.sha256}。{workBuddyImportPreview.sourceIntegrity === "catalog-sha256-verified" ? "与目录声明的摘要一致；此校验不等同于发布者签名验证。" : "上游目录未提供摘要，当前摘要只标识下载内容，不能证明发布者身份。"}</p>}
+                <p className="plugin-workbuddy-import-dialog__hash">确认后将包保存到 Omni 应用数据目录；许可信息：{workBuddyImportPreview.license}。</p>
+                {workBuddyImportError && <p className="plugin-workbuddy-import-dialog__error" role="alert">{workBuddyImportError}</p>}
+              </div>
+              <footer className="omni-confirm-dialog__actions">
+                <button type="button" className="omni-confirm-dialog__button" disabled={workBuddyImportBusy} onClick={() => setWorkBuddyImportPreview(null)}>取消</button>
+                <button type="button" className="omni-confirm-dialog__button omni-confirm-dialog__button--primary" disabled={workBuddyImportBusy} onClick={() => void installWorkBuddyPackage()}>{workBuddyImportBusy ? "正在校验并安装…" : "确认导入并安装"}</button>
+              </footer>
+            </section>
+          </div>
+        )}
+        {editingTeam && (
+          <ExpertTeamManager
+            key={editingTeam === "new" ? "new" : editingTeam.id}
+            initialTeam={editingTeam === "new" ? undefined : editingTeam}
+            createNew={editingTeam === "new"}
+            draftMode={editingTeamDraft}
+            onTeamRemoved={(teamId) => expertLibraryRegistry.removeInstalledId(teamId)}
+            onClose={() => { setEditingTeam(null); setEditingTeamDraft(false); }}
+          />
+        )}
       </div>
     );
   };

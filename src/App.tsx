@@ -39,7 +39,7 @@ import {
 } from "./app/compactMenuWindow";
 import type { BasicSettings } from "./app/types";
 import { saveBasicSettings } from "./app/settingsStore";
-import { saveSqliteBackedValue } from "./app/sqliteStorage";
+import { bootstrapSqliteStorage, saveSqliteBackedValue } from "./app/sqliteStorage";
 import { getPetWindowScale } from "./app/compactPetScale";
 import {
   getBasicSettings,
@@ -169,6 +169,7 @@ function MainApp() {
     addProjectMemory,
     applyUsageToSession,
     bindChatSessionExpert,
+    unbindChatSessionExpert,
     projects,
     chatSessions,
     clearProjectMemories,
@@ -721,11 +722,23 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
-    initializePluginRegistry();
-    // 拉起已启用且已配置的连接器 MCP 服务器（静默失败，不阻塞启动）
-    void import("./plugins/mcp").then((module) => module.syncMcpConnectors());
-
     let cancelled = false;
+
+    void bootstrapSqliteStorage([
+      "omni_installed_plugins",
+      "omni_expert_drafts_v1",
+      "omni_expert_library_v1",
+      "omni_workbuddy_expert_catalog_v1",
+      "omni_expert_teams_v1",
+    ]).then(() => {
+      if (cancelled) return;
+      initializePluginRegistry();
+      // Restore enabled, trusted connectors only after the persisted registry snapshot is ready.
+      void import("./plugins/mcp").then((module) => {
+        if (!cancelled) return module.syncMcpConnectors();
+        return undefined;
+      });
+    });
 
     const syncActivePet = async () => {
       try {
@@ -1033,6 +1046,9 @@ function MainApp() {
           onDeleteChat={handleDeleteChat}
           onEditUserMessage={handleEditUserMessage}
           onModelChange={handleModelChange}
+          onUnbindSessionExpert={() => {
+            if (activeChatId) unbindChatSessionExpert(activeChatId);
+          }}
           onNewChat={handleNewChat}
           onNewChatInProject={handleNewChatInProject}
           onCreateCustomProject={createCustomProjectProfile}
