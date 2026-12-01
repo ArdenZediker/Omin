@@ -760,7 +760,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             }`}
           >
             <span className="omni-settings-nav-icon">
-              <Settings size={13} strokeWidth={2} />
+              <Settings size={13} strokeWidth={1.8} />
             </span>
             基本设置
           </button>
@@ -774,7 +774,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             }`}
           >
             <span className="omni-settings-nav-icon">
-              <PawPrint size={13} strokeWidth={2} />
+              <PawPrint size={13} strokeWidth={1.8} />
             </span>
             宠物
           </button>
@@ -788,7 +788,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             }`}
           >
             <span className="omni-settings-nav-icon">
-              <Paintbrush size={13} strokeWidth={2} />
+              <Paintbrush size={13} strokeWidth={1.8} />
             </span>
             个性化
           </button>
@@ -802,7 +802,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             }`}
           >
             <span className="omni-settings-nav-icon">
-              <Cuboid size={13} strokeWidth={2} />
+              <Cuboid size={13} strokeWidth={1.8} />
             </span>
             模型配置
           </button>
@@ -816,7 +816,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             }`}
           >
             <span className="omni-settings-nav-icon">
-              <Database size={13} strokeWidth={2} />
+              <Database size={13} strokeWidth={1.8} />
             </span>
             数据存储
           </button>

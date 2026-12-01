@@ -1,4 +1,4 @@
-﻿import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { HTMLInputTypeAttribute, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, X } from "lucide-react";
@@ -207,7 +207,7 @@ export function PromptDialogProvider({ children }: { children: ReactNode }) {
 
         <div className="omni-confirm-dialog__actions omni-prompt-dialog__actions">
           <button type="button" className="omni-confirm-dialog__button" onClick={handleCancel}>
-            <X size={13} strokeWidth={2} />
+            <X size={13} strokeWidth={1.8} />
             <span>{request.options.cancelLabel ?? "取消"}</span>
           </button>
           <button
@@ -215,7 +215,7 @@ export function PromptDialogProvider({ children }: { children: ReactNode }) {
             className="omni-confirm-dialog__button omni-confirm-dialog__button--primary"
             onClick={handleConfirm}
           >
-            <Check size={13} strokeWidth={2} />
+            <Check size={13} strokeWidth={1.8} />
             <span>{request.options.confirmLabel ?? "确认"}</span>
           </button>
         </div>

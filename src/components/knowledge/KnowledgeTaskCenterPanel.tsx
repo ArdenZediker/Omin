@@ -104,7 +104,7 @@ export default function KnowledgeTaskCenterPanel({
         <>
           <div className="chat-topic-panel__section chat-topic-panel__section--task">
             <div className="chat-topic-panel__section-title">
-              <History size={13} strokeWidth={2} />
+              <History size={13} strokeWidth={1.8} />
               <span>任务中心</span>
             </div>
 
@@ -169,7 +169,7 @@ export default function KnowledgeTaskCenterPanel({
           {pipelineSettings && isTaskSettingsOpen ? (
             <div className="chat-topic-panel__section">
               <div className="chat-topic-panel__section-title">
-                <Settings size={13} strokeWidth={2} />
+                <Settings size={13} strokeWidth={1.8} />
                 <span>调度设置</span>
                 <span className="chat-topic-panel__item-meta">{isSavingPipelineSettings ? "保存中..." : "自动保存"}</span>
               </div>
@@ -230,7 +230,7 @@ export default function KnowledgeTaskCenterPanel({
 
           <div className="chat-topic-panel__section">
             <div className="chat-topic-panel__section-title">
-              <TriangleAlert size={13} strokeWidth={2} />
+              <TriangleAlert size={13} strokeWidth={1.8} />
               <span>待处理失败</span>
               <span className="chat-topic-panel__item-meta">{total} 条</span>
             </div>

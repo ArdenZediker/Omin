@@ -388,7 +388,7 @@ const SkillCard = memo(function SkillCard({
                 size={14}
                 className="plugin-card__verified"
                 aria-label="官方认证"
-                strokeWidth={2}
+                strokeWidth={1.8}
               />
             )}
             <span className="plugin-card__badge">{meta.category}</span>

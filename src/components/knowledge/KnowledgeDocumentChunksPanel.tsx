@@ -61,7 +61,7 @@ export default function KnowledgeDocumentChunksPanel({
               className="inline-flex h-5 w-5 items-center justify-center rounded-none text-[var(--omni-app-muted)] hover:bg-[var(--omni-soft-bg)] hover:text-[var(--omni-app-text)]"
               aria-label="清空分片搜索"
             >
-              <X size={12} strokeWidth={2} />
+              <X size={12} strokeWidth={1.8} />
             </button>
           ) : null}
         </div>

@@ -92,7 +92,7 @@ export default function KnowledgeCollectionSidebar({
                     isActive ? "text-[var(--omni-app-text)]" : "text-[var(--omni-app-muted)]"
                   }`}
                 >
-                  <Icon size={13} strokeWidth={2} aria-hidden="true" />
+                  <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
                 </span>
                 <span className="flex-1">{category.title}</span>
                 <span className="text-[11px] text-[var(--omni-app-muted)]">{category.count}</span>

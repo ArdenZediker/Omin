@@ -32,7 +32,7 @@ export default function ChangesPanel({ changes, onClose, onRevert }: ChangesPane
       <div className="changes-panel__header">
         <div className="changes-panel__tabs">
           <span className="changes-panel__tab changes-panel__tab--active" role="tab" aria-selected>
-            <FileCode2 size={12} strokeWidth={2} />
+            <FileCode2 size={12} strokeWidth={1.8} />
             <span className="changes-panel__tab-label">变更</span>
             {changes.length > 0 ? <span className="changes-panel__tab-count">{changes.length}</span> : null}
           </span>

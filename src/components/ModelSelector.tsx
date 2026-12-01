@@ -111,7 +111,7 @@ export default function ModelSelector({ currentModel, label, title, onModelChang
           />
         )}
         <span>{label ? `${label}：${currentConfig?.name || "未选择模型"}` : currentConfig?.name || "未选择模型"}</span>
-        <ChevronDown className={`model-selector__chevron ${isOpen ? "model-selector__chevron--open" : ""}`} strokeWidth={2} />
+        <ChevronDown className={`model-selector__chevron ${isOpen ? "model-selector__chevron--open" : ""}`} strokeWidth={1.8} />
       </button>
 
       {isOpen && (

@@ -224,7 +224,7 @@ function ReasoningSegment({ text, isStreaming }: { text: string; isStreaming: bo
         {!open && preview ? <span className="exec-seg__preview">{preview}</span> : null}
         <ChevronRight
           size={12}
-          strokeWidth={2}
+          strokeWidth={1.8}
           className={`exec-seg__chevron ${open ? "exec-seg__chevron--open" : ""}`}
         />
       </button>
@@ -303,9 +303,9 @@ function ActionStep({
   return (
     <div className={`exec-action ${isError ? "exec-action--error" : ""} ${stateClass}`}>
       {showSpinner ? (
-        <Loader2 size={13} strokeWidth={2} className="exec-action__icon exec-action__icon--spin" />
+        <Loader2 size={13} strokeWidth={1.8} className="exec-action__icon exec-action__icon--spin" />
       ) : (
-        <Icon size={13} strokeWidth={2} className="exec-action__icon" />
+        <Icon size={13} strokeWidth={1.8} className="exec-action__icon" />
       )}
       <div className="exec-action__body">
         <div className="exec-action__head">
@@ -323,7 +323,7 @@ function ActionStep({
               title={`打开文件：${file.path}`}
               onClick={() => void openArtifactPath(file.path)}
             >
-              <File size={13} strokeWidth={2} className="exec-action__file-icon" />
+              <File size={13} strokeWidth={1.8} className="exec-action__file-icon" />
               <span className="exec-action__file-name">{fileName}</span>
               <span className="exec-action__file-badge">{file.badge}</span>
             </button>
@@ -368,7 +368,7 @@ function ActionStep({
 function ArtifactMiniRow({ artifactId, title }: { artifactId: string; title: string }) {
   return (
     <button type="button" className="exec-artifact" aria-label={`在产物面板打开 ${title}`} onClick={() => requestOpenArtifactInPanel(artifactId)}>
-      <PackagePlus size={13} strokeWidth={2} className="exec-artifact__icon" />
+      <PackagePlus size={13} strokeWidth={1.8} className="exec-artifact__icon" />
       <span className="exec-artifact__title">{title}</span>
       <span className="exec-artifact__open">在产物面板打开</span>
     </button>
@@ -460,7 +460,7 @@ function DiffCard({ view }: { view: Extract<ToolPresentView, { kind: "diff" }> }
         </span>
         <ChevronRight
           size={12}
-          strokeWidth={2}
+          strokeWidth={1.8}
           className={`exec-seg__chevron ${open ? "exec-seg__chevron--open" : ""}`}
         />
       </button>
@@ -504,7 +504,7 @@ function ReadCard({ view }: { view: Extract<ToolPresentView, { kind: "read" }> }
         </span>
         <ChevronRight
           size={12}
-          strokeWidth={2}
+          strokeWidth={1.8}
           className={`exec-seg__chevron ${open ? "exec-seg__chevron--open" : ""}`}
         />
       </button>

@@ -113,7 +113,7 @@ export function ConfirmationDialog() {
           )}
 
           <div className="confirm-dialog__warning">
-            <AlertTriangle size={13} strokeWidth={2} />
+            <AlertTriangle size={13} strokeWidth={1.8} />
             <span>{pending.warning}</span>
           </div>
         </div>

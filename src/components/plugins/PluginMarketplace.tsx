@@ -1953,7 +1953,7 @@ export default function PluginMarketplace({
                   {info.type === "stdio" ? (
                     <>
                       <div className="plugin-card__trust-cmd">
-                        <Terminal size={12} strokeWidth={2} />
+                        <Terminal size={12} strokeWidth={1.8} />
                         <code>
                           {info.command}
                           {info.args.length > 0
@@ -1973,7 +1973,7 @@ export default function PluginMarketplace({
                   ) : info.type === "http" ? (
                     <>
                       <div className="plugin-card__trust-cmd">
-                        <Globe size={12} strokeWidth={2} />
+                        <Globe size={12} strokeWidth={1.8} />
                         <code>{info.url}</code>
                       </div>
                       {info.headerKeys.length > 0 && (
@@ -2011,7 +2011,7 @@ export default function PluginMarketplace({
               className="plugin-card__mcp-error"
               onClick={(e) => e.stopPropagation()}
             >
-              <AlertTriangle size={13} strokeWidth={2} />
+              <AlertTriangle size={13} strokeWidth={1.8} />
               <span>{mcpError.message}</span>
             </div>
           )}

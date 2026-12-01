@@ -1608,7 +1608,7 @@ export default function MainChatView({
                               onDeleteChat(session);
                             }}
                           >
-                            <Trash2 size={12} strokeWidth={2} />
+                            <Trash2 size={12} strokeWidth={1.8} />
                           </button>
                         </div>
                       ))
@@ -1801,9 +1801,9 @@ export default function MainChatView({
                                 }}
                               >
                                 {isExpanded ? (
-                                  <ChevronDown size={13} strokeWidth={2} />
+                                  <ChevronDown size={13} strokeWidth={1.8} />
                                 ) : (
-                                  <ChevronRight size={13} strokeWidth={2} />
+                                  <ChevronRight size={13} strokeWidth={1.8} />
                                 )}
                               </span>
                               <span
@@ -1832,7 +1832,7 @@ export default function MainChatView({
                                     );
                                   }}
                                 >
-                                  <MoreHorizontal size={13} strokeWidth={2} />
+                                  <MoreHorizontal size={13} strokeWidth={1.8} />
                                 </button>
                                 {openProjectCardMenuId === project.id && (
                                   <div className="chat-history-panel__project-dropdown">
@@ -1894,7 +1894,7 @@ export default function MainChatView({
                                         >
                                           <FolderOpen
                                             size={13}
-                                            strokeWidth={2}
+                                            strokeWidth={1.8}
                                           />
                                           <span>打开文件夹</span>
                                         </button>
@@ -1914,7 +1914,7 @@ export default function MainChatView({
                                             );
                                           }}
                                         >
-                                          <Pencil size={13} strokeWidth={2} />
+                                          <Pencil size={13} strokeWidth={1.8} />
                                           <span>重命名</span>
                                         </button>
                                         <button
@@ -1925,7 +1925,7 @@ export default function MainChatView({
                                             setProjectSettingsId(project.id);
                                           }}
                                         >
-                                          <Settings2 size={13} strokeWidth={2} />
+                                          <Settings2 size={13} strokeWidth={1.8} />
                                           <span>项目设置</span>
                                         </button>
                                         {project.id !== DEFAULT_PROJECT_ID && (
@@ -1945,7 +1945,7 @@ export default function MainChatView({
                                             >
                                               <Trash2
                                                 size={13}
-                                                strokeWidth={2}
+                                                strokeWidth={1.8}
                                               />
                                               <span>从列表中移除</span>
                                             </button>
@@ -2017,7 +2017,7 @@ export default function MainChatView({
                                           onDeleteChat(session);
                                         }}
                                       >
-                                        <Trash2 size={12} strokeWidth={2} />
+                                        <Trash2 size={12} strokeWidth={1.8} />
                                       </button>
                                     </div>
                                   ))
@@ -2658,7 +2658,7 @@ export default function MainChatView({
                 <>
                   <div className="chat-topic-panel__section">
                     <div className="chat-topic-panel__section-title">
-                      <Clock size={13} strokeWidth={2} />
+                      <Clock size={13} strokeWidth={1.8} />
                       <span>本次会话提问</span>
                       <span className="chat-topic-panel__section-count">
                         {userQuestions.length}
@@ -2682,7 +2682,7 @@ export default function MainChatView({
                           >
                             <MessageSquare
                               size={13}
-                              strokeWidth={2}
+                              strokeWidth={1.8}
                               className="chat-topic-panel__item-icon"
                             />
                             <span className="chat-topic-panel__item-copy">

@@ -91,3 +91,31 @@ export const ReasoningIcon = createOmniIcon("Reasoning", "Reasoning", (
     <path d="M8 9.3h8M8 12.6h5.6M8 15.9h3.2" />
   </>
 ));
+
+/** 窗口最小化：底部短横线，保持窗口控制语义。 */
+export const WindowMinimizeIcon = createOmniIcon("WindowMinimize", "Minimize window", (
+  <path d="M7 16.5h10" />
+));
+
+/** 窗口最大化：四角取景框，比外扩箭头更稳定。 */
+export const WindowMaximizeIcon = createOmniIcon("WindowMaximize", "Maximize window", (
+  <>
+    <path d="M8.2 5.4H5.4v2.8" />
+    <path d="M15.8 5.4h2.8v2.8" />
+    <path d="M8.2 18.6H5.4v-2.8" />
+    <path d="M15.8 18.6h2.8v-2.8" />
+  </>
+));
+
+/** 窗口还原：外框加小窗轮廓，区分最大化态。 */
+export const WindowRestoreIcon = createOmniIcon("WindowRestore", "Restore window", (
+  <>
+    <rect x="4.3" y="7.3" width="12.4" height="12.4" rx="2.6" />
+    <path d="M9.5 4.3h7.6a2.6 2.6 0 0 1 2.6 2.6v7.6" />
+  </>
+));
+
+/** 窗口关闭：短交叉线，降低默认图标的锐利感。 */
+export const WindowCloseIcon = createOmniIcon("WindowClose", "Close window", (
+  <path d="M8.4 8.4l7.2 7.2M15.6 8.4l-7.2 7.2" />
+));

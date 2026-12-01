@@ -1209,14 +1209,14 @@ export default function ChatInput({
                       <LoaderCircle
                         className="chat-composer__status-spinner"
                         size={13}
-                        strokeWidth={2}
+                        strokeWidth={1.8}
                       />
                       <span>已追加: {followUp.content}</span>
                     </div>
                   ))}
                   {isCompacting && (
                     <div className="chat-composer__status-chip chat-composer__status-chip--pending">
-                      <LoaderCircle className="chat-composer__status-spinner" size={13} strokeWidth={2} />
+                      <LoaderCircle className="chat-composer__status-spinner" size={13} strokeWidth={1.8} />
                       <span>正在压缩较早的对话…</span>
                     </div>
                   )}
@@ -1232,7 +1232,7 @@ export default function ChatInput({
                           setCommandNotice(nextPhase === "active" ? "目标已恢复" : "目标已暂停");
                         }}
                       >
-                        <Target size={13} strokeWidth={2} />
+                        <Target size={13} strokeWidth={1.8} />
                         <span>
                           目标{builtinSessionState.goal.phase === "paused" ? "（已暂停）" : ""}: {builtinSessionState.goal.objective}
                         </span>
@@ -1247,7 +1247,7 @@ export default function ChatInput({
                           setCommandNotice("已清除当前目标");
                         }}
                       >
-                        <X size={12} strokeWidth={2} />
+                        <X size={12} strokeWidth={1.8} />
                       </button>
                     </div>
                   )}
@@ -1258,9 +1258,9 @@ export default function ChatInput({
                       title="退出计划模式"
                       onClick={togglePlanMode}
                     >
-                      <ListChecks size={13} strokeWidth={2} />
+                      <ListChecks size={13} strokeWidth={1.8} />
                       <span>计划模式</span>
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
                   {commandNotice && (
@@ -1283,9 +1283,9 @@ export default function ChatInput({
                       }}
                       title="清除当前模式"
                     >
-                      <ExpertIcon size={13} strokeWidth={2} />
+                      <ExpertIcon size={13} strokeWidth={1.8} />
                       <span>{activeModeTypeLabel}: {activeModeLabel}</span>
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
 
@@ -1299,9 +1299,9 @@ export default function ChatInput({
                       }}
                       title="取消本次知识库选择"
                     >
-                      <BookOpen size={13} strokeWidth={2} />
+                      <BookOpen size={13} strokeWidth={1.8} />
                       <span>@ {selectedKnowledgeCollection.name}</span>
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
 
@@ -1315,9 +1315,9 @@ export default function ChatInput({
                       }}
                       title="取消本次专家对话（恢复默认角色）"
                     >
-                      <ExpertIcon size={13} strokeWidth={2} />
+                      <ExpertIcon size={13} strokeWidth={1.8} />
                       <span>专家: {selectedExpert.name}</span>
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
                   {selectedExpertTeam && (
@@ -1330,9 +1330,9 @@ export default function ChatInput({
                       }}
                       title="取消本次专家团"
                     >
-                      <ExpertTeamIcon size={13} strokeWidth={2} />
+                      <ExpertTeamIcon size={13} strokeWidth={1.8} />
                       <span>专家团: {selectedExpertTeam.name}</span>
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
                 </div>
@@ -1586,7 +1586,7 @@ export default function ChatInput({
                       title="取消当前专家"
                       aria-label={`取消当前专家：${boundExpert.name}`}
                     >
-                      <X size={12} strokeWidth={2} />
+                      <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
                 </span>

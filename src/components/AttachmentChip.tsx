@@ -120,7 +120,7 @@ export default function AttachmentChip({
             onRemove?.();
           }}
         >
-          <X size={12} strokeWidth={2} />
+          <X size={12} strokeWidth={1.8} />
         </button>
       )}
       {canPreview && hovered &&

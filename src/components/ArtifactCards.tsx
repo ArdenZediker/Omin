@@ -150,7 +150,7 @@ function ArtifactCard({ artifact }: { artifact: Artifact }) {
       </button>
       {actionError ? (
         <span className="artifact-card__error">
-          <TriangleAlert size={11} strokeWidth={2} />
+          <TriangleAlert size={11} strokeWidth={1.8} />
           {actionError}
         </span>
       ) : null}

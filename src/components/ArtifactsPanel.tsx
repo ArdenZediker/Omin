@@ -345,7 +345,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
               aria-label="删除该产物"
               onClick={() => handleDelete(artifact)}
             >
-              <Trash2 size={13} strokeWidth={2} />
+              <Trash2 size={13} strokeWidth={1.8} />
             </button>
           </div>
         </li>
@@ -365,7 +365,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
             title="产物概览"
             onClick={switchToOverview}
           >
-            <LayoutGrid size={12} strokeWidth={2} />
+            <LayoutGrid size={12} strokeWidth={1.8} />
             <span className="artifacts-panel__tab-label">概览</span>
           </button>
           {openArtifacts.map((artifact) => (
@@ -387,7 +387,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
                 title={`关闭 ${artifact.title}`}
                 onClick={(event) => closeArtifactTab(event, artifact.id)}
               >
-                <X size={11} strokeWidth={2} />
+                <X size={11} strokeWidth={1.8} />
               </span>
             </button>
           ))}
@@ -395,7 +395,7 @@ export default function ArtifactsPanel({ projectId, sessionId, onClose, onJumpTo
         <div className="artifacts-panel__header-actions">
           {artifacts.length > 0 ? (
             <button type="button" className="artifacts-panel__clear" aria-label="清空当前项目全部产物" title="清空当前项目全部产物" onClick={handleClearAll}>
-              <Trash2 size={13} strokeWidth={2} />
+              <Trash2 size={13} strokeWidth={1.8} />
               <span>清空</span>
             </button>
           ) : null}

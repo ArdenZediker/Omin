@@ -357,7 +357,7 @@ export default function ChatMessage({
           </div>
           <div className="message-edit-box__footer">
             <div className="message-edit-box__hint" title="提交后从此条往下所有消息与产物都会保留，仅删除其后的对话回合">
-              <AlertCircle size={13} strokeWidth={2} />
+              <AlertCircle size={13} strokeWidth={1.8} />
               <span>编辑后将从此处重新开始对话，已有产物不会被删除</span>
             </div>
             <div className="message-edit-box__actions">
@@ -380,7 +380,7 @@ export default function ChatMessage({
           {userSegments.some((segment) => segment.kind !== "text") && (
             <div className="message-user-attachments">
               <span className="message-user-media-label">
-                <Paperclip size={13} strokeWidth={2} />
+                <Paperclip size={13} strokeWidth={1.8} />
                 <span>附件</span>
               </span>
               {userSegments.map((segment, segmentIndex) => {
@@ -436,7 +436,7 @@ export default function ChatMessage({
               )}
               {message.selectedExpertTeam && (
                 <span className="message-user-context__item message-user-context__item--expert" title={`本轮协作专家团：${message.selectedExpertTeam.name}`}>
-                  <UsersRound size={13} strokeWidth={2} />
+                  <UsersRound size={13} strokeWidth={1.8} />
                   <span className="message-user-context__name">{message.selectedExpertTeam.name}</span>
                 </span>
               )}
@@ -717,7 +717,7 @@ function ProcessBlock({
         <span className="message-process__label">{summaryText}</span>
         <ChevronDown
           size={14}
-          strokeWidth={2}
+          strokeWidth={1.8}
           className={`message-process__chevron ${expanded ? "message-process__chevron--open" : ""}`}
         />
       </button>

@@ -157,7 +157,7 @@ export default function PetThoughtBubble({
               aria-label="关闭气泡"
               title="关闭"
             >
-              <X size={11} strokeWidth={2} aria-hidden="true" focusable="false" />
+              <X size={11} strokeWidth={1.8} aria-hidden="true" focusable="false" />
             </button>
             <button
               type="button"
@@ -179,7 +179,7 @@ export default function PetThoughtBubble({
                 <CheckCircle2
                   className="pet-thought-bubble__badge pet-thought-bubble__badge--complete"
                   size={16}
-                  strokeWidth={2}
+                  strokeWidth={1.8}
                   aria-hidden="true"
                   focusable="false"
                 />
@@ -188,7 +188,7 @@ export default function PetThoughtBubble({
                 <CircleAlert
                   className="pet-thought-bubble__badge pet-thought-bubble__badge--error"
                   size={16}
-                  strokeWidth={2}
+                  strokeWidth={1.8}
                   aria-hidden="true"
                   focusable="false"
                 />

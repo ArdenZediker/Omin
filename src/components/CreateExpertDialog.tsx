@@ -254,7 +254,7 @@ export default function CreateExpertDialog({
           <div className="omni-dialog__section-heading"><strong>绑定技能</strong><span>只绑定当前可调用且与专家职责相关的技能；工具和已信任 MCP 由运行环境提供</span></div>
           <PluginChips icon={<SkillIcon size={16} strokeWidth={1.8} />} title="技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
 
-          <p className="omni-dialog__hint"><ExpertIcon size={12} strokeWidth={2} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
+          <p className="omni-dialog__hint"><ExpertIcon size={12} strokeWidth={1.8} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
         </div>
         <div className="omni-dialog__footer">
           <button type="button" className="omni-dialog__button omni-dialog__button--secondary" onClick={onClose}>取消</button>
@@ -287,7 +287,7 @@ function PluginChips({
       <div className="omni-dialog__plugin-row-header"><div className="omni-dialog__plugin-row-title">{icon}<span>{title}</span><span className="omni-dialog__plugin-row-hint">（{hint}）</span></div></div>
       {options.length > 0 ? <div className="omni-dialog__plugin-chips">{options.map((option) => {
         const active = selected.includes(option.id);
-        return <button key={option.id} type="button" className={`omni-dialog__plugin-chip${active ? " omni-dialog__plugin-chip--active" : ""}`} onClick={() => setSelected((current) => current.includes(option.id) ? current.filter((id) => id !== option.id) : [...current, option.id])}>{active ? <Check size={12} strokeWidth={2} /> : icon}<span>{option.title}</span></button>;
+        return <button key={option.id} type="button" className={`omni-dialog__plugin-chip${active ? " omni-dialog__plugin-chip--active" : ""}`} onClick={() => setSelected((current) => current.includes(option.id) ? current.filter((id) => id !== option.id) : [...current, option.id])}>{active ? <Check size={12} strokeWidth={1.8} /> : icon}<span>{option.title}</span></button>;
       })}</div> : <p className="omni-dialog__hint">{empty ?? "暂无可用项"}</p>}
     </div>
   );

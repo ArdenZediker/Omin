@@ -78,9 +78,9 @@ export default function PluginToggleRow({
                 onClick={() => onToggle(option.id)}
               >
                 {active ? (
-                  <Check size={12} strokeWidth={2} />
+                  <Check size={12} strokeWidth={1.8} />
                 ) : (
-                  (idleIcon ?? <Puzzle size={12} strokeWidth={2} />)
+                  (idleIcon ?? <Puzzle size={12} strokeWidth={1.8} />)
                 )}
                 <span>{option.name}</span>
               </button>
