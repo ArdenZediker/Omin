@@ -84,6 +84,12 @@ interface ChatInputProps {
   draftAttachments?: ChatAttachment[];
   draftSignal?: number;
   onDraftChange?: (text: string, images: ChatImage[], attachments: ChatAttachment[]) => void;
+  /** 空态起步卡预选知识库：点击卡片后本轮检索直接锁定该库。 */
+  presetKnowledgeCollectionId?: string | null;
+  /** 空态起步卡预选专家团：点击卡片后本轮派遣直接使用该团队。 */
+  presetExpertTeamId?: string | null;
+  /** 预选信号变化时重新应用预选；同一卡片重复点击也应重新生效。 */
+  presetSignal?: number;
 }
 
 type KnowledgeMentionTrigger = {
@@ -174,6 +180,9 @@ export default function ChatInput({
   draftAttachments,
   draftSignal,
   onDraftChange,
+  presetKnowledgeCollectionId = null,
+  presetExpertTeamId = null,
+  presetSignal = 0,
 }: ChatInputProps) {
   const [input, setInput] = useState("");
   const [images, setImages] = useState<ChatImage[]>([]);
@@ -426,6 +435,27 @@ export default function ChatInput({
       }
     }
   }, [draftImages, draftScopeKey, draftSignal, draftValue]);
+
+  useEffect(() => {
+    if (presetSignal > 0 && (presetKnowledgeCollectionId || presetExpertTeamId)) {
+      setSelectedKnowledgeCollection(
+        presetKnowledgeCollectionId
+          ? knowledgeCollections.find((collection) => collection.id === presetKnowledgeCollectionId) ?? null
+          : null,
+      );
+      setSelectedExpertTeam(
+        presetExpertTeamId
+          ? expertTeams.find((team) => team.id === presetExpertTeamId) ?? null
+          : null,
+      );
+    }
+  }, [
+    expertTeams,
+    knowledgeCollections,
+    presetExpertTeamId,
+    presetKnowledgeCollectionId,
+    presetSignal,
+  ]);
 
   useEffect(() => {
     if (suppressNextDraftReportRef.current) {

@@ -104,6 +104,15 @@ export type EmptyChatStarter = {
   description: string;
   /** 点击后写入输入框的内容（不直接发送，用户仍可编辑）。 */
   prompt: string;
+  /**
+   * 空态卡类型：决定图标与点击行为。
+   * expert 团队/知识库卡由运行时从注册表动态生成；generic 退回静态起手句。
+   */
+  kind?: "generic" | "expert" | "team" | "knowledge";
+  /** 点击时预选的知识库 id，仅 kind === "knowledge" 使用。 */
+  knowledgeCollectionId?: string;
+  /** 点击时预选的专家团 id，仅 kind === "team" 使用。 */
+  expertTeamId?: string;
 };
 
 export const EMPTY_CHAT_STARTERS: EmptyChatStarter[] = [
@@ -111,20 +120,24 @@ export const EMPTY_CHAT_STARTERS: EmptyChatStarter[] = [
     title: "总结要点",
     description: "把长内容压成几句重点",
     prompt: "帮我总结这段内容的重点",
+    kind: "generic",
   },
   {
     title: "拆解步骤",
     description: "把问题变成可执行清单",
     prompt: "把这个问题拆成可执行步骤",
+    kind: "generic",
   },
   {
     title: "润色表达",
     description: "给出更专业的说法",
     prompt: "给我一个更专业的表达版本",
+    kind: "generic",
   },
   {
     title: "方案对比",
     description: "列优缺点并给出建议",
     prompt: "对比两个方案的优缺点",
+    kind: "generic",
   },
 ];

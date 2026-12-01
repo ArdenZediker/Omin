@@ -11,10 +11,8 @@ import type {
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import {
   ArrowDown,
-  ArrowRight,
   Cable,
   Clock,
-  Compass,
   FolderOpen,
   LayoutTemplate,
   MessageSquare,
@@ -34,6 +32,7 @@ import {
   Share2,
   Trash2,
   X,
+  BookOpen,
 } from "lucide-react";
 import type { Message, ChatAttachment, ChatImage, ChatToolParam } from "../adapters/types";
 import type { ModelConfig } from "../adapters/types";
@@ -43,8 +42,7 @@ import { buildChatTools } from "../hooks/chatRuntimeHelpers";
 import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatalog";
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
-import { CapabilityIcon, ExpertIcon } from "./icons/OmniIcons";
-import { SkillIcon } from "./icons/OmniIcons";
+import { CapabilityIcon, ExpertIcon, ExpertTeamIcon, SkillIcon } from "./icons/OmniIcons";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
@@ -719,7 +717,9 @@ export default function MainChatView({
     startWidth: number;
   } | null>(null);
 
-  const recommendedStarters = emptyChatStarters.slice(0, 4);
+  const [presetStarterSignal, setPresetStarterSignal] = useState(0);
+  const [presetKnowledgeCollectionId, setPresetKnowledgeCollectionId] = useState<string | null>(null);
+  const [presetExpertTeamId, setPresetExpertTeamId] = useState<string | null>(null);
   const [isEmptyGuideCompact, setIsEmptyGuideCompact] = useState(
     () => readSqliteBackedValue(EMPTY_CHAT_GUIDE_COMPACT_STORAGE_KEY) === "1",
   );
@@ -932,6 +932,42 @@ export default function MainChatView({
     expertTeamRegistry.subscribe.bind(expertTeamRegistry),
     expertTeamRegistry.getSnapshot.bind(expertTeamRegistry),
   );
+  // 空态起步卡动态合并：专家(带起手句) > 专家团 > 知识库 > 通用起手句。
+  // 每条记录仍保持标题/说明/起手句同源，避免回到跨数组下标 join 的旧 bug 类。
+  const recommendedStarters = useMemo(() => {
+    const expertStarters: EmptyChatStarter[] = expertOptions
+      .filter((manifest) => Boolean(manifest.starterPrompt?.trim()))
+      .slice(0, 2)
+      .map((manifest) => ({
+        title: manifest.name,
+        description: manifest.description,
+        prompt: manifest.starterPrompt!.trim(),
+        kind: "expert" as const,
+      }));
+    const teamStarters: EmptyChatStarter[] = expertTeams.slice(0, 1).map((team) => ({
+      title: team.name,
+      description: team.description || "按工作流协作完成一件事",
+      prompt: team.leadInstruction?.trim() || `使用「${team.name}」专家团处理这件事`,
+      kind: "team" as const,
+      expertTeamId: team.id,
+    }));
+    const knowledgeStarters: EmptyChatStarter[] = knowledgeCollections.slice(0, 1).map((collection) => ({
+      title: collection.name,
+      description: collection.description || "基于当前知识库检索后回答",
+      prompt: `基于「${collection.name}」知识库回答我的问题：`,
+      kind: "knowledge" as const,
+      knowledgeCollectionId: collection.id,
+    }));
+    const genericStarters = emptyChatStarters
+      .filter((starter) => starter.kind === "generic")
+      .slice(0, 4);
+    return [
+      ...expertStarters,
+      ...teamStarters,
+      ...knowledgeStarters,
+      ...genericStarters,
+    ].slice(0, 4);
+  }, [emptyChatStarters, expertOptions, expertTeams, knowledgeCollections]);
   const [isMessagesAtBottom, setIsMessagesAtBottom] = useState(true);
   const isMessagesAtBottomRef = useRef(true);
   /** 程序滚动宽限窗口的时间戳：窗口内的 scroll 事件不视为「用户滚走」。 */
@@ -2444,43 +2480,49 @@ export default function MainChatView({
                             : "你可以直接输入问题，也可以从下方选择一个起点。后续任务、工具和技能会默认归属当前项目。"}
                         </p>
                       </div>
-                      <div className="empty-chat-state__actions">
-                        <button
-                          type="button"
-                          className="empty-chat-state__secondary"
-                          onClick={() =>
-                            updateEmptyGuideCompact(!isEmptyGuideCompact)
-                          }
-                        >
-                          {isEmptyGuideCompact ? "展开推荐" : "收起推荐"}
-                        </button>
-                      </div>
                       {!isEmptyGuideCompact && (
                         <>
                           <div className="empty-chat-state__subhead">
                             <CapabilityIcon size={14} strokeWidth={1.8} />
                             <span>推荐起步方式</span>
+                            <button
+                              type="button"
+                              className="empty-chat-state__toggle"
+                              onClick={() =>
+                                updateEmptyGuideCompact(!isEmptyGuideCompact)
+                              }
+                            >
+                              收起
+                            </button>
                           </div>
                           <div className="empty-chat-state__cards">
-                            {recommendedStarters.map((starter, index) => (
+                            {recommendedStarters.map((starter) => (
                               <button
                                 key={starter.title}
                                 type="button"
                                 className="empty-chat-state__card"
-                                onClick={() => onUsePromptDraft(starter.prompt)}
+                                onClick={() => {
+                                  setPresetKnowledgeCollectionId(starter.knowledgeCollectionId ?? null);
+                                  setPresetExpertTeamId(starter.expertTeamId ?? null);
+                                  setPresetStarterSignal((value) => value + 1);
+                                  onUsePromptDraft(starter.prompt);
+                                }}
                               >
                                 <div className="empty-chat-state__card-icon">
-                                  {index % 2 === 0 ? (
-                                    <Compass size={18} strokeWidth={1.8} />
+                                  {starter.kind === "expert" ? (
+                                    <ExpertIcon size={18} strokeWidth={1.8} />
+                                  ) : starter.kind === "team" ? (
+                                    <ExpertTeamIcon size={18} strokeWidth={1.8} />
+                                  ) : starter.kind === "knowledge" ? (
+                                    <BookOpen size={18} strokeWidth={1.8} />
                                   ) : (
-                                    <CapabilityIcon size={18} strokeWidth={1.8} />
+                                    <SkillIcon size={18} strokeWidth={1.8} />
                                   )}
                                 </div>
                                 <div className="empty-chat-state__card-copy">
                                   <strong>{starter.title}</strong>
                                   <span>{starter.description}</span>
                                 </div>
-                                <ArrowRight size={16} strokeWidth={1.8} />
                               </button>
                             ))}
                           </div>
@@ -2566,6 +2608,9 @@ export default function MainChatView({
                     canStartNewTopic={Boolean(activeProject)}
                     contextPresetText={composerContextPresetText}
                     knowledgeCollections={knowledgeCollections}
+                    presetKnowledgeCollectionId={presetKnowledgeCollectionId}
+                    presetExpertTeamId={presetExpertTeamId}
+                    presetSignal={presetStarterSignal}
                     experts={expertOptions}
                     expertTeams={expertTeams}
                     boundExpert={activeSession?.expertBinding ?? null}

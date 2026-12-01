@@ -1597,6 +1597,25 @@
   font-weight: 700;
 }
 
+.empty-chat-state__toggle {
+  margin-left: auto;
+  min-height: 24px;
+  border: 0;
+  border-radius: var(--omni-control-radius);
+  padding: 0 8px;
+  background: transparent;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.empty-chat-state__toggle:hover {
+  background: color-mix(in srgb, var(--omni-app-text) 7%, transparent);
+  color: var(--omni-app-text);
+}
+
 .empty-chat-state__actions {
   width: min(640px, 100%);
   display: flex;
