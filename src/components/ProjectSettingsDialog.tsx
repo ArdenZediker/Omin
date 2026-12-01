@@ -145,7 +145,7 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
     const values = await openPrompt({
       title: "保存为专家预设",
       description:
-        "保存后可在项目中套用，也能绑定工具和技能供会话委派使用。同名预设会更新。",
+        "保存后可在项目中套用，并为会话委派配置专家专属技能。同名预设会更新。",
       confirmLabel: "保存专家预设",
       fields: [
         {

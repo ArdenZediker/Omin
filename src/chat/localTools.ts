@@ -7,8 +7,10 @@ import {
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { expertTeamRegistry, MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES, validateTeam } from "../plugins/expertTeams";
+import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { compileExpertTemplatePrompt, legacyExpertProfile } from "../plugins/expertProfiles";
 import { pluginRegistry, parseSkillMarkdown } from "../plugins/registry";
+import { isModelInvocable } from "../plugins/invocation";
 import type { Project, PersonaConfig } from "./types";
 import { ToolRegistry, type ToolExecutionResult } from "./toolRegistry";
 import { validateToolArgs } from "./toolArgsValidation";
@@ -608,6 +610,66 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
   const updatePersonaTool = requireTool("update_persona");
   const installExpertTool = requireTool("install_expert");
   const installExpertTeamTool = requireTool("install_expert_team");
+  const saveExpertDraftTool = requireTool("save_expert_draft");
+  const saveExpertTeamDraftTool = requireTool("save_expert_team_draft");
+  const listExpertDraftsTool = requireTool("list_expert_drafts");
+  const listExpertSkillsTool = requireTool("list_expert_skills");
+
+  const listExpertSkillOptions = (expertId: string) => {
+    const draft = expertDraftRegistry.getExpert(expertId);
+    const callableIds = new Set(
+      assembleSkillCatalog({ project: runtime.activeProject }).modelEntries.map((skill) => skill.id),
+    );
+    return pluginRegistry.list({ kind: "skill" }).map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      selectable: callableIds.has(skill.id),
+      state: !pluginRegistry.isEnabled(skill.id)
+        ? "disabled"
+        : !isModelInvocable(skill.invocation)
+          ? "not-model-invocable"
+          : callableIds.has(skill.id)
+            ? "enabled"
+            : "project-disabled",
+      selected: draft?.manifest.defaultSkillIds?.includes(skill.id) ?? false,
+    }));
+  };
+
+  const validateExpertSkillBindings = (manifest: PluginManifest): void => {
+    const requested = manifest.defaultSkillIds ?? [];
+    if (!Array.isArray(requested) || requested.some((id) => typeof id !== "string")) {
+      throw new Error("defaultSkillIds 必须是技能 ID 数组");
+    }
+    const available = new Map(listExpertSkillOptions(manifest.id).map((skill) => [skill.id, skill]));
+    const unavailable = [...new Set(requested)].filter((id) => !available.get(id)?.selectable);
+    if (unavailable.length > 0) {
+      throw new Error(`专家绑定了当前不可调用的技能：${unavailable.join("、")}。请先启用技能并确保当前项目允许使用，再重新保存。`);
+    }
+  };
+
+  registry.register({
+    id: listExpertSkillsTool.id,
+    command: listExpertSkillsTool.command,
+    title: listExpertSkillsTool.title,
+    execute: async (resolvedCommand) => {
+      const args = parseToolJsonArgs(resolvedCommand.args);
+      const expertId = strArg(args, "expertId", "expert_id") ?? (args ? "" : resolvedCommand.args.trim());
+      if (!expertId) return { ok: false, error: "用法：/list_expert_skills {expertId}" };
+      const draft = expertDraftRegistry.getExpert(expertId);
+      if (!draft) return { ok: false, error: `未找到专家草稿「${expertId}」，请先调用 /save_expert_draft 或 /list_expert_drafts。` };
+      const skills = listExpertSkillOptions(expertId);
+      return {
+        ok: true,
+        outputText: [
+          `专家「${draft.manifest.name}」的技能目录（${skills.filter((skill) => skill.selectable).length} 项可配备）：`,
+          ...skills.map((skill) => `- ${skill.id} | ${skill.name} | ${skill.selectable ? "可配备" : "当前不可调用"} | ${skill.description}`),
+          "仅把与专家职责直接相关且标记为「可配备」的技能 ID 写入 defaultSkillIds；无匹配项时保存空数组。",
+        ].join("\n"),
+        data: { expertId, skills },
+      };
+    },
+  });
 
   registry.register({
     id: searchSessionsTool.id,
@@ -1013,23 +1075,27 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     title: installExpertTool.title,
     execute: async (resolvedCommand) => {
       try {
-        const manifest = normalizeExpertManifest(
-          parseExpertManifestFromArgs(resolvedCommand.args),
-        );
+        const args = parseToolJsonArgs(resolvedCommand.args);
+        const draftId = strArg(args, "draftId", "id") ?? (args ? undefined : resolvedCommand.args.trim());
+        if (!draftId) throw new Error("只能发布已保存的专家草稿；请先调用 /save_expert_draft，再用 {draftId} 发布。");
+        const draft = expertDraftRegistry.getExpert(draftId);
+        if (!draft) throw new Error(`未找到专家草稿「${draftId}」，请先调用 /list_expert_drafts 查看草稿。`);
+        const manifest = normalizeExpertManifest(draft.manifest);
+        validateExpertSkillBindings(manifest);
         const existed = pluginRegistry.isInstalled(manifest.id);
         const approved = await requestConfirmation({
           source: "install_expert",
-          title: "安装专家插件？",
-          summary: "模型请求安装一个专家插件（含可执行指令）。",
+          title: "发布并安装专家？",
+          summary: "模型请求把已审阅的专家草稿发布为可用专家。",
           riskLevel: "write",
           details: [
             { label: "专家", value: `${manifest.name}（${manifest.id}）` },
-            { label: "操作", value: existed ? "更新已有" : "新安装" },
+            { label: "操作", value: existed ? "发布更新" : "首次发布" },
           ],
           targets: [manifest.id],
           warning:
-            "专家插件含指令，安装后可在对话中被调用执行。确认来源可信后再安装。",
-          confirmLabel: "确认安装",
+            "发布后此专家将可用于对话和 Agent 委派。只有确认后才会加入可用专家列表。",
+          confirmLabel: "发布并安装",
         });
         if (!approved) {
           return { ok: false, error: "已取消：未确认安装专家插件" };
@@ -1038,6 +1104,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           type: "local",
           path: "expert-created",
         });
+        expertDraftRegistry.removeExpert(manifest.id);
         return {
           ok: true,
           outputText: existed
@@ -1065,15 +1132,20 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     title: installExpertTeamTool.title,
     execute: async (resolvedCommand) => {
       try {
-        const team = parseExpertTeamFromArgs(resolvedCommand.args);
+        const args = parseToolJsonArgs(resolvedCommand.args);
+        const draftId = strArg(args, "draftId", "id") ?? (args ? undefined : resolvedCommand.args.trim());
+        if (!draftId) throw new Error("只能发布已保存的专家团草稿；请先调用 /save_expert_team_draft，再用 {draftId} 发布。");
+        const draft = expertDraftRegistry.getTeam(draftId);
+        if (!draft) throw new Error(`未找到专家团草稿「${draftId}」，请先调用 /list_expert_drafts 查看草稿。`);
+        const team = parseExpertTeamFromArgs(JSON.stringify({ team: draft.team }));
         const existed = expertTeamRegistry.get(team.id);
         if (existed && expertTeamRegistry.listRuns(team.id).some((run) => run.status === "provisioning" || run.status === "running")) {
           throw new Error("该专家团当前有协作正在运行，请完成或中断后再更新");
         }
         const approved = await requestConfirmation({
           source: "install_expert_team",
-          title: existed ? "更新专家团？" : "保存专家团？",
-          summary: "模型请求保存一组专家与可执行协作场景。",
+          title: existed ? "发布专家团更新？" : "发布并安装专家团？",
+          summary: "模型请求把已审阅的专家团草稿发布为可运行团队。",
           riskLevel: "write",
           details: [
             { label: "专家团", value: `${team.name}（${team.id}）` },
@@ -1082,22 +1154,78 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
             { label: "操作", value: existed ? "更新已有团队" : "新建团队" },
           ],
           targets: [team.id],
-          warning: "保存会立即更新本地专家团配置，只有你确认后才会写入。",
-          confirmLabel: existed ? "确认更新" : "确认保存",
+          warning: "发布后该团队将可在新对话中被选择并运行；只有确认后才会加入可用团队列表。",
+          confirmLabel: "发布并安装",
         });
         if (!approved) return { ok: false, error: "已取消：未确认保存专家团" };
         const saved = expertTeamRegistry.save(team);
+        expertDraftRegistry.removeTeam(team.id);
         return {
           ok: true,
           outputText: existed
-            ? `专家团「${saved.name}」已更新，可在专家页的专家团管理中查看。`
-            : `专家团「${saved.name}」已创建，可在专家页的专家团管理中查看和使用。`,
+            ? `专家团「${saved.name}」已发布更新，可在“我的专家 → 专家团”查看并使用。`
+            : `专家团「${saved.name}」已发布并安装，可在“我的专家 → 专家团”查看并使用。`,
           data: { id: saved.id, name: saved.name, existed, memberCount: saved.members.length, workflowCount: saved.workflows?.length ?? 0 },
           artifact: { type: "expert-team", title: `专家团：${saved.name}（${saved.id}）`, path: null },
         };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "专家团定义校验失败" };
       }
+    },
+  });
+
+  registry.register({
+    id: saveExpertDraftTool.id,
+    command: saveExpertDraftTool.command,
+    title: saveExpertDraftTool.title,
+    execute: async (resolvedCommand) => {
+      try {
+        const manifest = normalizeExpertManifest(parseExpertManifestFromArgs(resolvedCommand.args));
+        validateExpertSkillBindings(manifest);
+        const draft = expertDraftRegistry.saveExpert(manifest);
+        return {
+          ok: true,
+          outputText: `专家「${draft.manifest.name}」已保存为草稿，尚未发布，当前不能被对话或 Agent 调用。请先让用户审阅；只有用户明确要求发布并安装时，才调用 /install_expert。`,
+          data: draft,
+          artifact: { type: "expert", title: `专家草稿：${draft.manifest.name}（${draft.manifest.id}）`, path: null },
+        };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "专家草稿校验失败" };
+      }
+    },
+  });
+
+  registry.register({
+    id: saveExpertTeamDraftTool.id,
+    command: saveExpertTeamDraftTool.command,
+    title: saveExpertTeamDraftTool.title,
+    execute: async (resolvedCommand) => {
+      try {
+        const team = parseExpertTeamFromArgs(resolvedCommand.args);
+        const draft = expertDraftRegistry.saveTeam(team);
+        return {
+          ok: true,
+          outputText: `专家团「${draft.team.name}」已保存为草稿，尚未发布，当前不能被选择或运行。请先让用户审阅；只有用户明确要求发布并安装时，才调用 /install_expert_team。`,
+          data: draft,
+          artifact: { type: "expert-team", title: `专家团草稿：${draft.team.name}（${draft.team.id}）`, path: null },
+        };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "专家团草稿校验失败" };
+      }
+    },
+  });
+
+  registry.register({
+    id: listExpertDraftsTool.id,
+    command: listExpertDraftsTool.command,
+    title: listExpertDraftsTool.title,
+    execute: async () => {
+      const drafts = expertDraftRegistry.list();
+      return {
+        ok: true,
+        outputText: JSON.stringify(drafts, null, 2),
+        data: drafts,
+      };
     },
   });
 

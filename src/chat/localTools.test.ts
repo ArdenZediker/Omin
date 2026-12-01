@@ -6,6 +6,7 @@ import { clearAllSessionTodos, getSessionTodos } from "./todoWrite";
 import { extractToolCallArgs, extractToolCallArgsDetailed } from "../hooks/chatRuntimeHelpers";
 import { pluginRegistry } from "../plugins/registry";
 import { expertTeamRegistry } from "../plugins/expertTeams";
+import { expertDraftRegistry } from "../plugins/expertDrafts";
 
 const mockedInvoke = vi.hoisted(() => vi.fn());
 
@@ -118,7 +119,7 @@ describe("localTools", () => {
     expect(result?.outputText).toContain("2. 项目：你好，有什么可以帮你？");
   });
 
-  it("install_expert 安装专家并允许在任意助手调用", async () => {
+  it("专家先进入草稿，明确发布后才安装并可用", async () => {
     const runtime = createRuntime({
       activeProject: createProject({ allowedToolIds: [] }),
     });
@@ -134,15 +135,85 @@ describe("localTools", () => {
       templatePrompt: "你是测试专家，负责验证专家安装流程。",
     };
 
+    const draft = await executeLocalTool(runtime, {
+      command: "/save_expert_draft",
+      args: JSON.stringify(manifest),
+    });
+    expect(draft?.ok).toBe(true);
+    expect(draft?.outputText).toContain("草稿");
+    expect(pluginRegistry.isInstalled(manifest.id)).toBe(false);
+    expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(false);
+
     const result = await executeLocalTool(runtime, {
       command: "/install_expert",
-      args: JSON.stringify(manifest),
+      args: JSON.stringify({ draftId: manifest.id }),
     });
 
     expect(result?.ok).toBe(true);
     expect(result?.outputText).toContain("测试专家");
     expect(result?.outputText).toContain("已安装");
     expect(result?.outputText).toContain("我的专家");
+  });
+
+  it("专家制作先查询真实可调用技能，再保存选择并拒绝无效绑定", async () => {
+    const runtime = createRuntime({
+      activeProject: createProject({ allowedSkillIds: ["technical-writing"] }),
+    });
+    const skill = {
+      id: "technical-writing",
+      name: "技术写作",
+      description: "撰写和改进技术文档",
+      version: "1.0.0",
+      kind: "skill" as const,
+      systemPrompt: "按技术文档规范写作。",
+    };
+    pluginRegistry.install(skill, { type: "local", path: "test-expert-skills" });
+    try {
+      const base = {
+        id: "technical-writer-expert",
+        name: "技术写作专家",
+        description: "负责技术文档与博客写作",
+        kind: "expert",
+        templatePrompt: "你是技术写作专家。",
+        defaultSkillIds: [],
+      };
+      const draft = await executeLocalTool(runtime, {
+        command: "/save_expert_draft",
+        args: JSON.stringify(base),
+      });
+      expect(draft?.ok).toBe(true);
+
+      const catalog = await executeLocalTool(runtime, {
+        command: "/list_expert_skills",
+        args: JSON.stringify({ expertId: base.id }),
+      });
+      expect(catalog?.ok).toBe(true);
+      const catalogData = catalog?.data as { expertId: string; skills: Array<{ id: string; name: string; selectable: boolean }> };
+      expect(catalogData.expertId).toBe(base.id);
+      expect(catalogData.skills.find((entry) => entry.id === skill.id)).toMatchObject({
+        name: skill.name,
+        selectable: true,
+      });
+
+      const selected = await executeLocalTool(runtime, {
+        command: "/save_expert_draft",
+        args: JSON.stringify({ ...base, defaultSkillIds: [skill.id] }),
+      });
+      expect(selected?.ok).toBe(true);
+      expect((selected?.data as { manifest: { defaultSkillIds: string[] } }).manifest.defaultSkillIds)
+        .toEqual([skill.id]);
+
+      const invalid = await executeLocalTool(runtime, {
+        command: "/save_expert_draft",
+        args: JSON.stringify({ ...base, defaultSkillIds: ["not-installed"] }),
+      });
+      expect(invalid?.ok).toBe(false);
+      expect(invalid?.error).toContain("不可调用的技能");
+      expect(expertDraftRegistry.getExpert(base.id)?.manifest.defaultSkillIds).toEqual([skill.id]);
+    } finally {
+      pluginRegistry.uninstall(skill.id);
+      expertDraftRegistry.removeExpert("technical-writer-expert");
+    }
   });
 
   it("install_expert 宽容解析代码围栏与 manifest 包装", async () => {
@@ -156,18 +227,18 @@ describe("localTools", () => {
     };
 
     const wrapped = await executeLocalTool(runtime, {
-      command: "/install_expert",
+      command: "/save_expert_draft",
       args: JSON.stringify({ manifest }),
     });
     expect(wrapped?.ok).toBe(true);
-    expect(wrapped?.outputText).toContain("fenced-expert");
+    expect(wrapped?.data).toMatchObject({ manifest: { id: "fenced-expert" } });
 
     const fenced = await executeLocalTool(runtime, {
-      command: "/install_expert",
+      command: "/save_expert_draft",
       args: `\`\`\`json\n${JSON.stringify(manifest)}\n\`\`\``,
     });
     expect(fenced?.ok).toBe(true);
-    expect(fenced?.outputText).toContain("fenced-expert");
+    expect(fenced?.data).toMatchObject({ manifest: { id: "fenced-expert" } });
   });
 
   it("install_expert 拒绝非法 id 与内置 id 冲突", async () => {
@@ -180,21 +251,21 @@ describe("localTools", () => {
     };
 
     const badId = await executeLocalTool(runtime, {
-      command: "/install_expert",
+      command: "/save_expert_draft",
       args: JSON.stringify({ ...base, id: "Bad Expert!" }),
     });
     expect(badId?.ok).toBe(false);
     expect(badId?.error).toContain("kebab-case");
 
     const conflict = await executeLocalTool(runtime, {
-      command: "/install_expert",
+      command: "/save_expert_draft",
       args: JSON.stringify({ ...base, id: "expert-manager" }),
     });
     expect(conflict?.ok).toBe(false);
     expect(conflict?.error).toContain("内置插件冲突");
 
     const missingPrompt = await executeLocalTool(runtime, {
-      command: "/install_expert",
+      command: "/save_expert_draft",
       args: JSON.stringify({ id: "no-prompt-expert", name: base.name, description: base.description, kind: "expert" }),
     });
     expect(missingPrompt?.ok).toBe(false);
@@ -211,22 +282,34 @@ describe("localTools", () => {
       templatePrompt: "你是第一版。",
     };
 
+    const firstDraft = await executeLocalTool(runtime, {
+      command: "/save_expert_draft",
+      args: JSON.stringify(manifest),
+    });
+    expect(firstDraft?.ok).toBe(true);
     const first = await executeLocalTool(runtime, {
       command: "/install_expert",
-      args: JSON.stringify(manifest),
+      args: JSON.stringify({ draftId: manifest.id }),
     });
     expect(first?.ok).toBe(true);
     expect(first?.outputText).toContain("已安装");
 
+    const secondDraft = await executeLocalTool(runtime, {
+      command: "/save_expert_draft",
+      args: JSON.stringify({ ...manifest, name: "更新后专家" }),
+    });
+    expect(secondDraft?.ok).toBe(true);
+    expect(pluginRegistry.getManifest(manifest.id)?.name).toBe("待更新专家");
     const second = await executeLocalTool(runtime, {
       command: "/install_expert",
-      args: JSON.stringify({ ...manifest, name: "更新后专家" }),
+      args: JSON.stringify({ draftId: manifest.id }),
     });
     expect(second?.ok).toBe(true);
     expect(second?.outputText).toContain("已更新");
+    expect(pluginRegistry.getManifest(manifest.id)?.name).toBe("更新后专家");
   });
 
-  it("install_expert_team 保存完整团队场景并按稳定 id 更新", async () => {
+  it("install_expert_team 发布已保存团队草稿并按稳定 id 更新", async () => {
     const runtime = createRuntime();
     const expertIds = ["team-tool-code-expert", "team-tool-security-expert"];
     for (const [index, id] of expertIds.entries()) {
@@ -259,17 +342,65 @@ describe("localTools", () => {
       }],
     };
     try {
-      const first = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ team }) });
+      const draft = await executeLocalTool(runtime, { command: "/save_expert_team_draft", args: JSON.stringify({ team }) });
+      expect(draft?.ok).toBe(true);
+      expect(expertTeamRegistry.get(team.id)).toBeNull();
+      const first = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ draftId: team.id }) });
       expect(first?.ok).toBe(true);
-      expect(first?.outputText).toContain("已创建");
+      expect(first?.outputText).toContain("已发布并安装");
       expect(expertTeamRegistry.get(team.id)?.workflows?.[0].phases).toHaveLength(2);
 
-      const second = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ team: { ...team, name: "更新后的发布评审团队" } }) });
+      const updateDraft = await executeLocalTool(runtime, { command: "/save_expert_team_draft", args: JSON.stringify({ team: { ...team, name: "更新后的发布评审团队" } }) });
+      expect(updateDraft?.ok).toBe(true);
+      expect(expertTeamRegistry.get(team.id)?.name).toBe("发布评审团队");
+      const second = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ draftId: team.id }) });
       expect(second?.ok).toBe(true);
-      expect(second?.outputText).toContain("已更新");
+      expect(second?.outputText).toContain("已发布更新");
       expect(expertTeamRegistry.get(team.id)?.name).toBe("更新后的发布评审团队");
     } finally {
       expertTeamRegistry.remove(team.id);
+      (await import("../plugins/expertDrafts")).expertDraftRegistry.removeTeam(team.id);
+      expertIds.forEach((id) => pluginRegistry.uninstall(id));
+    }
+  });
+
+  it("专家团保存为草稿时不进入可选择列表，发布后才可用", async () => {
+    const runtime = createRuntime();
+    const expertIds = ["draft-team-expert-a", "draft-team-expert-b"];
+    for (const [index, id] of expertIds.entries()) {
+      pluginRegistry.install({
+        id,
+        name: `草稿团队专家${index + 1}`,
+        description: "用于草稿生命周期测试",
+        version: "1.0.0",
+        kind: "expert",
+        templatePrompt: "执行测试。",
+      }, { type: "local", path: "test" });
+    }
+    const team = {
+      id: "team-lifecycle-draft",
+      name: "生命周期专家团",
+      description: "验证先草稿后发布",
+      members: expertIds.map((expertId, index) => ({ id: `member-${index}`, expertId, role: `职责${index}` })),
+      workflows: [],
+    };
+    const drafts = await import("../plugins/expertDrafts");
+    try {
+      const savedDraft = await executeLocalTool(runtime, { command: "/save_expert_team_draft", args: JSON.stringify({ team }) });
+      expect(savedDraft?.ok).toBe(true);
+      expect(expertTeamRegistry.get(team.id)).toBeNull();
+
+      const missingDraft = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ team }) });
+      expect(missingDraft?.ok).toBe(false);
+      expect(missingDraft?.error).toContain("只能发布已保存的专家团草稿");
+
+      const installed = await executeLocalTool(runtime, { command: "/install_expert_team", args: JSON.stringify({ draftId: team.id }) });
+      expect(installed?.ok).toBe(true);
+      expect(expertTeamRegistry.get(team.id)?.name).toBe(team.name);
+      expect(drafts.expertDraftRegistry.getTeam(team.id)).toBeNull();
+    } finally {
+      expertTeamRegistry.remove(team.id);
+      drafts.expertDraftRegistry.removeTeam(team.id);
       expertIds.forEach((id) => pluginRegistry.uninstall(id));
     }
   });

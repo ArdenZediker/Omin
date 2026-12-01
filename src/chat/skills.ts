@@ -2,7 +2,11 @@ import { pluginRegistry } from "../plugins/registry";
 import type { PluginToolContribution } from "../plugins/types";
 import { isUserInvocable, type InvocationPolicy } from "../plugins/invocation";
 import { isLocalSlashCommand } from "./localTools";
-import { assembleSkillCatalog, type SkillCatalogEntry } from "./skillCatalog";
+import {
+  assembleSkillCatalog,
+  SYSTEM_LEVEL_SKILL_IDS,
+  type SkillCatalogEntry,
+} from "./skillCatalog";
 import {
   getMatchingBuiltinCommands,
   type BuiltinCommandId,
@@ -213,7 +217,12 @@ export function getMatchingSlashSuggestions(
     if (item.kind === "tool" && allowedToolIdSet && !allowedToolIdSet.has(item.id)) {
       return false;
     }
-    if (item.kind === "skill" && allowedSkillIdSet && !allowedSkillIdSet.has(item.id)) {
+    if (
+      item.kind === "skill" &&
+      allowedSkillIdSet &&
+      !SYSTEM_LEVEL_SKILL_IDS.has(item.id) &&
+      !allowedSkillIdSet.has(item.id)
+    ) {
       return false;
     }
     return (

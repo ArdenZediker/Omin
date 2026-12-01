@@ -104,10 +104,12 @@ describe("executeInputTask 斜杠技能许可", () => {
     installUserSkill();
     const project = makeProject(["plan", "code-review", "workdsh-skill-creator"]);
 
-    await expect(runSlash("/expert-manager 创建专家", project)).rejects.toThrow(
-      "当前助手未启用技能"
+    await runSlash("/expert-manager 创建专家", project);
+
+    expect(mockedTurn).toHaveBeenCalledTimes(1);
+    expect(String(mockedTurn.mock.calls[0][0].systemPrompt)).toContain(
+      "专家与专家团制作器"
     );
-    expect(mockedTurn).not.toHaveBeenCalled();
   });
 
   it("专家技能范围同时约束用户显式斜杠调用", async () => {

@@ -58,10 +58,17 @@ function project(allowedSkillIds: string[]): Project {
 }
 
 describe("assembleSkillCatalog", () => {
-  it("exposes the six bundled WorkDSH skills in the default project", () => {
+  it("keeps the system-level expert workflow available outside a project skill whitelist", () => {
+    const catalog = assembleSkillCatalog({ project: project([]) });
+
+    expect(catalog.getUserSkill("/expert-manager")).toBeDefined();
+  });
+
+  it("exposes system-level and bundled WorkDSH skills in the default project", () => {
     const catalog = assembleSkillCatalog({ project: createDefaultProject() });
 
     expect(catalog.modelEntries.map((entry) => entry.id)).toEqual([
+      "expert-manager",
       "workdsh-excel-design",
       "workdsh-ppt-design",
       "workdsh-skill-creator",

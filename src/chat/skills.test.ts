@@ -31,6 +31,12 @@ describe("skills", () => {
     expect(suggestions.map((item) => item.command)).toEqual(["/expert-manager"]);
   });
 
+  it("系统级专家制作命令不受技能白名单过滤", () => {
+    const suggestions = getMatchingSlashSuggestions("/expert", [], []);
+
+    expect(suggestions.some((item) => item.command === "/expert-manager")).toBe(true);
+  });
+
   it("工具命令可手敲执行（曾整体失效）：解析出 kind=tool 与参数", () => {
     // 这里曾经只按 getSkillCommands() 找，导致内置工具的 /命令 全部不可达、
     // taskExecutor 里处理工具命令的分支成了死代码。

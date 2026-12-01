@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CreateExpertDialog from "./CreateExpertDialog";
 import { pluginRegistry } from "../plugins/registry";
+import { expertDraftRegistry } from "../plugins/expertDrafts";
+import type { PluginManifest } from "../plugins/types";
 
 function fillExpertForm(name = "周报专家") {
   fireEvent.change(screen.getByPlaceholderText("如：周报分析顾问"), { target: { value: name } });
@@ -26,14 +28,34 @@ describe("CreateExpertDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("完整 DSH 专家定义必填；创建后注册为统一 expert 插件", () => {
+  it("编辑旧版不完整档案时打开表单，不因缺少 profile 字段崩溃", () => {
+    const legacy = {
+      id: "expert-with-incomplete-profile",
+      name: "旧版专家",
+      description: "历史数据缺少部分结构字段",
+      version: "1.0.0",
+      kind: "expert",
+      expertProfile: {
+        role: undefined,
+        examples: [null, { title: "缺少 prompt" }],
+      },
+    } as unknown as PluginManifest;
+
+    render(<CreateExpertDialog open editing={legacy} onClose={vi.fn()} />);
+
+    expect(screen.getByText("编辑专家")).toBeInTheDocument();
+    expect((screen.getByPlaceholderText("这个专家是谁，擅长解决什么类型的问题？") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByRole("button", { name: "保存修改" })).toBeDisabled();
+  });
+
+  it("完整 DSH 专家定义必填；创建后保存为不可用草稿", () => {
     const onCreated = vi.fn();
     const before = pluginRegistry.list({ kind: "expert" }).length;
 
     render(<CreateExpertDialog open onClose={vi.fn()} onCreated={onCreated} />);
 
     // 未填写时创建按钮禁用
-    const submit = screen.getByRole("button", { name: "创建专家" }) as HTMLButtonElement;
+    const submit = screen.getByRole("button", { name: "保存草稿" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
 
     fillExpertForm();
@@ -49,14 +71,13 @@ describe("CreateExpertDialog", () => {
     expect(created.expertProfile.role).toContain("结构化周报");
     expect(created.expertProfile.examples).toHaveLength(2);
 
-    // 注册表可见且非内置（进入「我的专家」）—— 这一条同时覆盖了「不是内置专家」
-    const experts = pluginRegistry.list({ kind: "expert" });
-    expect(experts.length).toBe(before + 1);
-    expect(experts.some((m) => m.id === created.id)).toBe(true);
+    expect(pluginRegistry.list({ kind: "expert" }).length).toBe(before);
+    expect(pluginRegistry.listExperts().some((m) => m.id === created.id)).toBe(false);
+    expect(expertDraftRegistry.getExpert(created.id)?.manifest.name).toBe(created.name);
     expect(pluginRegistry.isBuiltin(created.id)).toBe(false);
   });
 
-  it("同名专家可重复创建：id 不撞车，后建的不会静默覆盖先建的", () => {
+  it("同名专家可重复创建：草稿 id 不撞车，后建的不会覆盖先建的", () => {
     pluginRegistry.load();
     const before = pluginRegistry.list({ kind: "expert" }).length;
     const onCreated = vi.fn();
@@ -64,7 +85,7 @@ describe("CreateExpertDialog", () => {
     const createOnce = () => {
       const { unmount } = render(<CreateExpertDialog open onClose={vi.fn()} onCreated={onCreated} />);
       fillExpertForm();
-      fireEvent.click(screen.getByRole("button", { name: "创建专家" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
       unmount();
     };
 
@@ -84,33 +105,31 @@ describe("CreateExpertDialog", () => {
     expect(second.id).not.toBe(first.id);
 
     // 关键：是两份档案，而不是后者把前者覆盖掉
-    expect(pluginRegistry.list({ kind: "expert" }).length).toBe(before + 2);
-    expect(pluginRegistry.getManifest(first.id)?.name).toBe("周报专家");
-    expect(pluginRegistry.getManifest(second.id)?.name).toBe("周报专家");
+    expect(pluginRegistry.list({ kind: "expert" }).length).toBe(before);
+    expect(expertDraftRegistry.getExpert(first.id)?.manifest.name).toBe("周报专家");
+    expect(expertDraftRegistry.getExpert(second.id)?.manifest.name).toBe("周报专家");
   });
 
-  it("选择工具与技能后写入 defaultToolIds/defaultSkillIds", () => {
+  it("专家只绑定技能，不保存工具或 MCP 分配", () => {
     pluginRegistry.load();
     const onCreated = vi.fn();
     render(<CreateExpertDialog open onClose={vi.fn()} onCreated={onCreated} />);
 
     fillExpertForm("检索专家");
 
-    // 点选两个工具 chip（按钮形态的 chip，取前两个）
-    const toolChips = screen
-      .getAllByRole("button")
-      .filter((button) => button.className.includes("omni-dialog__plugin-chip"));
-    expect(toolChips.length).toBeGreaterThan(2);
-    fireEvent.click(toolChips[0]);
-    fireEvent.click(toolChips[1]);
+    expect(screen.getByText(/工具和已信任 MCP 由运行环境提供/)).toBeTruthy();
+    expect(screen.queryByText("工具")).toBeNull();
+    expect(screen.queryByText("MCP 连接器")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "创建专家" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
 
     const created = onCreated.mock.calls[0][0];
-    expect(created.defaultToolIds.length).toBe(2);
+    expect(created.defaultToolIds).toBeUndefined();
+    expect(created.defaultMcpConnectorIds).toBeUndefined();
+    expect(created.defaultSkillIds).toEqual([]);
   });
 
-  it("编辑模式：预填已有档案，保存走 updateManifest 且 id/启用状态不变", () => {
+  it("编辑模式：修改已安装专家时只保存同 id 草稿，不改变当前可用版本", () => {
     pluginRegistry.load();
     const original = {
       id: "expert-editable-test",
@@ -121,7 +140,7 @@ describe("CreateExpertDialog", () => {
       kind: "expert" as const,
       templatePrompt: "原始提示词",
       defaultToolIds: ["read_file"],
-      defaultSkillIds: [],
+      defaultSkillIds: ["code-review"],
       tags: ["测试"],
       expertProfile: {
         role: "原始角色",
@@ -146,16 +165,21 @@ describe("CreateExpertDialog", () => {
 
     // 标题与按钮为编辑态
     expect(screen.getByText("编辑专家")).toBeTruthy();
+    expect(screen.getByText("保存后生成该专家的更新草稿；重新发布前，当前已发布版本保持不变。")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("这个专家是谁，擅长解决什么类型的问题？"), { target: { value: "修改后的角色" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    const selectedSkill = screen.getByRole("button", { name: /代码审查/ });
+    expect(selectedSkill.className).toContain("omni-dialog__plugin-chip--active");
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     expect(onCreated).toHaveBeenCalledTimes(1);
     const saved = onCreated.mock.calls[0][0];
     expect(saved.id).toBe("expert-editable-test");
     expect(saved.expertProfile.role).toBe("修改后的角色");
+    expect(saved.defaultSkillIds).toEqual(["code-review"]);
 
     const updated = pluginRegistry.getManifest("expert-editable-test");
-    expect(updated?.expertProfile?.role).toBe("修改后的角色");
+    expect(updated?.expertProfile?.role).toBe("原始角色");
+    expect(expertDraftRegistry.getExpert("expert-editable-test")?.manifest.expertProfile?.role).toBe("修改后的角色");
     const installedAfter = pluginRegistry.listInstalled().find((item) => item.id === original.id)?.entry;
     expect(installedAfter?.installedAt).toBe(installedBefore?.installedAt);
     expect(installedAfter?.enabled).toBe(true);
@@ -191,26 +215,26 @@ describe("CreateExpertDialog", () => {
 
     render(<CreateExpertDialog open copying={source} onClose={vi.fn()} onCreated={onCreated} />);
 
-    expect(screen.getByText("复制专家")).toBeTruthy();
+    expect(screen.getByText("创建专家草稿")).toBeTruthy();
     expect((screen.getByPlaceholderText("如：周报分析顾问") as HTMLInputElement).value)
       .toBe("代码排查专家（自定义）");
     expect((screen.getByPlaceholderText("描述专家如何分析、判断和推进任务。") as HTMLTextAreaElement).value)
       .toBe("先确认事实再评估。");
-    fireEvent.click(screen.getByRole("button", { name: "创建副本" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
 
     const copy = onCreated.mock.calls[0][0];
     expect(copy.id).not.toBe(source.id);
     expect(copy.kind).toBe("expert");
     expect(copy.templatePrompt).toContain("## 角色定位");
     expect(copy.templatePrompt).toContain(source.expertProfile.role);
-    expect(copy.defaultToolIds).toEqual(source.defaultToolIds);
+    expect(copy.defaultToolIds).toBeUndefined();
     expect(copy.defaultSkillIds).toEqual(source.defaultSkillIds);
-    expect(copy.defaultMcpConnectorIds).toEqual(source.defaultMcpConnectorIds);
+    expect(copy.defaultMcpConnectorIds).toBeUndefined();
     expect(copy.expertProfile).toEqual(source.expertProfile);
     expect(source.name).toBe("代码排查专家");
   });
 
-  it("绑定 MCP：只列出无 provider 的连接器，选中后写入 defaultMcpConnectorIds", () => {
+  it("专家创建页面不提供 MCP 绑定选项", () => {
     pluginRegistry.load();
     // 无 provider = MCP 连接器；有 provider 的是模型连接器（走「模型设置」），不该出现在这里
     pluginRegistry.install(
@@ -240,18 +264,15 @@ describe("CreateExpertDialog", () => {
     const onCreated = vi.fn();
     render(<CreateExpertDialog open onClose={vi.fn()} onCreated={onCreated} />);
 
-    // MCP 连接器进入候选，模型连接器被排除
-    expect(screen.getByText("测试 MCP 连接器")).toBeTruthy();
+    // 两类连接器都不参与专家分配。
+    expect(screen.queryByText("测试 MCP 连接器")).toBeNull();
     expect(screen.queryByText("测试模型连接器")).toBeNull();
 
     fillExpertForm("数据专家");
 
-    const chip = screen.getByText("测试 MCP 连接器").closest("button") as HTMLButtonElement;
-    expect(chip).toBeTruthy();
-    fireEvent.click(chip);
-    fireEvent.click(screen.getByRole("button", { name: "创建专家" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
 
     const created = onCreated.mock.calls[0][0];
-    expect(created.defaultMcpConnectorIds).toEqual(["mcp-test-connector"]);
+    expect(created.defaultMcpConnectorIds).toBeUndefined();
   });
 });

@@ -321,41 +321,77 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     },
   },
   {
+    id: "list_expert_drafts",
+    command: "/list_expert_drafts",
+    title: "List Expert Drafts",
+    description: "Read saved unpublished expert and expert-team drafts for review, editing, or publication.",
+    promptContribution: "Call /list_expert_drafts when the user asks to review, continue, update, or publish an existing draft. It returns the complete saved draft payloads; drafts remain unavailable until published.",
+  },
+  {
+    id: "list_expert_skills",
+    command: "/list_expert_skills",
+    title: "List Expert Skills",
+    description: "List real enabled, model-callable skills that can be bound to an expert.",
+    promptContribution: "After creating or reading an expert draft, call /list_expert_skills with its expertId. Select only returned selectable skill IDs that match the expert's responsibilities, then save the draft again with defaultSkillIds. An empty selection is valid when no skill applies.",
+    parameters: {
+      type: "object",
+      properties: { expertId: { type: "string", description: "Stable id of the expert draft being authored or reviewed." } },
+      required: ["expertId"],
+    },
+  },
+  {
+    id: "save_expert_draft",
+    command: "/save_expert_draft",
+    title: "Save Expert Draft",
+    description: "Save a complete Omni expert definition as an unpublished draft. Drafts are not available for delegation.",
+    promptContribution: "Call /save_expert_draft after creating or editing a complete expert, before publication. It stores the definition as a draft only; it cannot be used until the user explicitly confirms publication with /install_expert.",
+    parameters: {
+      type: "object",
+      properties: { manifest: { type: "object", description: "Complete Omni expert manifest with id, name, description, kind='expert', and expertProfile." } },
+      required: ["manifest"],
+    },
+  },
+  {
+    id: "save_expert_team_draft",
+    command: "/save_expert_team_draft",
+    title: "Save Expert Team Draft",
+    description: "Save a complete expert team as an unpublished draft. Drafts are not available for collaboration.",
+    promptContribution: "Call /save_expert_team_draft after creating or editing a complete team, before publication. It stores the team as a draft only; it cannot be selected or run until the user explicitly confirms publication with /install_expert_team.",
+    parameters: {
+      type: "object",
+      properties: { team: { type: "object", description: "Complete team object with id, name, description, members, and dependency-aware workflows." } },
+      required: ["team"],
+    },
+  },
+  {
     id: "install_expert",
     command: "/install_expert",
     title: "Install Expert",
     description:
-      "Register an Omni-compliant expert definition (a PluginManifest with kind 'expert') into the local plugin library; afterwards it appears under 'Experts → My Experts'.",
+      "Publish a saved expert draft into the local plugin library after explicit user confirmation.",
     promptContribution:
-      "Call /install_expert to register an Omni-compliant expert definition (PluginManifest with kind fixed to 'expert') into the local plugin library; it takes effect immediately under 'Experts → My Experts'. Only use when the user asks to create/install/update an expert; pass the full expert manifest as JSON.",
+      "Call /install_expert only after the user explicitly confirms publication. It installs the complete expert definition into 'My Experts', makes it available for delegation, and clears the matching draft. Saving or editing before confirmation must use /save_expert_draft instead.",
     parameters: {
       type: "object",
       properties: {
-        manifest: {
-          type: "object",
-          description:
-            "Omni-compliant expert PluginManifest: id (kebab-case unique id), name (display name), description (one-line description), version, kind (fixed 'expert'), category (industry), icon (lucide icon name), tags (3 domain tags), templatePrompt (expert system prompt, runnable, no placeholders), defaultToolIds (recommended tool ids), defaultSkillIds (recommended skill ids)",
-        },
+        draftId: { type: "string", description: "ID of the previously saved expert draft." },
       },
-      required: ["manifest"],
+      required: ["draftId"],
     },
   },
   {
     id: "install_expert_team",
     command: "/install_expert_team",
     title: "Install Expert Team",
-    description: "Create or update a complete expert team with configured members and dependency-aware workflows.",
+    description: "Publish a saved expert team draft after explicit user confirmation.",
     promptContribution:
-      "Call /install_expert_team only after the user confirms saving a complete team. Pass {team:{id,name,description,leadInstruction,members,workflows}}; members reference enabled expertIds, and workflow phases define dependencies and member assignments. Existing team ids update in place.",
+      "Call /install_expert_team only after the user explicitly confirms publication. Pass {draftId} for a saved draft; it installs the complete team, makes it selectable for collaboration, and clears the draft. Saving or editing before confirmation must use /save_expert_team_draft.",
     parameters: {
       type: "object",
       properties: {
-        team: {
-          type: "object",
-          description: "Complete team object: id (stable kebab-case), name, description, leadInstruction (lead routing/synthesis rules), members [{id,expertId,name,role}], workflows [{id,name,description,triggers,phases:[{id,name,description,dependsOn,assignments:[{memberId,instruction}]}]}]. At least two distinct enabled experts are required; workflow phases must form an acyclic dependency graph.",
-        },
+        draftId: { type: "string", description: "ID of the previously saved expert-team draft." },
       },
-      required: ["team"],
+      required: ["draftId"],
     },
   },
   {
@@ -746,6 +782,10 @@ export const DEFAULT_MODEL_TOOL_IDS = [
   "install_skill",
   "install_expert",
   "install_expert_team",
+  "save_expert_draft",
+  "save_expert_team_draft",
+  "list_expert_drafts",
+  "list_expert_skills",
   "web_search",
   "web_fetch",
   "export_docx",
@@ -770,6 +810,10 @@ export const BUILTIN_TOOL_IDS = [
   "update_persona",
   "install_expert",
   "install_expert_team",
+  "save_expert_draft",
+  "save_expert_team_draft",
+  "list_expert_drafts",
+  "list_expert_skills",
   "install_skill",
   "web_search",
   "web_fetch",

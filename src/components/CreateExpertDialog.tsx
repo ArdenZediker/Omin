@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { X, Bot, Wand2, Cable, Plug, Check } from "lucide-react";
-import { TOOL_MANIFESTS } from "../config/manifests/tools";
+import { X, Bot, Wand2, Check } from "lucide-react";
 import { pluginRegistry } from "../plugins/registry";
+import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { canonicalizeExpertManifest, legacyExpertProfile, compileExpertTemplatePrompt } from "../plugins/expertProfiles";
 import type { ExpertProfile, PluginManifest } from "../plugins/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
+import { isModelInvocable } from "../plugins/invocation";
 
 export type CreateExpertDialogProps = {
   open: boolean;
@@ -28,13 +29,35 @@ const EMPTY_EXAMPLES: DraftExample[] = [
 ];
 
 function profileFromManifest(source: PluginManifest | null): ExpertProfile {
-  return source?.expertProfile ?? (source ? legacyExpertProfile(source) : {
+  const profile = source?.expertProfile ?? (source ? legacyExpertProfile(source) : {
     role: "",
     methodology: "",
     boundaries: "",
     deliverables: "",
     examples: [],
   });
+
+  // 专家档案可能来自旧版本或对话生成的草稿，运行时数据未必满足当前 TS 类型。
+  // 编辑弹窗在渲染时会校验字段并调用 trim，因此先把不完整数据收敛为表单可编辑形状。
+  const asText = (value: unknown): string => typeof value === "string" ? value : "";
+  const examples = Array.isArray(profile.examples)
+    ? profile.examples.map((example, index) => {
+        const item = example as Partial<ExpertProfile["examples"][number]> | null;
+        return {
+          id: asText(item?.id) || `example-${index + 1}`,
+          title: asText(item?.title),
+          prompt: asText(item?.prompt),
+        };
+      })
+    : [];
+
+  return {
+    role: asText(profile.role),
+    methodology: asText(profile.methodology),
+    boundaries: asText(profile.boundaries),
+    deliverables: asText(profile.deliverables),
+    examples,
+  };
 }
 
 function splitTags(value: string): string[] {
@@ -66,14 +89,13 @@ export default function CreateExpertDialog({
   const [deliverables, setDeliverables] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [examples, setExamples] = useState<DraftExample[]>(EMPTY_EXAMPLES);
-  const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
-  const [selectedMcpConnectorIds, setSelectedMcpConnectorIds] = useState<string[]>([]);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useDialogFocus(dialogRef, open);
 
   const isEditing = Boolean(editing);
+  const isEditingInstalledExpert = Boolean(editing && pluginRegistry.isInstalled(editing.id));
 
   useEffect(() => {
     if (!open) return;
@@ -90,25 +112,25 @@ export default function CreateExpertDialog({
     setExamples(profile.examples.length > 0
       ? profile.examples.slice(0, 2).map((example) => ({ title: example.title, prompt: example.prompt }))
       : EMPTY_EXAMPLES);
-    setSelectedToolIds([...(source?.defaultToolIds ?? [])]);
     setSelectedSkillIds([...(source?.defaultSkillIds ?? [])]);
-    setSelectedMcpConnectorIds([...(source?.defaultMcpConnectorIds ?? [])]);
   }, [open, editing, copying]);
 
-  const toolOptions = useMemo(
-    () => TOOL_MANIFESTS.filter((tool) => tool.id !== "agent").map((tool) => ({ id: tool.id, title: tool.title })),
-    [],
-  );
   const skillOptions = useMemo(
-    () => pluginRegistry.list({ kind: "skill" }).map((skill) => ({ id: skill.id, title: skill.name })),
-    [open],
+    () => {
+      const available = pluginRegistry.listEnabledSkills()
+        .filter((skill) => isModelInvocable(skill.invocation) && Boolean((skill.systemPrompt ?? skill.body)?.trim()))
+        .map((skill) => ({ id: skill.id, title: skill.name }));
+      const availableIds = new Set(available.map((skill) => skill.id));
+      const unavailableSelections = selectedSkillIds
+        .filter((id) => !availableIds.has(id))
+        .map((id) => ({
+          id,
+          title: `${pluginRegistry.getManifest(id)?.name ?? id}（当前不可调用，取消绑定）`,
+        }));
+      return [...available, ...unavailableSelections];
+    },
+    [open, selectedSkillIds],
   );
-  const mcpOptions = useMemo(
-    () => pluginRegistry.list({ kind: "connector" }).filter((connector) => !connector.provider)
-      .map((connector) => ({ id: connector.id, title: connector.name })),
-    [open],
-  );
-
   if (!open) return null;
 
   const profile: ExpertProfile = {
@@ -148,23 +170,22 @@ export default function CreateExpertDialog({
         examples: profile.examples.map((example) => ({ ...example, prompt: example.prompt.trim() })),
       },
       templatePrompt: compileExpertTemplatePrompt(name.trim(), profile),
-      defaultToolIds: [...selectedToolIds],
       defaultSkillIds: [...selectedSkillIds],
-      defaultMcpConnectorIds: [...selectedMcpConnectorIds],
     };
     let manifest: PluginManifest;
     if (editing) {
       manifest = { ...editing, ...fields };
-      pluginRegistry.updateManifest(manifest);
+      delete manifest.defaultToolIds;
+      delete manifest.defaultMcpConnectorIds;
     } else {
       const slug = name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-").replace(/^-+|-+$/g, "") || "expert";
       const base = `expert-${slug}-${Date.now().toString(36)}`;
       let id = base;
-      for (let n = 2; pluginRegistry.getManifest(id); n += 1) id = `${base}-${n}`;
+      for (let n = 2; pluginRegistry.getManifest(id) || expertDraftRegistry.getExpert(id); n += 1) id = `${base}-${n}`;
       manifest = { id, version: "1.0.0", author: "用户", kind: "expert", icon: "Bot", ...fields };
       manifest = canonicalizeExpertManifest(manifest);
-      pluginRegistry.install(manifest, { type: "user" });
     }
+    expertDraftRegistry.saveExpert(manifest);
     onCreated?.(manifest);
     onClose();
   };
@@ -196,8 +217,14 @@ export default function CreateExpertDialog({
       >
         <div className="omni-dialog__header">
           <div>
-            <h2 id="create-expert-title">{isEditing ? "编辑专家" : copying ? "复制专家" : "创建专家"}</h2>
-            <p className="omni-dialog__subtitle">按 DSH 专家定义创建，可直接用于 @ 对话和 Agent 委派。</p>
+            <h2 id="create-expert-title">{isEditing ? "编辑专家" : "创建专家草稿"}</h2>
+            <p className="omni-dialog__subtitle">
+              {isEditingInstalledExpert
+                ? "保存后生成该专家的更新草稿；重新发布前，当前已发布版本保持不变。"
+                : isEditing
+                  ? "保存后更新待发布草稿；发布并安装后才可用于对话和 Agent 委派。"
+                  : "按 Omni 专家定义完善档案，保存后进入草稿；发布并安装后才可用于对话和 Agent 委派。"}
+            </p>
           </div>
           <button type="button" className="omni-dialog__close" onClick={onClose} aria-label="关闭"><X size={18} strokeWidth={1.8} /></button>
         </div>
@@ -209,7 +236,7 @@ export default function CreateExpertDialog({
           <label className="omni-dialog__field"><span className="omni-dialog__label">分类</span><select value={category} onChange={(event) => setCategory(event.target.value)}>{EXPERT_CATEGORIES.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
           <label className="omni-dialog__field"><span className="omni-dialog__label">标签</span><input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="用顿号或逗号分隔，例如：复盘、改进、团队协作" /></label>
 
-          <div className="omni-dialog__section-heading"><strong>专家定义</strong><span>这四项会原样进入 DSH 专家档案</span></div>
+          <div className="omni-dialog__section-heading"><strong>专家定义</strong><span>这四项会原样进入 Omni 专家档案</span></div>
           {field("角色定位", role, setRole, "这个专家是谁，擅长解决什么类型的问题？", 4)}
           {field("工作方法", methodology, setMethodology, "描述专家如何分析、判断和推进任务。", 5)}
           {field("行为边界", boundaries, setBoundaries, "说明不能臆造什么、遇到信息不足如何处理。", 4)}
@@ -223,16 +250,14 @@ export default function CreateExpertDialog({
             </div>
           ))}
 
-          <div className="omni-dialog__section-heading"><strong>能力依赖</strong><span>只绑定当前 Omni 中真实存在的工具、技能和 MCP</span></div>
-          <PluginChips icon={<Cable size={16} strokeWidth={1.8} />} title="推荐工具" hint="可多选；写类操作仍需用户确认" options={toolOptions} selected={selectedToolIds} setSelected={setSelectedToolIds} />
-          <PluginChips icon={<Wand2 size={16} strokeWidth={1.8} />} title="绑定技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
-          <PluginChips icon={<Plug size={16} strokeWidth={1.8} />} title="绑定 MCP" hint="可多选；绑定后使用连接器暴露的工具" options={mcpOptions} selected={selectedMcpConnectorIds} setSelected={setSelectedMcpConnectorIds} empty="暂无已安装的 MCP 连接器" />
+          <div className="omni-dialog__section-heading"><strong>绑定技能</strong><span>只绑定当前可调用且与专家职责相关的技能；工具和已信任 MCP 由运行环境提供</span></div>
+          <PluginChips icon={<Wand2 size={16} strokeWidth={1.8} />} title="技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
 
-          <p className="omni-dialog__hint"><Bot size={12} strokeWidth={2} /> 保存后会生成统一的 DSH ExpertProfile，并由系统编译运行时角色提示词。</p>
+          <p className="omni-dialog__hint"><Bot size={12} strokeWidth={2} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
         </div>
         <div className="omni-dialog__footer">
           <button type="button" className="omni-dialog__button omni-dialog__button--secondary" onClick={onClose}>取消</button>
-          <button type="button" className="omni-dialog__button omni-dialog__button--primary" onClick={handleConfirm} disabled={!canSubmit}>{isEditing ? "保存" : copying ? "创建副本" : "创建专家"}</button>
+          <button type="button" className="omni-dialog__button omni-dialog__button--primary" onClick={handleConfirm} disabled={!canSubmit}>{isEditing ? "保存修改" : "保存草稿"}</button>
         </div>
       </div>
     </>

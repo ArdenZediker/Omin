@@ -162,19 +162,16 @@ export default function CreateProjectDialog({
       // 被斜杠调用 / 被定时任务执行，见 `chat/skills.ts`、`chat/taskExecutor.ts`）与
       // MCP 连接器白名单（`allowedConnectorIds`，见 `plugins/mcp.ts::listActiveMcpTools`）。
       //
-      // 曾经这里还把每个已选插件的 `defaultToolIds`、专家的 `defaultSkillIds` 一并并进来，
+      // 曾经这里还把每个已选插件的工具声明、专家的 `defaultSkillIds` 一并并进来，
       // 但创建流程并不读取它们：
       // - 模型默认工具由 `DEFAULT_MODEL_TOOL_IDS` 控制；`allowedToolIds` 当前只作为
       //   项目额外工具扩展集，字段缺省时由 `chat/storage.ts` 补默认值。这里没有工具选择 UI，
       //   所以不写它，避免把它误当成第二套默认清单。
-      //   ⚠️ 但**连接器不能走这条路**：MCP 工具名是运行时算出来的 `mcp__{连接器id}__{工具}`，
-      //   不在工具 manifest 表里，`buildChatTools` 会直接跳过（`chatRuntimeHelpers.ts:113`），
-      //   所以连接器 manifest 也从不声明 `defaultToolIds`（全仓 0 处）—— 它必须单列一项。
+      //   MCP 连接器由 allowedConnectorIds 单独控制，不属于工具清单。
       // - 专家的 `defaultSkillIds` 有自己的运行时消费方（`chat/subAgent.ts` 委派子 Agent、
       //   `useChatRuntime.ts` @ 专家时启用），不必再借项目白名单重述一遍；
       //   而专家（自建）声明的 `defaultSkillIds` 多为 `[]`，并进来也只是空转。
-      // 顺带：专家真正的工具边界由 `chat/expertTools.ts::selectExpertTools` 在委派时按
-      // 专家自己的声明挑，与项目白名单无关。
+      // 专家使用当前会话经过项目范围过滤的工具/MCP，并仅通过 defaultSkillIds 声明专属技能。
       allowedSkillIds: [...allowedSkillIds],
       // 项目可用的 MCP 连接器白名单：**空 = 不限制**。写 undefined 而非 []，让「未设置」
       // 只有一种表示（`normalizeProject` 读回时也会把 [] 归一成 undefined）。

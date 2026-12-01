@@ -14,7 +14,7 @@ export const BUILTIN_SKILL_PLUGINS: PluginManifest[] = [
     id: "expert-manager",
     name: "专家管理",
     description:
-      "当用户需要创建、修改、审查或更新专家，或设计和制作包含成员职责、协作场景与阶段流程的专家团时使用。触发词：创建专家、创建专家团、专家团队、转化材料、导入专家、修改专家、专家合规、expert ops。",
+      "当用户需要创建、修改、审查、发布或更新专家，或设计和制作包含成员职责、协作场景与阶段流程的专家团时使用。触发词：创建专家、创建专家团、发布专家、发布专家团、安装专家、专家团队、转化材料、导入专家、修改专家、专家合规、expert ops。",
     version: "1.0.0",
     author: "Omni",
     kind: "skill",
@@ -25,7 +25,9 @@ export const BUILTIN_SKILL_PLUGINS: PluginManifest[] = [
 
 【作品模型】单个专家是 PluginManifest(kind: "expert")，必须包含 ExpertProfile：role、methodology、boundaries、deliverables、examples；templatePrompt 从这些字段编译。技能是完成工作的能力，不等于专家角色。专家团是一个独立可保存的作品，包含团队目标、主理人指令、多个不同专家成员、各自在团队中的职责，以及可复用协作场景；不要把多人协作伪装成单个专家。
 
-【制作流程】先理解服务对象、常见任务和成果；查重现有专家与技能；再决定单专家还是专家团。团队按专业边界设计成员、主理人职责与高频场景。每个场景须写触发条件、阶段、阶段依赖、成员分工及交付目标；无依赖的成员可并行，有依赖的阶段必须等待上游真实结果。简单问题由主理人直接答，不要为了使用团队而派满所有成员。内容充分、可执行后一次性呈现完整作品供用户审阅；只有用户确认保存/更新时，才调用对应安装工具。
+【生命周期】制作完成后先调用 /save_expert_draft 或 /save_expert_team_draft 存为草稿；草稿只进入“我的专家/我的专家团”的草稿区，不可被 @、委派或选择运行。明确告知用户作品处于待发布状态并给出审阅摘要。只有用户明确说发布、安装、启用或确认发布时，才调用对应 /install_expert 或 /install_expert_team；安装工具会再次弹出安全确认，确认后才正式可用。发布成功后草稿自动移除。用户要求继续编辑已保存草稿时，先调用 /list_expert_drafts 获取完整定义，再保留原 id 修改并覆盖保存草稿；不得把草稿当作已安装项。团队成员必须引用已发布且启用的专家。
+
+【制作流程】先理解服务对象、常见任务和成果；查重现有专家与技能；按用户明确指定的类型制作。仅在用户未指定类型时，才根据需求选择单个专家或专家团。单专家草稿首次保存后，必须调用 /list_expert_skills {expertId} 查询当前真实可配备技能目录；根据技能名称和说明选择与职责直接相关的项，只使用返回的 selectable=true 技能 id，然后用原专家 id 再次调用 /save_expert_draft 写入 defaultSkillIds。没有直接相关技能时明确保存空数组，不要猜测或捆绑不相关技能。团队按专业边界设计成员、主理人职责与高频场景。每个场景须写触发条件、阶段、阶段依赖、成员分工及交付目标；无依赖的成员可并行，有依赖的阶段必须等待上游真实结果。简单问题由主理人直接答，不要为了使用团队而派满所有成员。内容充分、可执行后一次性呈现完整作品供用户审阅。
 
 【真实运行边界】Omni 主模型承担主理人：先按 leadInstruction 判断直答或派遣，只有用户显式选择该团队后才能调用团队成员；同一阶段可并行，后续阶段会收到此前成员真实汇报，失败阶段会阻断依赖它的阶段。主理人负责综合与指出分歧。不得模拟成员发言或声称未执行的阶段已完成。保存成功只表示作品已创建，不代表场景已试运行。
 
@@ -41,8 +43,8 @@ export const BUILTIN_SKILL_PLUGINS: PluginManifest[] = [
 - tags：擅长领域标签，固定 3 个（中英文均可）
 - templatePrompt：可直接执行的角色定义，写明角色定位 + 工作方式 + 输出偏好，不含占位符；子 Agent 运行规则由系统运行时统一追加，此处不要重复
 - expertProfile：必须包含 role、methodology、boundaries、deliverables，以及至少 2 个 examples；templatePrompt 必须由这些字段完整编译，不要与它们写成两套内容
-- defaultToolIds：能力边界，从内置工具清单选（list_files/read_file/search_files/search_sessions/read_session/web_search/web_fetch/git_info/bash/write_file/edit_file/export_md 等，禁止声明 agent 自身）；纯文本专家可留空数组
-- defaultSkillIds：绑定技能 id 列表，从已安装技能中选；如无可推荐项可留空数组
+- defaultSkillIds：绑定技能 id 列表；必须先调用 /list_expert_skills 查询真实目录，再按职责选择 selectable=true 的 id；无匹配项时必须明确保存空数组
+- 工具与 MCP 不属于专家分配字段：专家继承当前会话可用的 Omni 工具；MCP 仅在已信任且当前项目允许时可用
 
 【分类判定】根据主要输出物、服务对象和核心工作领域判断单个专家的分类；跨领域时选择最核心领域。
 
@@ -54,7 +56,7 @@ export const BUILTIN_SKILL_PLUGINS: PluginManifest[] = [
 
 【校验】专家检查 id、profile 完整性、真实示例、能力依赖和同名冲突。团队检查 team id 唯一、至少两位不同且已启用的专家、成员职责非空；每个场景阶段至少分配一位成员；依赖必须指向存在阶段且无环；成员/阶段/场景 id 唯一；可执行总派遣次数不超过 Omni 当前每轮预算 5。不得声明不存在的工具或技能。
 
-【交付】用户要求专家团时，完整输出 team JSON（id、name、description、leadInstruction、members、workflows），成员引用已有专家 id，工作流含 triggers 与 phases（id、name、description、dependsOn、assignments[{memberId,instruction}])。用户确认后调用 install_expert_team 保存整团；单专家仍调用 install_expert。更新时保留原 id。工具失败时修复报错后再试；不要声称只输出草稿就已保存。`,
+【交付】用户要求专家团时，完整输出 team JSON（id、name、description、leadInstruction、members、workflows），成员引用已有专家 id，工作流含 triggers 与 phases（id、name、description、dependsOn、assignments[{memberId,instruction}])。单专家必须完成“保存草稿→查询真实技能目录→按职责绑定或明确留空→同 id 再保存草稿”的闭环；交付摘要列出绑定技能名称及选择理由，或明确说明没有适配技能。先用 save_expert_team_draft / save_expert_draft 保存草稿；发布时再用 install_expert_team / install_expert 正式安装。更新已发布项时沿用原 id，并只在用户明确确认发布更新后安装。工具失败时修复报错后再试；不要声称只输出草稿就已保存，也不要声称草稿已经可用。`,
   },
   {
     id: "plan",
@@ -231,7 +233,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     id: "install_expert",
     name: "Install Expert",
     description:
-      "Call this when the user asks to register an Omni-compliant expert definition (a PluginManifest with kind 'expert') into the local plugin library.",
+      "Publish a previously saved expert draft after the user explicitly confirms publication.",
     version: "1.0.0",
     author: "Omni",
     kind: "tool",
@@ -240,12 +242,25 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     icon: "UserPlus",
     command: "/install_expert",
     promptContribution:
-      "Call /install_expert to register an Omni-compliant expert definition (PluginManifest with kind fixed to 'expert') into the local plugin library; it takes effect immediately under 'Expert Categories → My Experts'. Only use when the user asks to create/install/update an expert; pass the full expert manifest as JSON.",
+      "Call /install_expert only after the user explicitly confirms publication; pass the saved draftId. It then becomes available for delegation and the draft is removed.",
+  },
+  {
+    id: "list_expert_skills",
+    name: "List Expert Skills",
+    description: "List real enabled, model-callable skills that can be bound to an expert.",
+    version: "1.0.0",
+    author: "Omni",
+    kind: "tool",
+    category: "专家管理",
+    group: "专家制作",
+    icon: "Wand2",
+    command: "/list_expert_skills",
+    promptContribution: "During expert creation, call /list_expert_skills {expertId} after saving the draft. Select only directly relevant selectable skill IDs, then resave the same draft with defaultSkillIds; do not guess. An empty list is valid when none apply.",
   },
   {
     id: "install_expert_team",
     name: "Install Expert Team",
-    description: "Create or update a complete Omni expert team with members and dependency-aware workflows.",
+    description: "Publish a previously saved expert-team draft after the user explicitly confirms publication.",
     version: "1.0.0",
     author: "Omni",
     kind: "tool",
@@ -253,7 +268,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     group: "插件安装",
     icon: "UsersRound",
     command: "/install_expert_team",
-    promptContribution: "Call /install_expert_team only after the user confirms saving a complete expert team. Pass team JSON with leadInstruction, existing expertIds, member roles, and reusable workflows/phases. Existing team IDs update the team; new IDs create a team.",
+    promptContribution: "Call /install_expert_team only after the user explicitly confirms publication; pass the saved draftId. It then becomes selectable for collaboration and the draft is removed.",
   },
   {
     id: "web_search",
@@ -473,7 +488,7 @@ export const BUILTIN_DSH_EXPERT_PLUGINS: PluginManifest[] = [
     name: "需求分析顾问",
     description: "把模糊的业务诉求拆解为清晰、可验证、可排期的需求条目，并主动暴露假设与风险。",
     version: "1.0.0",
-    author: "DSH",
+    author: "Omni",
     kind: "expert",
     category: "产品管理",
     icon: "Bot",
@@ -495,7 +510,7 @@ export const BUILTIN_DSH_EXPERT_PLUGINS: PluginManifest[] = [
     name: "文档评审顾问",
     description: "对设计、需求或技术文档做结构化评审，定位逻辑漏洞、歧义与缺失项，并给出可执行的修改建议。",
     version: "1.0.0",
-    author: "DSH",
+    author: "Omni",
     kind: "expert",
     category: "质量管理",
     icon: "FileSearch",
@@ -517,7 +532,7 @@ export const BUILTIN_DSH_EXPERT_PLUGINS: PluginManifest[] = [
     name: "工作复盘顾问",
     description: "引导对项目或阶段工作进行结构化复盘，沉淀可复用的经验教训与下一步改进行动。",
     version: "1.0.0",
-    author: "DSH",
+    author: "Omni",
     kind: "expert",
     category: "项目管理",
     icon: "ClipboardCheck",

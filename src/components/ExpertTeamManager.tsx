@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ListTodo, MessageSquareText, Plus, Save, Trash2, UsersRound, X } from "lucide-react";
 import { pluginRegistry } from "../plugins/registry";
+import { expertDraftRegistry } from "../plugins/expertDrafts";
 import {
   expertTeamRegistry,
   projectTeamMessages,
@@ -29,12 +30,37 @@ function blankWorkflow(index: number): ExpertTeamWorkflow {
   return { id: newId(`workflow-${index + 1}`), name: `协作场景 ${index + 1}`, description: "", triggers: [], phases: [blankPhase(0)] };
 }
 
-export default function ExpertTeamManager({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function ExpertTeamManager({
+  initialTeam,
+  createNew = false,
+  draftMode = false,
+  onTeamRemoved,
+  onClose,
+}: {
+  initialTeam?: ExpertTeam;
+  createNew?: boolean;
+  draftMode?: boolean;
+  onTeamRemoved?: (teamId: string) => void;
+  onClose: () => void;
+}) {
   const teams = useSyncExternalStore(expertTeamRegistry.subscribe.bind(expertTeamRegistry), expertTeamRegistry.getSnapshot.bind(expertTeamRegistry));
+  const teamDrafts = useSyncExternalStore(expertDraftRegistry.subscribe.bind(expertDraftRegistry), expertDraftRegistry.getSnapshot.bind(expertDraftRegistry));
   const runVersion = useSyncExternalStore(expertTeamRegistry.subscribe.bind(expertTeamRegistry), expertTeamRegistry.getVersion.bind(expertTeamRegistry));
   const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe.bind(pluginRegistry), pluginRegistry.getVersion.bind(pluginRegistry));
   const experts = useMemo(() => pluginRegistry.listExperts(), [pluginVersion]);
-  const [draft, setDraft] = useState<ExpertTeam | null>(null);
+  const [draft, setDraft] = useState<ExpertTeam | null>(() => initialTeam ? {
+    ...initialTeam,
+    members: initialTeam.members.map((member) => ({ ...member })),
+    workflows: (initialTeam.workflows ?? []).map((workflow) => ({
+      ...workflow,
+      triggers: [...workflow.triggers],
+      phases: workflow.phases.map((phase) => ({
+        ...phase,
+        dependsOn: [...phase.dependsOn],
+        assignments: phase.assignments.map((assignment) => ({ ...assignment })),
+      })),
+    })),
+  } : createNew ? blankTeam() : null);
   const [memberExpertId, setMemberExpertId] = useState("");
   const [memberRole, setMemberRole] = useState("");
   const [error, setError] = useState("");
@@ -44,8 +70,6 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
   );
   const existingDraft = draft ? teams.find((team) => team.id === draft.id) : undefined;
   const canKeepLegacySingleMember = Boolean(existingDraft?.members.length === 1 && draft?.members.length === 1);
-
-  if (!open) return null;
 
   const startCreate = () => {
     setDraft(blankTeam());
@@ -90,7 +114,9 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
   const save = () => {
     if (!draft) return;
     try {
-      expertTeamRegistry.save({ ...draft, name: draft.name.trim(), description: draft.description.trim() });
+      const normalized = { ...draft, name: draft.name.trim(), description: draft.description.trim() };
+      if (draftMode) expertDraftRegistry.saveTeam(normalized);
+      else expertTeamRegistry.save(normalized);
       setDraft(null);
       setError("");
     } catch (cause) {
@@ -99,7 +125,11 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
   };
   const remove = (team: ExpertTeam) => {
     try {
-      expertTeamRegistry.remove(team.id);
+      if (draftMode) expertDraftRegistry.removeTeam(team.id);
+      else {
+        expertTeamRegistry.remove(team.id);
+        onTeamRemoved?.(team.id);
+      }
       if (draft?.id === team.id) setDraft(null);
       setError("");
     } catch (cause) {
@@ -120,15 +150,15 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
         </header>
 
         <div className="expert-team-manager__body">
-          <aside className="expert-team-manager__list" aria-label="已配置专家团">
+          <aside className="expert-team-manager__list" aria-label={draftMode ? "专家团草稿" : "已配置专家团"}>
             <button type="button" className="expert-team-manager__new" onClick={startCreate}><Plus size={15} /> 新建专家团</button>
-            {teams.map((team) => (
+            {(draftMode ? teamDrafts.teams.map((entry) => entry.team) : teams).map((team) => (
               <button key={team.id} type="button" className={`expert-team-manager__row${draft?.id === team.id ? " is-active" : ""}`} onClick={() => startEdit(team)}>
                 <strong>{team.name || "未命名专家团"}</strong>
                 <span>{team.members.length} 位成员</span>
               </button>
             ))}
-            {teams.length === 0 && <p className="expert-team-manager__empty">创建专家团后，可为成员设定明确分工。</p>}
+                {(draftMode ? teamDrafts.teams.length : teams.length) === 0 && <p className="expert-team-manager__empty">{draftMode ? "暂无专家团草稿。" : "创建专家团后，可为成员设定明确分工。"}</p>}
           </aside>
 
           <div className="expert-team-manager__editor">
@@ -211,8 +241,8 @@ export default function ExpertTeamManager({ open, onClose }: { open: boolean; on
 
                 {error && <p className="expert-team-manager__error" role="alert">{error}</p>}
                 <footer className="expert-team-manager__actions">
-                  {teams.some((team) => team.id === draft.id) && <button type="button" className="expert-team-manager__delete" onClick={() => remove(draft)}><Trash2 size={14} /> 删除</button>}
-                  <button type="button" className="expert-team-manager__save" disabled={!draft.name.trim() || (draft.members.length < 2 && !canKeepLegacySingleMember)} onClick={save}><Save size={14} /> 保存专家团</button>
+                  {(draftMode ? teamDrafts.teams.some((entry) => entry.team.id === draft.id) : teams.some((team) => team.id === draft.id)) && <button type="button" className="expert-team-manager__delete" onClick={() => remove(draft)}><Trash2 size={14} /> 删除</button>}
+                  <button type="button" className="expert-team-manager__save" disabled={!draft.name.trim() || (draft.members.length < 2 && !canKeepLegacySingleMember)} onClick={save}><Save size={14} /> {draftMode ? "保存草稿" : "保存专家团"}</button>
                 </footer>
 
                 {teamRuns.length > 0 && (

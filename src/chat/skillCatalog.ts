@@ -15,6 +15,14 @@ import type { Project } from "./types";
 export const INSTALLED_SKILL_RANK = 300;
 export const BUNDLED_SKILL_RANK = 600;
 export const SKILL_CATALOG_DESCRIPTION_MAX_LENGTH = 500;
+/**
+ * 系统级技能：界面固定工作流而非“可策展能力”，不受助手技能白名单约束。
+ *
+ * `expert-manager` 是「专家制作 / 专家团制作」按钮的固定入口；若要求每个助手
+ * 单独勾选，用户从制作按钮进来会先撞到“未启用技能”，闭环断在入口处。
+ * 这不是放宽普通技能：`/plan`、`/code-review` 等仍按项目白名单执行。
+ */
+export const SYSTEM_LEVEL_SKILL_IDS = new Set(["expert-manager"]);
 
 export type SkillProvider = {
   /** Stable provider name surfaced to the model with a loaded skill. */
@@ -158,6 +166,7 @@ export function assembleSkillCatalog(options: SkillCatalogOptions = {}): SkillCa
       const provider = providers.find((candidate) => candidate.name === entry.provider);
       return !provider?.projectScoped ||
         !options.project ||
+        SYSTEM_LEVEL_SKILL_IDS.has(entry.id) ||
         (options.project.allowedSkillIds ?? []).includes(entry.id);
     })
     .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);

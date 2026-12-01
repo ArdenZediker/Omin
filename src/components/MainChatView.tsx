@@ -43,7 +43,7 @@ import type { ModelConfig } from "../adapters/types";
 import { modelRegistry } from "../adapters/registry";
 import { resolveContextWindow } from "../adapters/chatOptions";
 import { buildChatTools } from "../hooks/chatRuntimeHelpers";
-import { assembleSkillCatalog } from "../chat/skillCatalog";
+import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatalog";
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
@@ -89,6 +89,7 @@ import PluginMarketplace from "./plugins/PluginMarketplace";
 import type { MarketplaceSource } from "./plugins/PluginMarketplace";
 import { pluginRegistry } from "../plugins/registry";
 import { expertTeamRegistry } from "../plugins/expertTeams";
+import { EXPERT_DRAFT_SAVED_EVENT, expertDraftRegistry } from "../plugins/expertDrafts";
 import {
   setConnectorTrusted,
   ensureMcpConnector,
@@ -300,6 +301,8 @@ type MainChatViewProps = {
   onUsePromptDraft: (prompt: string) => void;
   /** 召唤专家：新建绑定该专家快照的会话，并保留当前输入草稿。 */
   onSummonExpert?: (manifest: PluginManifest) => void;
+  /** 悬浮胶囊删除当前会话绑定的专家；只清绑定，不删除对话记录。 */
+  onUnbindSessionExpert?: () => void;
   onOpenKnowledge: () => void;
   openMarketplace?: boolean;
   onMarketplaceChange?: (open: boolean) => void;
@@ -367,6 +370,7 @@ export default function MainChatView({
   onSubmitEditedUserMessage,
   onUsePromptDraft,
   onSummonExpert,
+  onUnbindSessionExpert,
   onJumpToChat,
   onOpenKnowledge,
   openMarketplace,
@@ -451,6 +455,24 @@ export default function MainChatView({
   };
   // 强制 <PluginMarketplace> 重挂以刷新连接器列表（新建后立即可见）
   const [marketplaceNonce, setMarketplaceNonce] = useState(0);
+  const [initialExpertSection, setInitialExpertSection] = useState<"experts" | "teams" | "mine">("experts");
+  const [initialMyExpertSection, setInitialMyExpertSection] = useState<"experts" | "teams">("experts");
+
+  useEffect(() => {
+    const onDraftSaved = (event: Event) => {
+      const kind = (event as CustomEvent<{ kind?: "expert" | "team" }>).detail?.kind;
+      if (kind !== "expert" && kind !== "team") return;
+      setMarketplaceFilter({ kind: "expert", category: "全部" });
+      setMarketplaceSource("my");
+      setInitialExpertSection("mine");
+      setInitialMyExpertSection(kind === "team" ? "teams" : "experts");
+      setMarketplaceNonce((current) => current + 1);
+      setShowPluginMarketplace(true);
+      onMarketplaceChange?.(true);
+    };
+    window.addEventListener(EXPERT_DRAFT_SAVED_EVENT, onDraftSaved);
+    return () => window.removeEventListener(EXPERT_DRAFT_SAVED_EVENT, onDraftSaved);
+  }, [onMarketplaceChange]);
 
   useEffect(() => {
     if (openMarketplace !== undefined) {
@@ -556,6 +578,8 @@ export default function MainChatView({
 
   const closeMarketplace = useCallback(() => {
     setShowPluginMarketplace(false);
+    setInitialExpertSection("experts");
+    setInitialMyExpertSection("experts");
     onMarketplaceChange?.(false);
   }, [onMarketplaceChange]);
 
@@ -568,7 +592,7 @@ export default function MainChatView({
 
   /** 「编辑专家」：打开表单对话框预填已有档案，保存走 updateManifest。 */
   const handleEditExpert = useCallback((manifest: PluginManifest) => {
-    setEditingExpert(manifest);
+    setEditingExpert(expertDraftRegistry.getExpert(manifest.id)?.manifest ?? manifest);
     setCopyingExpert(null);
     setCreatingExpert(true);
   }, []);
@@ -806,6 +830,7 @@ export default function MainChatView({
   const allowedComposerSkillIds = useMemo(
     () => [
       ...(activeProject?.allowedSkillIds ?? []),
+      ...SYSTEM_LEVEL_SKILL_IDS,
       ...pluginRegistry.listEnabledUserSkills().map((manifest) => manifest.id),
     ],
     // pluginVersion 不参与计算，只作为「注册表已变更」的失效信号
@@ -2039,6 +2064,8 @@ export default function MainChatView({
             key={`marketplace-${marketplaceFilter.kind}-${marketplaceFilter.category}-${marketplaceNonce}`}
             mainView
             initialFilter={marketplaceFilter}
+            initialExpertSection={initialExpertSection}
+            initialMyExpertSection={initialMyExpertSection}
             onClose={closeMarketplace}
             onCreateExpert={handleCreateExpert}
             onEditExpert={handleEditExpert}
@@ -2057,7 +2084,6 @@ export default function MainChatView({
             onSourceChange={setMarketplaceSource}
             omitTopTabs
             onUseAgentPreset={handleUseProjectPreset}
-            onInsertPrompt={onUsePromptDraft}
           />
         )}
         {creatingMcp && (
@@ -2544,6 +2570,7 @@ export default function MainChatView({
                     experts={expertOptions}
                     expertTeams={expertTeams}
                     boundExpert={activeSession?.expertBinding ?? null}
+                    onUnbindExpert={onUnbindSessionExpert}
                     onSummonExpert={onSummonExpert}
                     onSend={onSend}
                     hasConversation={messages.some(

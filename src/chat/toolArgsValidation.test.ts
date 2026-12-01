@@ -8,12 +8,20 @@ const listFilesParams = getToolManifestById("list_files")?.parameters;
 const writeFileParams = getToolManifestById("write_file")?.parameters;
 const searchFilesParams = getToolManifestById("search_files")?.parameters;
 const installExpertParams = getToolManifestById("install_expert")?.parameters;
-const installExpertTeamParams = getToolManifestById("install_expert_team")?.parameters;
+const saveExpertDraftParams = getToolManifestById("save_expert_draft")?.parameters;
+const saveExpertTeamDraftParams = getToolManifestById("save_expert_team_draft")?.parameters;
+const listExpertSkillsParams = getToolManifestById("list_expert_skills")?.parameters;
 
 describe("validateToolArgs（用下发给模型的同一份 schema 校验入参）", () => {
-  it("暴露完整专家团保存参数", () => {
-    expect(installExpertTeamParams?.properties).toHaveProperty("team");
-    expect(installExpertTeamParams?.required).toContain("team");
+  it("暴露草稿保存与发布参数", () => {
+    expect(saveExpertDraftParams?.properties).toHaveProperty("manifest");
+    expect(saveExpertDraftParams?.required).toContain("manifest");
+    expect(saveExpertTeamDraftParams?.properties).toHaveProperty("team");
+    expect(saveExpertTeamDraftParams?.required).toContain("team");
+    expect(installExpertParams?.properties).toHaveProperty("draftId");
+    expect(installExpertParams?.required).toContain("draftId");
+    expect(listExpertSkillsParams?.properties).toHaveProperty("expertId");
+    expect(listExpertSkillsParams?.required).toContain("expertId");
   });
 
   it("未声明 parameters 的工具不校验", () => {
@@ -80,7 +88,7 @@ describe("validateToolArgs（用下发给模型的同一份 schema 校验入参�
   });
 
   it("对象字段收到字符串 = 类型严重不符", () => {
-    expect(validateToolArgs(installExpertParams, { manifest: "不是对象" })).toContain(
+    expect(validateToolArgs(saveExpertDraftParams, { manifest: "不是对象" })).toContain(
       "参数 manifest 类型不符",
     );
   });
@@ -110,10 +118,10 @@ describe("validateToolArgs（用下发给模型的同一份 schema 校验入参�
     expect(single.rawObject).toEqual({ path: "src/a.ts" });
     expect(validateToolArgs(readFileParams, single.rawObject)).toBeNull();
 
-    // ② manifest 拆包：执行侧拿到拆包后的 manifest，校验侧仍能看到 manifest 这个键。
+    // ② 专家草稿拆包：执行侧拿到 manifest 本身，校验侧仍能看到 manifest 这个键。
     const packed = extractToolCallArgsDetailed(JSON.stringify({ manifest: { id: "x" } }));
     expect(packed.args).toBe('{"id":"x"}');
-    expect(validateToolArgs(installExpertParams, packed.rawObject)).toBeNull();
+    expect(validateToolArgs(saveExpertDraftParams, packed.rawObject)).toBeNull();
 
     // ③ 斜杠命令 / 空参数：原始入参不是 JSON 对象，rawObject 为 null → 不校验，保留工具自身的用法提示。
     const manual = extractToolCallArgsDetailed("");
