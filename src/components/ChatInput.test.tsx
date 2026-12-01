@@ -543,6 +543,42 @@ describe("ChatInput", () => {
     expect(onSummonExpert).toHaveBeenCalledWith(expert);
   });
 
+  it("在绑定专家的会话输入栏显示当前专家", () => {
+    const { rerender } = render(
+      <ChatInput
+        boundExpert={{ id: "review-expert", name: "高级开发工程师" }}
+        onSend={vi.fn()}
+        isLoading={false}
+        onStop={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("当前专家：高级开发工程师")).toHaveTextContent("高级开发工程师");
+
+    rerender(
+      <ChatInput onSend={vi.fn()} isLoading={false} onStop={vi.fn()} />,
+    );
+    expect(screen.queryByLabelText(/当前专家：/)).not.toBeInTheDocument();
+  });
+
+  it("hover 绑定专家胶囊时可取消当前会话绑定", () => {
+    const onUnbindExpert = vi.fn();
+    render(
+      <ChatInput
+        boundExpert={{ id: "review-expert", name: "高级开发工程师" }}
+        onUnbindExpert={onUnbindExpert}
+        onSend={vi.fn()}
+        isLoading={false}
+        onStop={vi.fn()}
+      />,
+    );
+
+    fireEvent.mouseEnter(screen.getByLabelText("当前专家：高级开发工程师"));
+    fireEvent.click(screen.getByRole("button", { name: "取消当前专家：高级开发工程师" }));
+
+    expect(onUnbindExpert).toHaveBeenCalledTimes(1);
+  });
+
   it("selects an expert team for the current turn and includes it in send options", () => {
     const onSend = vi.fn();
     const team: ExpertTeam = {

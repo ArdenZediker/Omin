@@ -189,9 +189,7 @@ export type ChatSession = {
     name: string;
     templatePrompt?: string;
     instruction?: string;
-    defaultToolIds?: string[];
     defaultSkillIds?: string[];
-    defaultMcpConnectorIds?: string[];
   };
 };
 

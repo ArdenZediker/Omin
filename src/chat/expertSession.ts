@@ -11,8 +11,6 @@ export function createExpertSessionBinding(manifest: PluginManifest): ExpertSess
     name: manifest.name,
     ...(manifest.templatePrompt ? { templatePrompt: manifest.templatePrompt } : {}),
     ...(manifest.instruction ? { instruction: manifest.instruction } : {}),
-    ...(manifest.defaultToolIds ? { defaultToolIds: [...manifest.defaultToolIds] } : {}),
     ...(manifest.defaultSkillIds ? { defaultSkillIds: [...manifest.defaultSkillIds] } : {}),
-    ...(manifest.defaultMcpConnectorIds ? { defaultMcpConnectorIds: [...manifest.defaultMcpConnectorIds] } : {}),
   };
 }

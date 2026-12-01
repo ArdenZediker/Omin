@@ -489,9 +489,7 @@ function normalizeSession(
             name: input.expertBinding.name,
             ...(typeof input.expertBinding.templatePrompt === "string" ? { templatePrompt: input.expertBinding.templatePrompt } : {}),
             ...(typeof input.expertBinding.instruction === "string" ? { instruction: input.expertBinding.instruction } : {}),
-            ...(Array.isArray(input.expertBinding.defaultToolIds) ? { defaultToolIds: input.expertBinding.defaultToolIds.filter((id): id is string => typeof id === "string") } : {}),
             ...(Array.isArray(input.expertBinding.defaultSkillIds) ? { defaultSkillIds: input.expertBinding.defaultSkillIds.filter((id): id is string => typeof id === "string") } : {}),
-            ...(Array.isArray(input.expertBinding.defaultMcpConnectorIds) ? { defaultMcpConnectorIds: input.expertBinding.defaultMcpConnectorIds.filter((id): id is string => typeof id === "string") } : {}),
           },
         }
       : {}),

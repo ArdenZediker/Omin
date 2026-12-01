@@ -69,6 +69,8 @@ interface ChatInputProps {
   experts?: PluginManifest[];
   expertTeams?: readonly ExpertTeam[];
   boundExpert?: { id: string; name: string } | null;
+  /** 清除当前会话绑定的专家；只影响这条会话，不删除专家或对话。 */
+  onUnbindExpert?: () => void;
   onSummonExpert?: (expert: PluginManifest) => void;
   onStartNewTopic?: () => void;
   onModelChange?: (modelId: string) => void;
@@ -161,6 +163,7 @@ export default function ChatInput({
   experts = [],
   expertTeams = [],
   boundExpert = null,
+  onUnbindExpert,
   onSummonExpert,
   isLoading,
   isSendBlocked = false,
@@ -1565,6 +1568,30 @@ export default function ChatInput({
                 )}
               </div>
               <PermissionModeSelector openSignal={permissionOpenSignal} />
+              {boundExpert && (
+                <span
+                  className="chat-composer__bound-expert"
+                  title={`当前专家：${boundExpert.name}`}
+                  aria-label={`当前专家：${boundExpert.name}`}
+                >
+                  <Bot size={16} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{boundExpert.name}</span>
+                  {onUnbindExpert && (
+                    <button
+                      type="button"
+                      className="chat-composer__bound-expert-remove"
+                      onClick={() => {
+                        onUnbindExpert();
+                        textareaRef.current?.focus();
+                      }}
+                      title="取消当前专家"
+                      aria-label={`取消当前专家：${boundExpert.name}`}
+                    >
+                      <X size={12} strokeWidth={2.2} />
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
             <div className="chat-composer__footer-actions">
               {typeof currentModel === "string" && (

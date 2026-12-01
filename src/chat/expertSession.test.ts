@@ -15,14 +15,12 @@ const manifest = {
 };
 
 describe("expert session binding", () => {
-  it("固化专家提示词、技能、工具与连接器配置", () => {
+  it("固化专家提示词与专属技能配置", () => {
     expect(createExpertSessionBinding(manifest)).toEqual({
       id: "review-expert",
       name: "评审专家",
       templatePrompt: "你是评审专家。",
-      defaultToolIds: ["read_file"],
       defaultSkillIds: ["review"],
-      defaultMcpConnectorIds: ["repo"],
     });
   });
 

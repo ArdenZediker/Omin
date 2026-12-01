@@ -102,11 +102,11 @@ export type PluginManifest = {
   instruction?: string;
   /** 一次性起手句，属于 Omni 输入框集成，不参与专家角色定义。 */
   starterPrompt?: string;
-  /** 专家默认允许使用的工具。 */
+  /** @deprecated 历史专家定义兼容字段；运行时不再读取，工具继承会话范围。 */
   defaultToolIds?: string[];
-  /** 专家默认注入的技能。 */
+  /** 专家专属技能绑定。 */
   defaultSkillIds?: string[];
-  /** 专家绑定的 MCP 连接器。 */
+  /** @deprecated 历史专家定义兼容字段；运行时不再读取，MCP 继承项目连接器范围。 */
   defaultMcpConnectorIds?: string[];
 };
 
@@ -123,6 +123,10 @@ export type InstalledPlugin = {
   enabled: boolean;
   installedAt: number;
   source: PluginSource;
+  /** 用户对已安装专家配置的能力覆盖；不修改目录发布的 manifest。 */
+  expertCapabilities?: {
+    skillIds?: string[];
+  };
   /** 连接器类插件的运行时配置（API Key 等） */
   config?: Record<string, unknown>;
 };

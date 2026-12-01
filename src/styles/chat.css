@@ -2171,6 +2171,63 @@
   gap: 3px;
 }
 
+.chat-composer__bound-expert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(240px, 32vw);
+  height: 32px;
+  margin-left: 4px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--omni-accent) 24%, var(--omni-panel-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--omni-accent) 8%, var(--omni-panel-bg));
+  color: var(--omni-app-text);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.chat-composer__bound-expert > svg {
+  flex: 0 0 auto;
+  color: var(--omni-accent);
+}
+
+.chat-composer__bound-expert > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-composer__bound-expert-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-right: -3px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--omni-app-text) 62%, transparent);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.chat-composer__bound-expert:hover .chat-composer__bound-expert-remove,
+.chat-composer__bound-expert-remove:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-composer__bound-expert-remove:hover {
+  background: color-mix(in srgb, var(--omni-app-text) 12%, transparent);
+  color: var(--omni-app-text);
+}
+
 .chat-composer__tool-button--add {
   width: 36px;
   height: 36px;

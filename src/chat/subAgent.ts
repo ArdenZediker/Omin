@@ -5,7 +5,6 @@ import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { getTeamWorkflowDispatchCount } from "../plugins/expertTeams";
 import { canDelegateExpert } from "./expertDelegation";
-import { selectExpertTools } from "./expertTools";
 import { headTailClip } from "./textClip";
 
 /**
@@ -20,7 +19,7 @@ import { headTailClip } from "./textClip";
  *   全部子任务 Promise.all 并行执行，汇总为分节报告 + 聚合用量。
  *
  * 安全边界：
- * - 工具集 = 白名单/专家声明 ∩ 父运行已启用工具——父会话没启用的子 Agent 也用不了；
+ * - 工具集 = 专家使用父运行已启用工具；通用只读 Agent 额外受只读白名单限制；
  * - 深度守卫：子 Agent 执行工具时拒绝继续调用 agent，保持单层委派；
  * - 本轮预算：所有普通子 Agent 与专家团成员共用 MAX_SUB_AGENT_DISPATCHES_PER_TURN；
  * - 回填报告超长时截断，保护主循环上下文预算。
@@ -252,7 +251,7 @@ export type SubAgentRunContext = {
   selectedExpertTeam?: ExpertTeam | null;
   runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{ outputText: string; status: "completed" | "failed" }>;
   project?: Project | null;
-  /** 父运行的完整工具声明集（runSubAgent 内部按白名单或专家声明过滤） */
+  /** 父运行的完整工具声明集（专家继承；通用调研 Agent 另按只读白名单过滤） */
   tools: ChatToolParam[];
   /** 父运行的工具执行器（子 Agent 复用同一执行器，写类操作仍走 HITL 确认门） */
   executeToolCall: (toolCall: ChatToolCall) => Promise<string | ToolCallOutcome>;
@@ -326,9 +325,8 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
   let systemPrompt: string;
   let skillIds: string[] | undefined;
   if (expert) {
-    // 工具按专家声明给：本地工具按 id 精确匹配 + 绑定连接器暴露的 mcp__* 工具
-    //（写类工具允许，HITL 确认门在执行器里照常生效）；两类声明皆空 = 纯文本专家。
-    tools = selectExpertTools(context.tools, expert);
+    // 专家只绑定技能；工具/MCP 继承父会话已开放能力，执行器中的权限门保持生效。
+    tools = context.tools;
     systemPrompt = [
       expert.templatePrompt?.trim() || `你是「${expert.name}」专家。`,
       expert.instruction?.trim() ? `当前项目指令：\n${expert.instruction.trim()}` : "",

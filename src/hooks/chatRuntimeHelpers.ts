@@ -24,9 +24,7 @@ export type SessionLite = {
     name: string;
     templatePrompt?: string;
     instruction?: string;
-    defaultToolIds?: string[];
     defaultSkillIds?: string[];
-    defaultMcpConnectorIds?: string[];
   };
 };
 
@@ -148,7 +146,7 @@ export function buildChatTools(project: Project | null): ChatToolParam[] {
  *
  * 解析规则（按序）：
  * 1. 纯字符串直接返回；
- * 2. {manifest:{...}} → 返回 manifest 的 JSON（/install_expert 自行解析）；
+ * 2. {manifest:{...}} → 返回 manifest 的 JSON（/save_expert_draft 自行解析）；
  * 3. 多字段或含对象/数组等复杂值 → 保留原始 JSON（多参数工具 execute 自行解析）；
  * 4. 单字段 → 该字段的值就是实参本身，直接返回（非字符串值则保留原始 JSON）。
  *
@@ -164,7 +162,7 @@ export function extractToolCallArgs(raw: string): string {
     if (typeof parsed === "string") return parsed;
     if (parsed && typeof parsed === "object") {
       const record = parsed as Record<string, unknown>;
-      // 专家安装：模型传 { manifest: {...} } 时保留完整 JSON，供 /install_expert 自行解析。
+      // 专家草稿：模型传 { manifest: {...} } 时保留完整 JSON，供 /save_expert_draft 自行解析。
       if (record.manifest && typeof record.manifest === "object") {
         return JSON.stringify(record.manifest);
       }

@@ -242,7 +242,7 @@ describe("runSubAgent", () => {
     });
   }
 
-  it("专家模式：注入专家提示词、按 defaultToolIds 给工具（含写类）、按 defaultSkillIds 过滤技能", async () => {
+  it("专家模式：注入专家提示词、继承父会话工具并按 defaultSkillIds 过滤技能", async () => {
     mockedExecuteChatTurn.mockResolvedValue({ content: "专家报告", toolRounds: 1, usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, estimated: false } as never);
     const { outputText } = await runSubAgent({
       args: JSON.stringify({ task: "写一篇周报", expertId: "writer-expert" }),
@@ -253,13 +253,15 @@ describe("runSubAgent", () => {
     const call = mockedExecuteChatTurn.mock.calls[0][0];
     expect(call.systemPrompt).toContain("你是写作专家");
     expect(call.systemPrompt).toContain("子 Agent 运行规则");
-    // 工具按专家声明给：read_file + 写类 export_md，write_file（未声明）与 MCP 被排除
-    expect(call.tools?.map((t) => t.name)).toEqual(["read_file", "export_md"]);
+    // 专家继承父会话全部可用工具，包括写工具与已纳入父会话的 MCP；安全门仍在执行器中。
+    expect(call.tools?.map((t) => t.name)).toEqual([
+      "read_file", "write_file", "export_md", "web_search", "agent", "mcp__server__tool",
+    ]);
     expect(call.enabledSkillIds).toEqual(["weekly-report"]);
     expect(call.enableKnowledgeContext).toBe(false);
   });
 
-  it("团队专家优先交给持久会话 runner，继续复用专家声明工具", async () => {
+  it("团队专家优先交给持久会话 runner，继续继承父会话工具", async () => {
     const runPersistentExpert = vi.fn(async (_options: Parameters<NonNullable<SubAgentRunContext["runPersistentExpert"]>>[0]) => ({
       content: "持久成员报告",
       usage: { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
@@ -273,7 +275,9 @@ describe("runSubAgent", () => {
 
     expect(outputText).toContain("持久成员报告");
     expect(runPersistentExpert).toHaveBeenCalledOnce();
-    expect(runPersistentExpert.mock.calls[0][0].tools.map((tool) => tool.name)).toEqual(["read_file", "export_md"]);
+    expect(runPersistentExpert.mock.calls[0][0].tools.map((tool) => tool.name)).toEqual([
+      "read_file", "write_file", "export_md", "web_search", "agent", "mcp__server__tool",
+    ]);
     expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
   });
 
@@ -319,7 +323,7 @@ describe("runSubAgent", () => {
     expect(allowed.outputText).toContain("专家报告");
   });
 
-  it("专家未声明工具时以纯文本专家运行（不报错）", async () => {
+  it("专家未绑定技能时仍可使用父会话工具（不报错）", async () => {
     mockedExecuteChatTurn.mockResolvedValue({ content: "纯文本产出", toolRounds: 0, usage: { promptTokens: 8, completionTokens: 4, totalTokens: 12 }, estimated: false } as never);
     const noToolExpert = { ...expertManifest, defaultToolIds: [], defaultSkillIds: [] };
     const { outputText } = await runSubAgent({
@@ -327,7 +331,8 @@ describe("runSubAgent", () => {
       context: makeExpertContext(noToolExpert),
     });
     expect(outputText).toContain("纯文本产出");
-    expect(mockedExecuteChatTurn.mock.calls[0][0].tools).toEqual([]);
+    expect(mockedExecuteChatTurn.mock.calls[0][0].tools?.map((tool) => tool.name)).toContain("write_file");
+    expect(mockedExecuteChatTurn.mock.calls[0][0].tools?.map((tool) => tool.name)).toContain("mcp__server__tool");
     expect(mockedExecuteChatTurn.mock.calls[0][0].enabledSkillIds).toEqual([]);
   });
 

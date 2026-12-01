@@ -122,7 +122,7 @@ class PluginRegistry {
     return this.builtins.get(id) ?? this.installed.get(id)?.manifest ?? null;
   }
 
-  /** 内置插件不可卸载；已安装的 marketplace/local 插件可以卸载。 */
+  /** 内置定义始终保留在目录中；显式安装的实例仍可卸载。 */
   isBuiltin(id: string): boolean {
     return this.builtins.has(id);
   }
@@ -138,6 +138,53 @@ class PluginRegistry {
    */
   isUserCreated(id: string): boolean {
     return this.installed.get(id)?.source?.type === "user";
+  }
+
+  /** 目录专家只读；仅本地制作并发布的专家允许编辑角色档案。 */
+  canEditExpertDefinition(id: string): boolean {
+    const entry = this.installed.get(id);
+    if (entry?.manifest.kind !== "expert") return false;
+    return entry.source.type === "user" ||
+      (entry.source.type === "local" && entry.source.path === "expert-created");
+  }
+
+  /** 已安装专家的专属技能绑定；工具与 MCP 由运行环境提供。 */
+  getExpertCapabilities(id: string): Pick<PluginManifest, "defaultSkillIds"> | null {
+    const entry = this.installed.get(id);
+    if (!entry || entry.manifest.kind !== "expert") return null;
+    return {
+      defaultSkillIds: [...(entry.expertCapabilities?.skillIds ?? entry.manifest.defaultSkillIds ?? [])],
+    };
+  }
+
+  /** 已安装专家的运行时定义：目录资料保持原样，只投影本地能力配置。 */
+  getInstalledExpertManifest(id: string): PluginManifest | null {
+    const entry = this.installed.get(id);
+    if (!entry || entry.manifest.kind !== "expert") return null;
+    const result = {
+      ...entry.manifest,
+      ...this.getExpertCapabilities(id) ?? {
+        defaultSkillIds: [],
+      },
+    };
+    delete result.defaultToolIds;
+    delete result.defaultMcpConnectorIds;
+    return result;
+  }
+
+  /** 更新本地技能覆盖，不改动目录 manifest 和角色档案。 */
+  setExpertCapabilities(id: string, capabilities: {
+    skillIds?: readonly string[];
+  }): boolean {
+    const entry = this.installed.get(id);
+    if (!entry || entry.manifest.kind !== "expert") return false;
+    const normalize = (ids?: readonly string[]) =>
+      ids === undefined ? undefined : [...new Set(ids.map((value) => value.trim()).filter(Boolean))];
+    entry.expertCapabilities = {
+      ...(normalize(capabilities.skillIds) !== undefined ? { skillIds: normalize(capabilities.skillIds)! } : {}),
+    };
+    this.save();
+    return true;
   }
 
   isEnabled(id: string): boolean {
@@ -210,14 +257,18 @@ class PluginRegistry {
   }
 
   /**
-   * 列出可用的专家预设（内置 + 已安装，且已启用）。
+   * 列出可用的专家预设（实际安装，且已启用）。
    *
    * 必须带 `enabled: true`：`list()` 在 `enabled` 缺省时不过滤开关状态，
    * 曾在「我的插件」里关掉的专家仍会进 agent 工具名册、仍能被委派，
    * 也会出现在 `@专家` 选择器里 —— 与「开启才可用」的口径矛盾。
+   *
+   * 内置专家目录只是可安装候选，不自动进入可用列表；必须先执行安装。
    */
   listExperts(): PluginManifest[] {
-    return this.list({ kind: "expert", enabled: true });
+    return this.list({ kind: "expert", enabled: true }).filter(
+      (manifest) => this.installed.has(manifest.id),
+    ).map((manifest) => this.getInstalledExpertManifest(manifest.id) ?? manifest);
   }
 
   listAgentPresets(): PluginManifest[] {
@@ -268,7 +319,8 @@ class PluginRegistry {
   }
 
   uninstall(id: string): boolean {
-    if (this.builtins.has(id)) return false;
+    // 卸载内置项时只移除显式安装记录，内置定义仍保留为可重新安装的目录候选。
+    if (this.builtins.has(id) && !this.installed.has(id)) return false;
     const removed = this.installed.delete(id);
     if (removed) {
       this.save();

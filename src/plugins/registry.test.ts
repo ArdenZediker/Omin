@@ -101,6 +101,58 @@ describe("pluginRegistry 变更订阅", () => {
     unsubscribe();
     pluginRegistry.uninstall(id);
   });
+
+  it("内置专家可安装后卸载，卸载后仍保留在目录且不可用", () => {
+    pluginRegistry.load();
+    const manifest = pluginRegistry.getManifest("requirement-analysis-advisor");
+    expect(manifest?.kind).toBe("expert");
+    if (!manifest) return;
+
+    pluginRegistry.install(manifest, { type: "local", path: "test" });
+    expect(pluginRegistry.isInstalled(manifest.id)).toBe(true);
+    expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(true);
+
+    expect(pluginRegistry.uninstall(manifest.id)).toBe(true);
+    expect(pluginRegistry.isInstalled(manifest.id)).toBe(false);
+    expect(pluginRegistry.listExperts().some(({ id }) => id === manifest.id)).toBe(false);
+    expect(pluginRegistry.getManifest(manifest.id)).toBeTruthy();
+  });
+
+  it("已安装专家只支持本地技能覆盖，旧工具/MCP 声明不进入运行时定义", () => {
+    const expert = {
+      id: "test-expert-skill-override",
+      name: "技能覆盖专家",
+      description: "验证专家技能配置只作为本地覆盖",
+      version: "1.0.0",
+      kind: "expert" as const,
+      templatePrompt: "原始专家。",
+      defaultSkillIds: ["original-skill"],
+      defaultToolIds: ["read_file"],
+      defaultMcpConnectorIds: ["original-mcp"],
+    };
+    pluginRegistry.install(expert, { type: "marketplace", repository: "test/expert" });
+
+    expect(pluginRegistry.getExpertCapabilities(expert.id)).toEqual({
+      defaultSkillIds: ["original-skill"],
+    });
+    expect(pluginRegistry.setExpertCapabilities(expert.id, {
+      skillIds: ["new-skill", "new-skill", ""],
+    })).toBe(true);
+    expect(pluginRegistry.getExpertCapabilities(expert.id)).toEqual({
+      defaultSkillIds: ["new-skill"],
+    });
+    const installedManifest = pluginRegistry.getInstalledExpertManifest(expert.id);
+    expect(installedManifest?.defaultToolIds).toBeUndefined();
+    expect(installedManifest?.defaultSkillIds).toEqual(["new-skill"]);
+    expect(installedManifest?.defaultMcpConnectorIds).toBeUndefined();
+    expect(pluginRegistry.getManifest(expert.id)?.defaultSkillIds).toEqual(["original-skill"]);
+    expect(pluginRegistry.getManifest(expert.id)?.defaultToolIds).toEqual(["read_file"]);
+    expect(pluginRegistry.getManifest(expert.id)?.defaultMcpConnectorIds).toEqual(["original-mcp"]);
+
+    pluginRegistry.uninstall(expert.id);
+    expect(pluginRegistry.setExpertCapabilities(expert.id, {})).toBe(false);
+    expect(pluginRegistry.getExpertCapabilities(expert.id)).toBeNull();
+  });
 });
 
 describe("pluginRegistry.linkSkillset（专家团子技能归属）", () => {

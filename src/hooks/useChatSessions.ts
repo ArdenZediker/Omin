@@ -548,6 +548,19 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     });
   }, []);
 
+  const unbindChatSessionExpert = useCallback((sessionId: string) => {
+    const now = Date.now();
+    setChatSessions((sessions) => {
+      const current = sessions.find((session) => session.id === sessionId);
+      if (!current?.expertBinding) return sessions;
+      const next = sessions.map((session) => session.id === sessionId
+        ? { ...session, expertBinding: undefined, updatedAt: now }
+        : session);
+      chatSessionsRef.current = next;
+      return next;
+    });
+  }, []);
+
   const updateChatSessionMessages = useCallback((sessionId: string, nextMessages: Message[] | ((current: Message[]) => Message[])) => {
     const now = Date.now();
     const isActiveTarget = activeChatIdRef.current === sessionId;
@@ -1101,6 +1114,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     activeSession,
     applyUsageToSession,
     bindChatSessionExpert,
+    unbindChatSessionExpert,
     projectSessions,
     projects,
     chatSessions,

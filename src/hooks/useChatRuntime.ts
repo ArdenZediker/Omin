@@ -26,7 +26,6 @@ import { expertTeamRegistry } from "../plugins/expertTeams";
 import { requestConfirmation } from "../chat/confirmationGate";
 import { appendArtifact, loadArtifacts, notifyArtifactsChanged, NO_PROJECT_ARTIFACT_KEY, type Artifact } from "../chat/artifacts";
 import { executeMcpToolCall, listActiveMcpTools } from "../plugins/mcp";
-import { selectExpertTools } from "../chat/expertTools";
 import type { TaskExecutionResult, TaskRuntimeState } from "../chat/taskTypes";
 import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession } from "../chat/types";
 import type { ProjectMemoryRecord, SessionSummaryRecord } from "../chat/types";
@@ -213,7 +212,7 @@ export function useChatRuntime({
    */
   const resolveExpertForSubAgent = useCallback((id: string) => {
     if (!pluginRegistry.isEnabled(id)) return null;
-    const manifest = pluginRegistry.getManifest(id);
+    const manifest = pluginRegistry.getInstalledExpertManifest(id) ?? pluginRegistry.getManifest(id);
     return manifest && manifest.kind === "expert" ? manifest : null;
   }, []);
   /** 整轮任务看门狗定时器；被看门狗中断的会话（用于区分用户手动停止） */
@@ -1805,25 +1804,19 @@ export function useChatRuntime({
           if (artifactsDirty) notifyArtifactsChanged();
         }
         const attachmentContext = await buildAttachmentContext(attachments);
-        // @专家角色切换：本轮对话用专家的提示词/工具/技能集驱动。
-        // 工具集 = 专家声明的本地工具 id ∪ **绑定 MCP 连接器**的 mcp__* 工具。
-        // 此前走 `buildChatTools().filter(...)`，而 buildChatTools 永不产出 mcp__*，
-        // 于是专家在场时 MCP 被整体摘掉 —— 现在由 defaultMcpConnectorIds 显式声明接入。
+        // 专家定义角色提示词与专属技能；工具和 MCP 继承当前会话经过项目范围过滤的能力。
         const activeExpert = selectedExpertTeam ? null : expertBinding
           ? {
               ...(pluginRegistry.getManifest(expertBinding.id) ?? {}),
               ...expertBinding,
+              ...pluginRegistry.getExpertCapabilities(expertBinding.id) ?? {},
               kind: "expert" as const,
               description: pluginRegistry.getManifest(expertBinding.id)?.description ?? "会话绑定的专家",
               version: pluginRegistry.getManifest(expertBinding.id)?.version ?? "1.0.0",
             }
           : selectedExpertId ? resolveExpertForSubAgent(selectedExpertId) : null;
-        // 子 Agent 调度上下文：本轮任务运行期间允许主模型通过 agent 工具派出只读子 Agent
-        // @专家分支：项目白名单是**外层边界**，专家的 defaultMcpConnectorIds 在其内再收窄
-        // （selectExpertTools 从传入列表里挑该专家声明的那些 ⇒ 天然取交集）。
-        const runTools = activeExpert
-          ? selectExpertTools([...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)], activeExpert)
-          : [...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)];
+        // 子 Agent 也继承本轮可用工具；执行层继续应用项目范围、MCP 信任及写操作确认门。
+        const runTools = [...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)];
         const handleToolStep = (step: ChatStep) => {
           if (!isCurrentSessionRun(sessionId, runId, abortController)) {
             return;
