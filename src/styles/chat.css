@@ -4479,7 +4479,6 @@
   border: 1px solid var(--omni-panel-border);
   border-radius: 12px;
   background: var(--omni-app-surface-1);
-  overflow: hidden;
 }
 
 .scheduled-task-chatbox textarea {
@@ -4505,6 +4504,13 @@
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px 10px;
+}
+
+.scheduled-task-chatbox__toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .scheduled-task-chatbox__hint {
@@ -4559,7 +4565,7 @@
   max-height: min(320px, calc(100vh - 220px));
 }
 
-.scheduled-task-chatbox__actions .permission-mode-selector__panel {
+.scheduled-task-chatbox .permission-mode-selector__panel {
   bottom: calc(100% + 8px);
 }
 

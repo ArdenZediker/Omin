@@ -489,9 +489,11 @@ export default function ScheduledTasksView({
               <div className="scheduled-task-chatbox">
                 <textarea rows={5} value={draft.prompt} onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))} placeholder="添加提示词" />
                 <div className="scheduled-task-chatbox__toolbar">
-                  <button type="button" className="scheduled-task-chatbox__hint" title="提醒内容会按计划原文投递"><Plus size={15} /></button>
-                  <div className="scheduled-task-chatbox__actions">
+                  <div className="scheduled-task-chatbox__toolbar-left">
+                    <button type="button" className="scheduled-task-chatbox__hint" title="提醒内容会按计划原文投递"><Plus size={15} /></button>
                     <PermissionModeSelector />
+                  </div>
+                  <div className="scheduled-task-chatbox__actions">
                     {typeof currentModel === "string" && currentModel && (
                       <ModelSelector currentModel={currentModel} onModelChange={onModelChange ?? (() => undefined)} />
                     )}
