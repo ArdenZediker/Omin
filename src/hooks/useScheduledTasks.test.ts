@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
-import { useScheduledTasks, type UseScheduledTasksArgs } from "./useScheduledTasks";
+import { useScheduledTasks, type ScheduledReminderActions, type UseScheduledTasksArgs } from "./useScheduledTasks";
 import { createScheduleStateStore, type ScheduleKvStorage } from "./scheduledTaskState";
 import { StrictMode, createElement } from "react";
 
@@ -197,6 +197,64 @@ describe("scheduled reminder lifecycle", () => {
     expect(result.current.issues[task.id].code).toBe("unavailable");
     expect(await args.stateStore!.load(task.id)).toBeNull();
     expect(actions.openSessionReminder).not.toHaveBeenCalled();
+  });
+
+  it("creates an isolated session for each scheduled and manual run", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    let runNumber = 0;
+    const createdSessionIds: string[] = [];
+    const sessionActions = actions as ScheduledReminderActions;
+    sessionActions.createScheduledRunSession = vi.fn((input) => {
+      runNumber += 1;
+      expect(input.taskId).toBe(task.id);
+      expect(input.source).toBe(input.scheduledAt === now ? "scheduled" : "manual");
+      const sessionId = `run-session-${runNumber}`;
+      createdSessionIds.push(sessionId);
+      return sessionId;
+    });
+    sessionActions.runScheduledSessionTurn = vi.fn(async (sessionId, prompt) => {
+      expect(prompt).toBe(task.prompt);
+      expect(createdSessionIds).toContain(sessionId);
+    });
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(1);
+    expect(sessionActions.runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-1", task.prompt, { background: true });
+    expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
+      .toEqual(["run-session-1"]);
+
+    vi.setSystemTime(now + 1_000);
+    await act(async () => { await result.current.runNow(task.id); });
+    expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(2);
+    expect(sessionActions.runScheduledSessionTurn).toHaveBeenNthCalledWith(2, "run-session-2", task.prompt);
+    expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
+      .toEqual(["run-session-1", "run-session-2"]);
+  });
+
+  it("blocks repeated manual runs while the task is already running", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], cron: "0 13 * * *" };
+    let finishDelivery!: () => void;
+    actions.setDraft.mockImplementation(() => new Promise<undefined>((resolve) => { finishDelivery = () => resolve(undefined); }));
+    const { result } = renderHook(() => useScheduledTasks(args));
+
+    let firstRun!: Promise<void>;
+    await act(async () => {
+      firstRun = result.current.runNow(task.id);
+      await Promise.resolve();
+    });
+    expect(result.current.runningTaskIds).toContain(task.id);
+
+    await act(async () => { await result.current.runNow(task.id); });
+    expect(actions.setDraft).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishDelivery();
+      await firstRun;
+    });
+    expect(result.current.runningTaskIds).not.toContain(task.id);
   });
 
   it("native compact windows cannot acquire ownership even with an explicit flag", async () => {

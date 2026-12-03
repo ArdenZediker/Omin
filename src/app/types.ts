@@ -1,4 +1,4 @@
-export type ViewMode = "chat" | "knowledge";
+export type ViewMode = "chat" | "knowledge" | "scheduled-tasks";
 export type MinimizeBehavior = "taskbar" | "compact";
 export type WindowPositionMode = "center" | "remember";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";

@@ -8,6 +8,7 @@ import { saveAgentPreset } from "../../plugins/agentPresets";
 const tauriMocks = vi.hoisted(() => ({
   fetchWorkBuddyCatalog: vi.fn<() => Promise<unknown> | undefined>(),
   downloadWorkBuddyPackage: vi.fn<() => Promise<unknown> | undefined>(),
+  inspectWorkBuddyPackage: vi.fn<() => Promise<unknown> | undefined>(),
 }));
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => {
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   const invoke: typeof actual.invoke = <T,>(command: string, ...args: Parameters<typeof actual.invoke<T>> extends [string, ...infer Rest] ? Rest : never) => {
     const result = command === "fetch_workbuddy_expert_catalog" ? tauriMocks.fetchWorkBuddyCatalog()
       : command === "download_workbuddy_expert_package" ? tauriMocks.downloadWorkBuddyPackage()
+      : command === "inspect_workbuddy_expert_package" ? tauriMocks.inspectWorkBuddyPackage()
       : undefined;
     return (result as Promise<T> | undefined) ?? actual.invoke<T>(command, ...args);
   };
@@ -416,6 +418,51 @@ describe("PluginMarketplace DSH 专家目录", () => {
     expect(screen.queryByRole("heading", { name: "文博凯" })).toBeNull();
     expect(screen.queryByRole("button", { name: "选择 .tar.gz" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "选择文件夹" })).not.toBeInTheDocument();
+  });
+
+  it("WorkBuddy 导入预检以专家能力为标题，昵称作为辅助信息", async () => {
+    tauriMocks.fetchWorkBuddyCatalog.mockResolvedValueOnce({
+      categories: [{ id: "content", name: { zh: "内容创作" } }],
+      experts: [{
+        id: "import-preview-member",
+        plugin: "import-preview-member",
+        expertType: "agent",
+        categoryId: "content",
+        displayName: { zh: "文博凯" },
+        profession: { zh: "内容创作专家" },
+        description: { zh: "创作多平台内容" },
+      }],
+      meta: {},
+      sourceUrl: "https://example.test/catalog.json",
+      fetchedAt: 1,
+    });
+    tauriMocks.downloadWorkBuddyPackage.mockResolvedValueOnce({
+      path: "C:/temp/import-preview-member.tar.gz",
+      sha256: "a".repeat(64),
+      integrity: "trusted",
+    });
+    tauriMocks.inspectWorkBuddyPackage.mockResolvedValueOnce({
+      packageId: "import-preview-member",
+      packagePath: "C:/temp/import-preview-member.tar.gz",
+      sha256: "a".repeat(64),
+      compressedSize: 1024,
+      expandedSize: 2048,
+      files: [
+        { path: ".codebuddy-plugin/plugin.json", size: 128, text: JSON.stringify({
+          name: "import-preview-member",
+          displayName: { zh: "文博凯" },
+          agents: ["./agents/writer.md"],
+        }) },
+        { path: "agents/writer.md", size: 96, text: "---\nname: writer\n---\n先确认读者和目标，再拟定内容结构。" },
+      ],
+    });
+    renderPresets();
+
+    fireEvent.click(await screen.findByRole("button", { name: "下载并使用" }));
+    expect(await screen.findByRole("dialog", { name: "WorkBuddy 专家导入预检" })).toBeInTheDocument();
+    const importDialog = screen.getByRole("dialog", { name: "WorkBuddy 专家导入预检" });
+    expect(importDialog).toHaveTextContent("创作多平台内容");
+    expect(importDialog).toHaveTextContent("昵称：文博凯");
   });
 
   it.each([

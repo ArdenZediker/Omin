@@ -19,6 +19,28 @@ const SANDBOX_ESCALATION_PROMPT =
 
 export const TOOL_MANIFESTS: ToolManifest[] = [
   {
+    id: "save_scheduled_task",
+    command: "/save_scheduled_task",
+    title: "Save Scheduled Task",
+    description: "Create or update a local scheduled reminder/task from a chat conversation.",
+    promptContribution:
+      "Call /save_scheduled_task when the user asks Omni to create, schedule, or edit a timed reminder/task. " +
+      "Confirm the schedule with the user before saving. cron is five-field local cron: minute hour day month weekday.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Existing task id when editing; omit to create a new task." },
+        title: { type: "string", description: "Short task name shown in the Scheduled Tasks list." },
+        prompt: { type: "string", description: "Full reminder content executed/delivered at trigger time." },
+        cron: { type: "string", description: "Five-field local cron, e.g. 0 9 * * *." },
+        target: { type: "string", enum: ["notification", "desktop", "session"], description: "Delivery target. Default notification." },
+        sessionId: { type: "string", description: "Required when target=session." },
+        enabled: { type: "boolean", description: "Whether the task is enabled. Default true." },
+      },
+      required: ["title", "prompt", "cron"],
+    },
+  },
+  {
     id: "search_sessions",
     command: "/search_sessions",
     title: "Search Sessions",
@@ -780,6 +802,7 @@ export const DEFAULT_MODEL_TOOL_IDS = [
   "agent",
   "use_skill",
   "install_skill",
+  "save_scheduled_task",
   "install_expert",
   "install_expert_team",
   "save_expert_draft",
@@ -815,6 +838,7 @@ export const BUILTIN_TOOL_IDS = [
   "list_expert_drafts",
   "list_expert_skills",
   "install_skill",
+  "save_scheduled_task",
   "web_search",
   "web_fetch",
   "git_info",

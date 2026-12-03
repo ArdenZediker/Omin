@@ -425,7 +425,8 @@ export function persistMainPosition(position: { x: number; y: number }, scale: n
 export function getStoredMainView(): ViewMode {
   if (typeof window === "undefined") return "chat";
   const saved = readSqliteBackedValue(MAIN_VIEW_STORAGE_KEY);
-  return saved === "knowledge" ? "knowledge" : "chat";
+  if (saved === "knowledge" || saved === "scheduled-tasks") return saved;
+  return "chat";
 }
 
 export function getMainWindowSizeForView(_viewMode: ViewMode) {

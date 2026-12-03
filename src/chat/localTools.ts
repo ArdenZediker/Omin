@@ -8,7 +8,7 @@ import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { expertTeamRegistry, MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES, validateTeam } from "../plugins/expertTeams";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
-import { compileExpertTemplatePrompt, legacyExpertProfile } from "../plugins/expertProfiles";
+import { compileExpertTemplatePrompt, getExpertCapabilityLabel, legacyExpertProfile } from "../plugins/expertProfiles";
 import { pluginRegistry, parseSkillMarkdown } from "../plugins/registry";
 import { isModelInvocable } from "../plugins/invocation";
 import type { Project, PersonaConfig } from "./types";
@@ -28,6 +28,7 @@ import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
 import { resolveSessionOutputDir } from "../app/outputStorage";
 import { loadBasicSettings } from "../app/settings";
 import type { SandboxMode } from "../app/types";
+import { parseCron } from "../hooks/scheduledTaskCron";
 import {
   BASIC_SETTINGS_STORAGE_KEY,
   DEFAULT_BASIC_SETTINGS,
@@ -180,6 +181,11 @@ export type LocalToolRuntime = {
   searchChatSessions: (query: string) => LocalToolSession[];
   /** 会话的 effective workspace（会话固化 → 项目 → 默认工作空间 → 兜底目录）。 */
   getWorkspacePathForSession: (sessionId: string | null) => string;
+  /**
+   * 定时任务保存回调。工具层不持有 React 状态，由聊天运行时把任务状态更新
+   * 接回 useChatSessions，避免复制一份落库状态造成 UI 与持久化不一致。
+   */
+  onScheduledTaskUpsert?: (task: import("./types").ScheduledTaskRecord) => void;
 };
 
 export const ALWAYS_ALLOWED_LOCAL_TOOL_ID_SET = new Set(
@@ -608,6 +614,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
   const searchFilesTool = requireTool("search_files");
   const readPersonaTool = requireTool("read_persona");
   const updatePersonaTool = requireTool("update_persona");
+  const saveScheduledTaskTool = requireTool("save_scheduled_task");
   const installExpertTool = requireTool("install_expert");
   const installExpertTeamTool = requireTool("install_expert_team");
   const saveExpertDraftTool = requireTool("save_expert_draft");
@@ -667,6 +674,78 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           "仅把与专家职责直接相关且标记为「可配备」的技能 ID 写入 defaultSkillIds；无匹配项时保存空数组。",
         ].join("\n"),
         data: { expertId, skills },
+      };
+    },
+  });
+
+  registry.register({
+    id: saveScheduledTaskTool.id,
+    command: saveScheduledTaskTool.command,
+    title: saveScheduledTaskTool.title,
+    execute: async (resolvedCommand) => {
+      const args = parseToolJsonArgs(resolvedCommand.args);
+      const editingTaskId = strArg(args, "id", "taskId") ?? "";
+      const title = strArg(args, "title", "name") ?? "";
+      const prompt = strArg(args, "prompt", "content") ?? "";
+      const cron = strArg(args, "cron", "schedule") ?? "";
+      const target = (strArg(args, "target") ?? "notification") as
+        | "desktop"
+        | "notification"
+        | "session";
+      const sessionId = strArg(args, "sessionId", "session_id") ?? "";
+      const enabled = args?.enabled === undefined ? true : args.enabled === true;
+      if (!title || !prompt || !cron) {
+        return { ok: false, error: "用法：/save_scheduled_task {title, prompt, cron}；可传 id 编辑已有任务。" };
+      }
+      try {
+        parseCron(cron);
+      } catch (cause) {
+        return {
+          ok: false,
+          error: cause instanceof Error ? cause.message : "Cron 表达式无效。",
+        };
+      }
+      if (!["desktop", "notification", "session"].includes(target)) {
+        return { ok: false, error: "投递目标只支持 notification、desktop 或 session。" };
+      }
+      if (target === "session" && sessionId && !runtime.getChatSessionById(sessionId)) {
+        return { ok: false, error: `未找到投递会话「${sessionId}」。` };
+      }
+      if (!runtime.onScheduledTaskUpsert) {
+        return { ok: false, error: "当前运行环境不支持保存定时任务。" };
+      }
+      const approved = await requestConfirmation({
+        source: "save_scheduled_task",
+        title: editingTaskId ? "更新定时任务？" : "创建定时任务？",
+        summary: "模型请求保存一个定时任务，将在到达计划时间时自动执行提醒内容。",
+        riskLevel: "write",
+        details: [
+          { label: "任务", value: title },
+          { label: "计划", value: cron },
+          { label: "投递", value: target },
+        ],
+        targets: [title],
+        warning: "保存后会按计划持续触发，可在定时任务页暂停或卸载。",
+        confirmLabel: editingTaskId ? "确认更新" : "确认创建",
+      });
+      if (!approved) {
+        return { ok: false, error: "已取消：未确认保存定时任务" };
+      }
+      const now = Date.now();
+      runtime.onScheduledTaskUpsert({
+        ...(editingTaskId ? { id: editingTaskId } : { id: crypto.randomUUID() }),
+        title,
+        prompt,
+        cron,
+        target,
+        ...(target === "session" && sessionId ? { sessionId } : {}),
+        enabled,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return {
+        ok: true,
+        outputText: `已保存定时任务「${title}」，计划 ${cron}，投递到 ${target}。`,
       };
     },
   });
@@ -1149,7 +1228,10 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           riskLevel: "write",
           details: [
             { label: "专家团", value: `${team.name}（${team.id}）` },
-            { label: "成员", value: team.members.map((member) => member.name).join("、") },
+            { label: "成员", value: team.members.map((member) => {
+              const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
+              return member.name && member.name !== capability ? `${capability}（昵称：${member.name}）` : capability;
+            }).join("、") },
             { label: "协作场景", value: `${team.workflows?.length ?? 0} 个` },
             { label: "操作", value: existed ? "更新已有团队" : "新建团队" },
           ],
@@ -1266,12 +1348,6 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           ok: true,
           outputText,
           data: results,
-          artifact: {
-            type: "web",
-            title: `搜索「${query}」`,
-            url: results[0]?.url ?? null,
-            content: outputText,
-          },
         };
       } catch (error) {
         return {
@@ -1324,12 +1400,6 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
             title: result.title,
             url: result.final_url,
             links: result.links,
-          },
-          artifact: {
-            type: "web",
-            title: result.title || result.final_url,
-            url: result.final_url,
-            content: outputText,
           },
         };
       } catch (error) {

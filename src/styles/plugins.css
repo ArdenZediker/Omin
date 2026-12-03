@@ -2050,60 +2050,131 @@
   min-height: 0;
 }
 
-.plugin-marketplace__team-list {
-  display: flex;
-  flex-direction: column;
+.plugin-marketplace__team-card {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
 }
 
-.plugin-marketplace__team-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 14px 4px;
-  border-bottom: 1px solid var(--omni-panel-border);
-}
-
-.plugin-marketplace__team-icon {
+.plugin-team-detail__body {
   display: grid;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--omni-accent) 10%, var(--omni-panel-bg));
-  color: var(--omni-accent);
+  align-content: start;
+  gap: 18px;
 }
 
-.plugin-marketplace__team-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 4px;
+.plugin-team-detail__section {
+  display: grid;
+  gap: 10px;
 }
 
-.plugin-marketplace__team-copy strong,
-.plugin-marketplace__team-copy span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.plugin-marketplace__team-copy strong {
+.plugin-team-detail__section h3 {
+  margin: 0;
   color: var(--omni-app-text);
   font-size: 13px;
   font-weight: 600;
 }
 
-.plugin-marketplace__team-copy span,
-.plugin-marketplace__team-meta {
+.plugin-team-detail__section > p,
+.plugin-team-detail__workflow > p {
+  margin: 0;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.plugin-team-detail__members {
+  display: grid;
+  gap: 8px;
+}
+
+.plugin-team-detail__member,
+.plugin-team-detail__workflow {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 8px;
+  background: var(--omni-card-bg);
+}
+
+.plugin-team-detail__member strong,
+.plugin-team-detail__workflow > strong {
+  display: block;
+  color: var(--omni-app-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.plugin-team-detail__nickname {
+  display: block;
+  margin-top: 3px;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
+.plugin-team-detail__member p {
+  margin: 5px 0 0;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.plugin-team-detail__workflow {
+  display: grid;
+  gap: 9px;
+}
+
+.plugin-team-detail__triggers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
+.plugin-team-detail__triggers > span:not(:first-child) {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--omni-soft-bg);
+}
+
+.plugin-team-detail__workflow ol {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding-left: 20px;
   color: var(--omni-app-muted);
   font-size: 12px;
 }
 
-.plugin-marketplace__team-meta {
-  flex: 0 0 auto;
+.plugin-team-detail__workflow li {
+  padding-left: 2px;
+}
+
+.plugin-team-detail__workflow li > strong {
+  color: var(--omni-app-text);
+  font-weight: 600;
+}
+
+.plugin-team-detail__workflow li p {
+  margin: 4px 0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.plugin-team-detail__workflow li > span {
+  display: block;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.plugin-team-detail__empty {
+  margin: 0;
+  color: var(--omni-app-muted);
+  font-size: 12px;
 }
 
 @media (max-width: 620px) {
@@ -2116,13 +2187,6 @@
     font-size: 13px;
   }
 
-  .plugin-marketplace__team-row {
-    flex-wrap: wrap;
-  }
-
-  .plugin-marketplace__team-meta {
-    margin-left: 48px;
-  }
 }
 
 .expert-team-manager-backdrop {
@@ -2292,6 +2356,12 @@
 
 .expert-team-manager__member strong {
   font-size: 12px;
+}
+
+.expert-team-manager__member small,
+.expert-team-manager__report small {
+  color: var(--omni-app-muted);
+  font-size: 11px;
 }
 
 .expert-team-manager__member span {
@@ -3259,6 +3329,7 @@
   background: var(--omni-app-surface-1) !important;
 }
 
+.omni-workbench-header,
 .omni-knowledge-main > header,
 .main-chat-toolbar,
 .omni-settings-header,
@@ -3292,6 +3363,7 @@
 .chat-history-panel,
 .chat-topic-panel,
 .omni-knowledge-sidebar,
+.omni-workbench-header,
 .omni-knowledge-main > header,
 .omni-knowledge-content-panel,
 .omni-settings-sidebar,
@@ -3305,6 +3377,7 @@
   border-color: var(--omni-panel-border) !important;
 }
 
+.omni-workbench-header,
 .omni-knowledge-main > header,
 .omni-settings-header {
   height: 64px !important;

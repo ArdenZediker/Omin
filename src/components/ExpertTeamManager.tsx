@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ListTodo, MessageSquareText, Plus, Save, Trash2, UsersRound, X } from "lucide-react";
 import { pluginRegistry } from "../plugins/registry";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
+import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
 import {
   expertTeamRegistry,
   projectTeamMessages,
@@ -170,22 +171,29 @@ export default function ExpertTeamManager({
 
                 <div className="expert-team-manager__section-head"><strong>专家成员与职责</strong><span>{draft.members.length}/5</span></div>
                 <div className="expert-team-manager__members">
-                  {draft.members.map((member) => (
-                    <div className="expert-team-manager__member" key={member.id}>
-                      <div><strong>{member.name}</strong><span>{member.role}</span></div>
-                      <button type="button" title={`移除 ${member.name}`} aria-label={`移除 ${member.name}`} onClick={() => setDraft({
-                        ...draft,
-                        members: draft.members.filter((item) => item.id !== member.id),
-                        workflows: (draft.workflows ?? []).map((workflow) => ({
-                          ...workflow,
-                          phases: workflow.phases.map((phase) => ({
-                            ...phase,
-                            assignments: phase.assignments.filter((assignment) => assignment.memberId !== member.id),
+                  {draft.members.map((member) => {
+                    const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
+                    return (
+                      <div className="expert-team-manager__member" key={member.id}>
+                        <div>
+                          <strong>{capability}</strong>
+                          {member.name && member.name !== capability && <small>昵称：{member.name}</small>}
+                          <span>团队分工：{member.role || "未设置"}</span>
+                        </div>
+                        <button type="button" title={`移除 ${member.name}`} aria-label={`移除 ${member.name}`} onClick={() => setDraft({
+                          ...draft,
+                          members: draft.members.filter((item) => item.id !== member.id),
+                          workflows: (draft.workflows ?? []).map((workflow) => ({
+                            ...workflow,
+                            phases: workflow.phases.map((phase) => ({
+                              ...phase,
+                              assignments: phase.assignments.filter((assignment) => assignment.memberId !== member.id),
+                            })),
                           })),
-                        })),
-                      })}><X size={15} /></button>
-                    </div>
-                  ))}
+                        })}><X size={15} /></button>
+                      </div>
+                    );
+                  })}
                   {draft.members.length === 0 && <p className="expert-team-manager__empty">至少添加两位不同专家，并为每位专家指定本团队中的职责。</p>}
                   {draft.members.length === 1 && <p className="expert-team-manager__empty">{canKeepLegacySingleMember ? "这是旧版单成员团队；可继续维护，或添加一位不同专家升级为团队协作。" : "还需添加一位不同专家，专家团至少由两位专家组成。"}</p>}
                 </div>
@@ -194,7 +202,7 @@ export default function ExpertTeamManager({
                   <div className="expert-team-manager__add-member">
                     <select aria-label="选择成员专家" value={memberExpertId} onChange={(event) => setMemberExpertId(event.target.value)}>
                       <option value="">选择专家</option>
-                      {experts.filter((expert) => !draft.members.some((member) => member.expertId === expert.id)).map((expert) => <option key={expert.id} value={expert.id}>{expert.name}</option>)}
+                      {experts.filter((expert) => !draft.members.some((member) => member.expertId === expert.id)).map((expert) => <option key={expert.id} value={expert.id}>{getExpertCapabilityLabel(expert, expert.name)}（{expert.name}）</option>)}
                     </select>
                     <input aria-label="成员分工" value={memberRole} onChange={(event) => setMemberRole(event.target.value)} placeholder="职责，例如：核对数据与证据" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addMember(); } }} />
                     <button type="button" title="添加成员" aria-label="添加成员" disabled={!memberExpertId || !memberRole.trim()} onClick={addMember}><Plus size={16} /></button>
@@ -224,7 +232,7 @@ export default function ExpertTeamManager({
                             {phase.assignments.map((assignment, assignmentIndex) => (
                               <div className="expert-team-manager__assignment" key={`${phase.id}-${assignmentIndex}`}>
                                 <select aria-label="场景成员" value={assignment.memberId} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.map((item, index) => index === assignmentIndex ? { ...item, memberId: event.target.value } : item) }))}>
-                                  <option value="">选择专家成员</option>{draft.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                                  <option value="">选择专家成员</option>{draft.members.map((member) => <option key={member.id} value={member.id}>{getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name)}（{member.name}）</option>)}
                                 </select>
                                 <input aria-label="场景成员任务" value={assignment.instruction} onChange={(event) => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.map((item, index) => index === assignmentIndex ? { ...item, instruction: event.target.value } : item) }))} placeholder="该成员在此阶段的具体任务" />
                                 <button type="button" aria-label="移除成员分工" title="移除成员分工" onClick={() => updatePhase(workflow.id, phase.id, (entry) => ({ ...entry, assignments: entry.assignments.filter((_, index) => index !== assignmentIndex) }))}><X size={13} /></button>
@@ -272,7 +280,8 @@ export default function ExpertTeamManager({
                               <div className="expert-team-manager__run-label"><MessageSquareText size={13} /> 成员汇报</div>
                               {messages.length > 0 ? messages.map((message) => {
                                 const member = draft.members.find((entry) => entry.id === message.fromMemberId);
-                                return <article className="expert-team-manager__report" key={message.id}><strong>{member?.name ?? "团队成员"}</strong><p>{message.content}</p></article>;
+                                const manifest = member ? pluginRegistry.getManifest(member.expertId) : undefined;
+                                return <article className="expert-team-manager__report" key={message.id}><strong>{getExpertCapabilityLabel(manifest, member?.name ?? "团队成员")}</strong>{member?.name && member.name !== getExpertCapabilityLabel(manifest, member.name) && <small>昵称：{member.name}</small>}<p>{message.content}</p></article>;
                               }) : <p className="expert-team-manager__empty">暂无成员汇报。</p>}
                             </div>
                           </div>

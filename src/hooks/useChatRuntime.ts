@@ -22,12 +22,13 @@ import { createTurnUsage } from "../chat/turnUsage";
 import { executeLocalTool } from "../chat/localTools";
 import { createExpertSessionBinding } from "../chat/expertSession";
 import { pluginRegistry } from "../plugins/registry";
+import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
 import { expertTeamRegistry } from "../plugins/expertTeams";
 import { requestConfirmation } from "../chat/confirmationGate";
-import { appendArtifact, loadArtifacts, notifyArtifactsChanged, NO_PROJECT_ARTIFACT_KEY, type Artifact } from "../chat/artifacts";
+import { appendArtifact, notifyArtifactsChanged, NO_PROJECT_ARTIFACT_KEY, type Artifact } from "../chat/artifacts";
 import { executeMcpToolCall, listActiveMcpTools } from "../plugins/mcp";
 import type { TaskExecutionResult, TaskRuntimeState } from "../chat/taskTypes";
-import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession } from "../chat/types";
+import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession, ScheduledTaskRecord } from "../chat/types";
 import type { ProjectMemoryRecord, SessionSummaryRecord } from "../chat/types";
 import type { PetThoughtState } from "../app/types";
 import type { ViewMode } from "../app/types";
@@ -45,6 +46,7 @@ import {
   type PetThoughtSyncResponsePayload,
   createPreviewThrottler,
   createStructuredOutputFilter,
+  stripStructuredOutputBlocks,
   safelyEmitPetThoughtEvent,
   safelyEmitPetThoughtEventTo,
   canUseTauriEvents,
@@ -99,7 +101,9 @@ function resolveProjectReply(
   toolOutput: string | undefined,
   reasoning: string
 ): string {
-  const trimmed = (finalContent ?? "").trim() || streamedReply.trim() || (toolOutput ?? "").trim();
+  const trimmed = [finalContent, streamedReply, toolOutput]
+    .map((value) => stripStructuredOutputBlocks(value ?? "").trim())
+    .find(Boolean) ?? "";
   if (trimmed) return trimmed;
   const trimmedReasoning = reasoning.trim();
   if (trimmedReasoning) {
@@ -134,6 +138,8 @@ type UseChatRuntimeArgs = {
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   setOpenChatMenu: React.Dispatch<React.SetStateAction<{ id: string; x: number; y: number } | null>>;
   updateChatSessionMessages: (sessionId: string, nextMessages: Message[] | ((current: Message[]) => Message[])) => void;
+  /** 定时任务工具保存成功后，由 App 层写回 useChatSessions 状态并触发既有持久化链。 */
+  onScheduledTaskUpsert?: (task: ScheduledTaskRecord) => void;
   isCompactWindow: boolean;
   view: ViewMode;
 };
@@ -162,6 +168,7 @@ export function useChatRuntime({
   setMessages,
   setOpenChatMenu,
   updateChatSessionMessages,
+  onScheduledTaskUpsert,
   isCompactWindow,
   view,
 }: UseChatRuntimeArgs) {
@@ -1179,6 +1186,7 @@ export function useChatRuntime({
           getChatSessionById,
           searchChatSessions,
           getWorkspacePathForSession: (sid) => workspacePathResolverRef.current(sid),
+          onScheduledTaskUpsert,
         },
         command
       );
@@ -1204,6 +1212,7 @@ export function useChatRuntime({
       activeChatId,
       getChatSessionById,
       searchChatSessions,
+      onScheduledTaskUpsert,
     ]
   );
 
@@ -1321,7 +1330,7 @@ export function useChatRuntime({
   );
 
   const handlePetThoughtReply = useCallback(
-    async (sessionId: string, content: string) => {
+    async (sessionId: string, content: string, options?: { background?: boolean; scheduledTaskRun?: boolean }): Promise<string | undefined> => {
       if (isSessionLoading(sessionId)) {
         return;
       }
@@ -1336,9 +1345,11 @@ export function useChatRuntime({
       if (targetProject) {
         setActiveProjectId(targetProject.id);
       }
-      setActiveChatId(session.id);
-      // Keep the visible chat pane aligned with the replied session immediately.
-      setMessages(session.messages);
+      if (!options?.background) {
+        setActiveChatId(session.id);
+        // Keep the visible chat pane aligned with the replied session immediately.
+        setMessages(session.messages);
+      }
       try {
         await loadProviderConfigs();
       } catch {
@@ -1387,7 +1398,10 @@ export function useChatRuntime({
 
       try {
         // 子 Agent 调度上下文：本轮任务运行期间允许主模型通过 agent 工具派出只读子 Agent
-        const runTools = [...buildChatTools(targetProject), ...listActiveMcpTools(targetProject?.allowedConnectorIds)];
+        const runTools = [
+          ...buildChatTools(targetProject).filter((tool) => !options?.scheduledTaskRun || tool.name !== "save_scheduled_task"),
+          ...listActiveMcpTools(targetProject?.allowedConnectorIds),
+        ];
         const handleToolStep = (step: ChatStep) => {
           if (!isCurrentSessionRun(session.id, runId, abortController)) {
             return;
@@ -1395,6 +1409,12 @@ export function useChatRuntime({
           appendLastProjectStep(session.id, step);
         };
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
+        const executeRunToolCall = (toolCall: ChatToolCall, context?: SubAgentRunContext) => {
+          if (options?.scheduledTaskRun && toolCall.name === "save_scheduled_task") {
+            throw new Error("这是一轮已存在定时任务的运行，不能在运行过程中再创建或修改定时任务。");
+          }
+          return makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, undefined, context)(toolCall);
+        };
         subAgentContextRef.current = {
           model: resolvedModelId,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
@@ -1404,19 +1424,12 @@ export function useChatRuntime({
           project: targetProject,
           signal: abortController.signal,
           tools: runTools,
-          executeToolCall: makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds),
+          executeToolCall: (toolCall) => executeRunToolCall(toolCall),
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
         };
         const turnSubAgentContext = subAgentContextRef.current;
-        turnSubAgentContext.executeToolCall = makeTaskToolExecutor(
-          session.id,
-          taskId,
-          taskWs,
-          targetProject?.allowedConnectorIds,
-          undefined,
-          turnSubAgentContext,
-        );
+        turnSubAgentContext.executeToolCall = (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext);
 
         const taskResult = await executeInputTask({
           input: content,
@@ -1432,6 +1445,9 @@ export function useChatRuntime({
           signal: abortController.signal,
           systemPrompt,
           knowledgeCollectionId: targetProject?.knowledgeCollectionId ?? null,
+          hiddenContext: options?.scheduledTaskRun
+            ? "你正在执行一个已经存在的定时任务。本轮只执行下面的任务内容并返回结果；不要创建、修改、重复设置或安排任何定时任务。"
+            : undefined,
           onChunk: (chunk) => {
             if (!isCurrentSessionRun(session.id, runId, abortController)) {
               return;
@@ -1453,7 +1469,7 @@ export function useChatRuntime({
           onToolStep: handleToolStep,
           executeTool,
           tools: runTools,
-          executeToolCall: makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, undefined, turnSubAgentContext),
+          executeToolCall: (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext),
         });
 
         if (!isCurrentSessionRun(session.id, runId, abortController)) {
@@ -1482,7 +1498,7 @@ export function useChatRuntime({
             completePetThought(petThoughtId, session.id, conversationMessagesForTask, outputText);
           }
           dismissPetThoughtWhenSessionVisible(session.id, petThoughtId);
-          return;
+          return outputText;
         }
 
         const conversationMessages = taskResult.conversationMessages ?? conversationMessagesForTask;
@@ -1532,6 +1548,7 @@ export function useChatRuntime({
         }
         dismissPetThoughtWhenSessionVisible(session.id, petThoughtId);
         finishTaskResult(applyProjectReplyToTaskResult(taskResult, projectReply), session.id, conversationMessages);
+        return projectReply;
       } catch (replyError) {
         // 同主发送流程：不能用 isCurrentSessionRun 守卫——abort 后它恒为 false，
         // 会让下面的清理与超时提示分支永远不可达。
@@ -1595,6 +1612,17 @@ export function useChatRuntime({
       startPetThought,
       updatePetThought,
     ]
+  );
+
+  /**
+   * 定时任务触发时在指定会话自动执行一轮。复用宠物思考回复链路：
+   * 它能在后台会话上调用模型并把结果写回该会话，不依赖当前 UI 焦点。
+   */
+  const runScheduledSessionTurn = useCallback(
+    async (sessionId: string, prompt: string, options?: { background?: boolean; scheduledTaskRun?: boolean }) => {
+      return await handlePetThoughtReply(sessionId, prompt, options);
+    },
+    [handlePetThoughtReply]
   );
 
   useEffect(() => {
@@ -1780,28 +1808,6 @@ export function useChatRuntime({
           // 附件快照落在会话目录内（<chat-sessions>/<sessionId>/attachments）：归属由 sessionId
           // 决定，不再需要项目名——产出与对话同目录，删除会话时一并被清掉。
           attachments = await snapshotAttachments(attachments, { sessionId });
-          // 上传的附件登记为产物：出现在右侧「产物」面板，点击即可内嵌预览。
-          // 按快照路径去重——同一会话重复发送同一文件不重复建卡。
-          const existingPaths = new Set(
-            loadArtifacts()
-              .filter((a) => a.sessionId === sessionId)
-              .map((a) => a.path)
-          );
-          let artifactsDirty = false;
-          for (const attachment of attachments) {
-            if (!attachment.path || existingPaths.has(attachment.path)) continue;
-            appendArtifact({
-              type: "file",
-              title: attachment.name,
-              path: attachment.path,
-              size: attachment.size,
-              projectId: activeProject?.id ?? NO_PROJECT_ARTIFACT_KEY,
-              sessionId,
-            });
-            existingPaths.add(attachment.path);
-            artifactsDirty = true;
-          }
-          if (artifactsDirty) notifyArtifactsChanged();
         }
         const attachmentContext = await buildAttachmentContext(attachments);
         // 专家定义角色提示词与专属技能；工具和 MCP 继承当前会话经过项目范围过滤的能力。
@@ -1877,9 +1883,10 @@ export function useChatRuntime({
                 tasks: memberTasks.map((memberTask) => {
                   const member = selectedMembers.find((entry) => entry.id === memberTask.memberId);
                   if (!member) throw new Error(`协作阶段引用了未授权成员：${memberTask.memberId}`);
+                  const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
                   return {
                   memberId: member.id,
-                  memberName: member.name,
+                  memberName: capability,
                   role: member.role,
                   expertId: member.expertId,
                   task: memberTask.task,
@@ -1898,10 +1905,11 @@ export function useChatRuntime({
             teamSubAgentContext.runPersistentExpert = async ({ expert, task, model, systemPrompt, tools, signal, onToolStep }) => {
               const member = activeExpertTeam.members.find((entry) => entry.expertId === expert.id);
               if (!member) throw new Error(`专家「${expert.name}」不属于当前专家团`);
+              const capability = getExpertCapabilityLabel(expert, member.name);
               const result = await runAgentHostTurn({
                 omniSessionId: `expert-team:${activeExpertTeam.id}:${member.id}`,
                 cwd: taskWs,
-                title: `${activeExpertTeam.name} · ${member.name}`,
+                title: `${activeExpertTeam.name} · ${capability}`,
                 history: [],
                 prompt: task,
                 modelId: model,
@@ -2296,6 +2304,8 @@ export function useChatRuntime({
     handleNewChatInProject,
     handleRegenerateMessage,
     handleSend,
+    runScheduledSessionTurn,
+    handlePetThoughtReply,
     handleStop,
     handleSubmitEditedUserMessage,
     handleUseEmptyPrompt,

@@ -6,9 +6,8 @@ import { listen } from "@tauri-apps/api/event";
 import { openPath } from "../app/storageApi";
 import {
   FolderOpen,
-  Grid2x2,
+  Clock3,
   MessageSquare,
-  Mic,
   X,
   CircleAlert,
   CircleCheck,
@@ -17,14 +16,19 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
-  PlaySquare,
   SquarePlus,
   Search,
   Settings,
-  FileImage as LucideFileImage,
-  FileText as LucideFileText,
 } from "lucide-react";
-import { CapabilityIcon } from "./icons/OmniIcons";
+import {
+  AudioFileIcon,
+  CapabilityIcon,
+  DocumentIcon,
+  FileGridIcon,
+  ImageFileIcon,
+  KnowledgeBaseIcon,
+  VideoFileIcon,
+} from "./icons/OmniIcons";
 import { omniIconSrc } from "../app/constants";
 import type {
   KnowledgeCollection,
@@ -93,6 +97,7 @@ type KnowledgeBaseViewProps = {
   onSettingsOpen: () => void;
   onBackToChat: () => void;
   onOpenMarketplace?: () => void;
+  onOpenScheduledTasks?: () => void;
   windowControls?: ReactNode;
 };
 
@@ -103,14 +108,14 @@ type UploadNotice = {
 };
 const UPLOAD_NOTICE_AUTO_DISMISS_MS = 4000;
 const CATEGORIES: Omit<KnowledgeSidebarCategory, "count">[] = [
-  { id: "all", title: "全部文件", description: "当前知识库中的全部文档", icon: Grid2x2 },
-  { id: "docs", title: "文档", description: "Markdown、PDF、Word、文本", icon: LucideFileText },
-  { id: "images", title: "图片", description: "图片类资源", icon: LucideFileImage },
-  { id: "audio", title: "音频", description: "音频类资源", icon: Mic },
-  { id: "video", title: "视频", description: "视频类资源", icon: PlaySquare },
+  { id: "all", title: "全部文件", description: "当前知识库中的全部文档", icon: FileGridIcon },
+  { id: "docs", title: "文档", description: "Markdown、PDF、Word、文本", icon: DocumentIcon },
+  { id: "images", title: "图片", description: "图片类资源", icon: ImageFileIcon },
+  { id: "audio", title: "音频", description: "音频类资源", icon: AudioFileIcon },
+  { id: "video", title: "视频", description: "视频类资源", icon: VideoFileIcon },
 ];
 
-export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpenMarketplace, windowControls }: KnowledgeBaseViewProps) {
+export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpenMarketplace, onOpenScheduledTasks, windowControls }: KnowledgeBaseViewProps) {
   const { openPrompt } = usePromptDialog();
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1344,8 +1349,11 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
             >
               <CapabilityIcon size={18} strokeWidth={1.8} />
             </button>
+            <button type="button" className="main-chat-nav__item no-drag" title="定时任务" aria-label="定时任务" onClick={onOpenScheduledTasks}>
+              <Clock3 size={18} strokeWidth={1.8} />
+            </button>
             <button type="button" className="main-chat-nav__item main-chat-nav__item--active no-drag" title="知识库" aria-label="知识库">
-              <FolderOpen size={18} strokeWidth={1.8} />
+              <KnowledgeBaseIcon size={18} strokeWidth={1.8} />
             </button>
           </div>
           <button type="button" className="main-chat-nav__item main-chat-nav__item--bottom no-drag" title="设置" aria-label="设置" onClick={onSettingsOpen}>
@@ -1374,7 +1382,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
         />
 
         <main className="omni-knowledge-main relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-          <header className="drag-region relative z-40 flex shrink-0 flex-col overflow-visible">
+          <header className="omni-workbench-header drag-region relative z-40 flex shrink-0 flex-col overflow-visible">
             {detailView ? (
               <KnowledgeDocumentDetailHeader
                 document={selectedDocument}
@@ -1506,7 +1514,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                                     setIsUploadMenuOpen(false);
                                   }}
                                 >
-                                  <LucideFileText size={15} strokeWidth={1.8} className="text-[var(--omni-app-muted)]" />
+                                  <DocumentIcon size={15} strokeWidth={1.8} className="text-[var(--omni-app-muted)]" />
                                   上传文件
                                 </button>
                                 <button
@@ -1596,7 +1604,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
           />
 
           <div className="omni-knowledge-body-shell flex min-h-0 min-w-0 flex-1 gap-3">
-            <section className="omni-knowledge-content-panel flex min-h-0 min-w-0 flex-1 flex-col">
+            <section className="omni-workbench-content omni-knowledge-content-panel flex min-h-0 min-w-0 flex-1 flex-col">
               <div className="flex min-h-0 flex-1 px-5 pb-4 pt-0">
                 {detailView ? (
                   <div className="no-drag flex min-h-0 w-full flex-1 flex-col">
@@ -1804,7 +1812,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                   <div className="omni-knowledge-collection-settings__capability-card">
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
-                        <LucideFileImage size={16} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--image" />
+                        <ImageFileIcon size={16} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--image" />
                         <strong className="text-sm text-[var(--omni-app-text)]">图片分析</strong>
                       </div>
                       <label className="omni-knowledge-collection-settings__switch">
@@ -1855,7 +1863,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                   <div className="omni-knowledge-collection-settings__capability-card">
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
-                        <Mic size={16} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--audio" />
+                        <AudioFileIcon size={16} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--audio" />
                         <strong className="text-sm text-[var(--omni-app-text)]">音频分析</strong>
                       </div>
                       <label className="omni-knowledge-collection-settings__switch">

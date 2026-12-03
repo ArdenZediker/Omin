@@ -7,6 +7,7 @@ import {
   resolveAgentHostTurnsEnabled,
   resolveChatToolAssembly,
   resolveEnabledToolNames,
+  stripStructuredOutputBlocks,
 } from "./chatRuntimeHelpers";
 import { BUILTIN_TOOL_IDS, DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from "../config/manifests/tools";
 import type { Project } from "../chat/types";
@@ -131,6 +132,22 @@ describe("createStructuredOutputFilter", () => {
     filter.append(" <omni_memory>[]</omni_memory>");
     filter.append(" 不应出现 ");
     expect(filter.getVisibleText()).toBe("前文");
+  });
+});
+
+describe("stripStructuredOutputBlocks", () => {
+  it("从最终回答中剥离附加的隐藏结构块", () => {
+    expect(stripStructuredOutputBlocks("日常问候，已简短回应。\n<omni_summary>{\"title\":\"问候\"}</omni_summary>"))
+      .toBe("日常问候，已简短回应。");
+  });
+
+  it("遇到大小写变化、属性或未闭合结构标签时也隐藏后续内容", () => {
+    expect(stripStructuredOutputBlocks("可见回答<OMNI_MEMORY mode=\"append\">内部数据"))
+      .toBe("可见回答");
+  });
+
+  it("没有结构标签时保持原文", () => {
+    expect(stripStructuredOutputBlocks("普通回答")).toBe("普通回答");
   });
 });
 

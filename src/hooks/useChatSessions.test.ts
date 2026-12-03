@@ -8,6 +8,18 @@ vi.mock("../chat/confirmationGate", () => ({
 }));
 
 describe("useChatSessions", () => {
+  it("creates a session that is immediately available to imperative lookups", () => {
+    const { result } = renderHook(() => useChatSessions({ persist: false }));
+    let sessionId = "";
+
+    act(() => {
+      sessionId = result.current.createSessionFromMessages([]).id;
+      expect(result.current.getChatSessionById(sessionId)).toMatchObject({ id: sessionId, messages: [] });
+    });
+
+    expect(result.current.getChatSessionById(sessionId)).toMatchObject({ id: sessionId, messages: [] });
+  });
+
   it("同一事件内连续调用 updateChatSessionMessages 应基于最新状态链式叠加，而不是相互覆盖", () => {
     const { result } = renderHook(() => useChatSessions({ persist: false }));
 

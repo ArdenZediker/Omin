@@ -193,25 +193,3 @@ export function consumePendingOpenArtifactLine(): number | null {
   pendingOpenArtifactLine = null;
   return line;
 }
-
-/**
- * 把工作区文件登记为「文件」产物（按绝对路径去重）并在右侧产物面板打开，
- * 可携带行号定位（配合 /search_files 命中行点击跳转）。
- */
-export function openWorkspaceFileInArtifacts(opts: {
-  path: string;
-  line?: number;
-  projectId: string;
-  sessionId?: string | null;
-}): Artifact {
-  const existing = loadArtifacts().find((a) => a.type === "file" && a.path === opts.path);
-  const artifact = existing ?? appendArtifact({
-    type: "file",
-    title: opts.path.split(/[\\/]/).pop() || opts.path,
-    path: opts.path,
-    projectId: opts.projectId,
-    sessionId: opts.sessionId ?? null,
-  });
-  requestOpenArtifactInPanel(artifact.id, opts.line);
-  return artifact;
-}

@@ -2,7 +2,6 @@ import type { Project } from "../chat/types";
 import { FolderOpen } from "lucide-react";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 
-/** 会话头像中的气泡图标：圆润消息气泡 + 三个点。 */
 export function SessionAvatarIcon(props: { size?: number; color?: string }) {
   const { size = 12, color = "currentColor" } = props;
   return (
@@ -12,19 +11,13 @@ export function SessionAvatarIcon(props: { size?: number; color?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke={color}
-      strokeWidth={1.8}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path
-        d="M6 5h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-9l-3.5 3v-3H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"
-        fill="currentColor"
-        fillOpacity="0.18"
-      />
-      <circle cx="9.5" cy="11.5" r="1.1" fill={color} stroke="none" />
-      <circle cx="12" cy="11.5" r="1.1" fill={color} stroke="none" />
-      <circle cx="14.5" cy="11.5" r="1.1" fill={color} stroke="none" />
+      <path d="M7 5h10a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4h-7l-5 4v-4a2 2 0 0 1-2-2V9a4 4 0 0 1 4-4Z" />
+      <path d="M8 9h8m-8 4h5" />
     </svg>
   );
 }

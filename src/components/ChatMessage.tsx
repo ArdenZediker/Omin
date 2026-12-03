@@ -12,8 +12,11 @@ import {
 } from "lucide-react";
 import type { ChatAttachment, ChatImage, ChatStep, ChatToolCallResult, Message } from "../adapters/types";
 import type { FileDiff } from "../chat/fileDiff";
+import { getAllLocalCommands } from "../chat/skills";
+import { BUILTIN_SLASH_COMMANDS } from "../chat/builtinCommands";
 import KnowledgeSourceCard from "./knowledge/KnowledgeSourceCard";
 import { renderMarkdown } from "../app/renderMarkdown";
+import { stripStructuredOutputBlocks } from "../hooks/chatRuntimeHelpers";
 import { getToolActionMeta, isFileProducingTool, getFileBadgeLabel, extractToolFilePath, type ChangeEntry } from "../chat/toolActionMap";
 import { countIncompleteToolSteps, isResolvedAsSuccess } from "../chat/stepSettlement";
 import { ExecutionTimeline, formatToolArgs, formatToolResult } from "./ExecutionTimeline";
@@ -57,6 +60,32 @@ export function buildUserMessageSegments(
   return segments;
 }
 
+function splitKnownCommands(content: string, selectedCommand?: string) {
+  const knownCommands = new Set(getAllLocalCommands().map((command) => command.command.toLocaleLowerCase()));
+  for (const command of BUILTIN_SLASH_COMMANDS) {
+    knownCommands.add(command.command.toLocaleLowerCase());
+    for (const alias of command.aliases ?? []) knownCommands.add(alias.toLocaleLowerCase());
+  }
+  if (selectedCommand) knownCommands.add(selectedCommand.toLocaleLowerCase());
+
+  const segments: Array<{ text: string; command: boolean }> = [];
+  const tokenPattern = /(^|[\s,，.。!?！？;；:：、([{"'`“”‘’「」『』【】])\/([^\s,，.。!?！？;；:：、()[\]{}"'`“”‘’「」『』【】]+)/gu;
+  let cursor = 0;
+  for (const match of content.matchAll(tokenPattern)) {
+    const boundary = match[1] ?? "";
+    const token = `/${match[2] ?? ""}`;
+    const start = match.index ?? 0;
+    const tokenStart = start + boundary.length;
+    if (/[A-Za-z][A-Za-z0-9+.-]*:$/.test(content.slice(0, tokenStart))) continue;
+    if (!knownCommands.has(token.toLocaleLowerCase())) continue;
+    if (tokenStart > cursor) segments.push({ text: content.slice(cursor, tokenStart), command: false });
+    segments.push({ text: token, command: true });
+    cursor = tokenStart + token.length;
+  }
+  if (cursor < content.length) segments.push({ text: content.slice(cursor), command: false });
+  return segments.length > 0 ? segments : [{ text: content, command: false }];
+}
+
 interface ChatMessageProps {
   message: Message;
   index: number;
@@ -95,6 +124,7 @@ export default function ChatMessage({
   if (message.role === "tool") return null;
 
   const isUser = message.role === "user";
+  const visibleProjectContent = isUser ? message.content : stripStructuredOutputBlocks(message.content);
   const [editValue, setEditValue] = useState(message.content);
   // 编辑态下附件的可变副本：用户可删除旧附件，也可在文本框粘贴新文件/图片，
   // 提交时随 onSubmitEdit 回传，覆盖原消息的 images / attachments。
@@ -442,7 +472,7 @@ export default function ChatMessage({
               )}
               {message.selectedMode && (
                 <div
-                  className="message-user-context message-user-context--mode"
+                  className={`message-user-context message-user-context--mode message-user-context--${message.selectedMode.kind}`}
                   title={`本轮使用${message.selectedMode.kind === "skill" ? "技能" : "工具"}：${message.selectedMode.name}`}
                 >
                   <span className="message-user-context__icon message-user-context__command">/</span>
@@ -452,11 +482,17 @@ export default function ChatMessage({
               )}
             </div>
           )}
-          {userSegments.map((segment, segmentIndex) => segment.kind === "text" ? (
-            <div key={`text-${segmentIndex}`} className="message-user-text whitespace-pre-wrap break-words">
-              {segment.text}
-            </div>
-          ) : null)}
+          {userSegments.map((segment, segmentIndex) => {
+            if (segment.kind !== "text") return null;
+            const commandSegments = splitKnownCommands(segment.text, message.selectedMode?.command);
+            return (
+              <div key={`text-${segmentIndex}`} className="message-user-text whitespace-pre-wrap break-words">
+                {commandSegments.map((part, partIndex) => part.command
+                  ? <span key={`command-${partIndex}`} className="message-user-command-token">{part.text}</span>
+                  : <span key={`text-${partIndex}`}>{part.text}</span>)}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="message-project max-w-[95%] text-sm markdown-body">
@@ -469,8 +505,8 @@ export default function ChatMessage({
             turnDurationMs={message.turnUsage?.turnDurationMs ?? message.turnUsage?.modelDurationMs}
             onOpenFileLocation={onOpenFileLocation}
           />
-          <div className={isStreaming && message.content.trim() ? "cursor-blink" : ""}>
-            {renderMarkdown(message.content)}
+          <div className={isStreaming && visibleProjectContent.trim() ? "cursor-blink" : ""}>
+            {renderMarkdown(visibleProjectContent)}
           </div>
           {knowledgeSources.length || documentInventory ? (
             <section className="message-knowledge-sources">

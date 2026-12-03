@@ -2316,7 +2316,7 @@ body:has(.compact-menu-window),
   box-shadow: none !important;
 }
 
-:root[data-omni-theme="light"] .drag-region {
+:root[data-omni-theme="light"] .drag-region:not(.omni-workbench-header) {
   background: transparent;
   border-bottom: 0;
 }

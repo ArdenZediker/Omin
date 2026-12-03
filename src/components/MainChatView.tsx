@@ -13,6 +13,7 @@ import {
   ArrowDown,
   Cable,
   Clock,
+  Clock3,
   FolderOpen,
   LayoutTemplate,
   MessageSquare,
@@ -42,7 +43,7 @@ import { buildChatTools } from "../hooks/chatRuntimeHelpers";
 import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatalog";
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
-import { CapabilityIcon, ExpertIcon, ExpertTeamIcon, SkillIcon } from "./icons/OmniIcons";
+import { CapabilityIcon, ExpertIcon, ExpertTeamIcon, KnowledgeBaseIcon, SkillIcon } from "./icons/OmniIcons";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
@@ -53,8 +54,11 @@ import type {
   ChatSendOptions,
   ChatSession,
 } from "../chat/types";
+import type { ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
+import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
+import { openArtifactPath } from "./ArtifactCards";
 import type { ChangeEntry } from "../chat/toolActionMap";
 import {
   ARTIFACTS_CHANGED_EVENT,
@@ -63,7 +67,6 @@ import {
   notifyArtifactsChanged,
   NO_PROJECT_ARTIFACT_KEY,
   OPEN_ARTIFACT_EVENT,
-  openWorkspaceFileInArtifacts,
 } from "../chat/artifacts";
 import type { EmptyChatStarter } from "../app/constants";
 import type { TaskExecutionResult } from "../chat/taskTypes";
@@ -120,7 +123,7 @@ type SessionGroup = {
   sessions: ChatSession[];
 };
 
-type SidePanelTab = "history" | "artifacts" | "changes";
+type SidePanelTab = "history" | "artifacts" | "changes" | "runs";
 
 type ProjectDeleteConfirmState = {
   projectId: string;
@@ -301,6 +304,11 @@ type MainChatViewProps = {
   /** 悬浮胶囊删除当前会话绑定的专家；只清绑定，不删除对话记录。 */
   onUnbindSessionExpert?: () => void;
   onOpenKnowledge: () => void;
+  onOpenScheduledTasks: () => void;
+  scheduledTasks?: ScheduledTaskRecord[];
+  scheduledRunHistory?: ScheduleHistoryEntry[];
+  scheduledRunSessionIds?: string[];
+  scheduledRunSessionTasks?: Record<string, { taskId: string; source: "scheduled" | "manual"; scheduledAt: number }>;
   openMarketplace?: boolean;
   onMarketplaceChange?: (open: boolean) => void;
   /** 跳转到对话框并预填草稿（如「创建专家」入口）。 */
@@ -370,6 +378,11 @@ export default function MainChatView({
   onUnbindSessionExpert,
   onJumpToChat,
   onOpenKnowledge,
+  onOpenScheduledTasks,
+  scheduledTasks = [],
+  scheduledRunHistory = [],
+  scheduledRunSessionIds = [],
+  scheduledRunSessionTasks = {},
   openMarketplace,
   onMarketplaceChange,
 }: MainChatViewProps) {
@@ -517,10 +530,11 @@ export default function MainChatView({
       window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpenArtifact);
   }, []);
 
-  // 点击 /search_files 命中行：相对路径落工作区根解析为绝对路径，
-  // 登记/复用「文件」产物并在右侧产物面板打开、滚动定位到行号。
+  // 点击 /search_files 命中行：解析为绝对路径后直接用系统默认应用打开。
+  // 过程资料不属于产物，不再登记到产物面板。
   const handleOpenFileLocation = useCallback(
     (rawPath: string, line: number) => {
+      void line;
       const isAbsolute =
         /^[a-zA-Z]:[\\/]/.test(rawPath) ||
         rawPath.startsWith("/") ||
@@ -534,29 +548,20 @@ export default function MainChatView({
         : workspace
           ? `${workspace}/${rawPath.replace(/^[\\/]+/, "")}`
           : rawPath;
-      openWorkspaceFileInArtifacts({
-        path: absolute,
-        line,
-        projectId: activeProject?.id ?? NO_PROJECT_ARTIFACT_KEY,
-        sessionId: activeChatId,
-      });
+      void openArtifactPath(absolute);
     },
-    [activeProject, activeChatId],
+    [],
   );
 
   // 「变更」面板当前展示的条目：由消息内「查看所有变更」按钮把该条消息的工具步骤汇总传上来（非 git，任务级文件改动清单）。
   const [changesEntries, setChangesEntries] = useState<ChangeEntry[]>([]);
 
-  // 点击消息中的文件附件：登记/复用「文件」产物并在右侧产物面板打开。
+  // 点击消息中的文件附件：直接用系统默认应用打开；附件是输入资料，不是产物。
   const handleOpenAttachment = useCallback(
     (path: string) => {
-      openWorkspaceFileInArtifacts({
-        path,
-        projectId: activeProject?.id ?? NO_PROJECT_ARTIFACT_KEY,
-        sessionId: activeChatId,
-      });
+      void openArtifactPath(path);
     },
-    [activeProject, activeChatId],
+    [],
   );
 
   // 一级 kind 切换时把 source 重置到该 kind 的默认视图（与 Marketplace 内部
@@ -882,21 +887,28 @@ export default function MainChatView({
       `${project.title} ${project.description}`,
     ).includes(normalizedProjectSearchQuery);
   });
+  const scheduledRunSessionIdSet = useMemo(
+    () => new Set([
+      ...scheduledRunSessionIds,
+      ...scheduledRunHistory.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []),
+    ]),
+    [scheduledRunHistory, scheduledRunSessionIds],
+  );
   const standaloneSessions = useMemo(
     () =>
       [...chatSessions]
-        .filter((session) => session.projectId === DEFAULT_PROJECT_ID)
+        .filter((session) => session.projectId === DEFAULT_PROJECT_ID && !scheduledRunSessionIdSet.has(session.id))
         .sort(
           (a, b) =>
             Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
             b.updatedAt - a.updatedAt,
         ),
-    [chatSessions],
+    [chatSessions, scheduledRunSessionIdSet],
   );
   const sessionsByProject = useMemo(() => {
     const map = new Map<string, ChatSession[]>();
     for (const session of chatSessions) {
-      if (session.projectId === DEFAULT_PROJECT_ID) continue;
+      if (session.projectId === DEFAULT_PROJECT_ID || scheduledRunSessionIdSet.has(session.id)) continue;
       const list = map.get(session.projectId) ?? [];
       list.push(session);
       map.set(session.projectId, list);
@@ -909,7 +921,7 @@ export default function MainChatView({
       );
     }
     return map;
-  }, [chatSessions]);
+  }, [chatSessions, scheduledRunSessionIdSet]);
   const formatSessionTime = (updatedAt: number): string => {
     const diff = Date.now() - updatedAt;
     const minute = 60 * 1000;
@@ -1131,6 +1143,21 @@ export default function MainChatView({
       }) as CSSProperties,
     [topicPanelWidth],
   );
+
+  const activeScheduledRun = useMemo(() => {
+    if (!activeChatId) return null;
+    const runEntry = scheduledRunHistory.find((entry) => entry.sessionId === activeChatId);
+    const taskId = runEntry?.taskId
+      ?? scheduledRunSessionTasks[activeChatId]?.taskId
+      ?? scheduledTasks.find((task) => task.sessionId === activeChatId)?.id
+      ?? null;
+    const task = taskId ? scheduledTasks.find((item) => item.id === taskId) ?? null : null;
+    return { taskId, task, runEntry };
+  }, [activeChatId, scheduledRunHistory, scheduledRunSessionTasks, scheduledTasks]);
+
+  useEffect(() => {
+    if (activeScheduledRun?.task) setSidePanelTab("runs");
+  }, [activeScheduledRun?.task?.id, activeChatId]);
 
   useEffect(() => {
     isMessagesAtBottomRef.current = isMessagesAtBottom;
@@ -1488,11 +1515,20 @@ export default function MainChatView({
           <button
             type="button"
             className="main-chat-nav__item no-drag"
+            title="定时任务"
+            aria-label="定时任务"
+            onClick={onOpenScheduledTasks}
+          >
+            <Clock3 size={18} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            className="main-chat-nav__item no-drag"
             title="知识"
             aria-label="知识"
             onClick={onOpenKnowledge}
           >
-            <FolderOpen size={18} strokeWidth={1.8} />
+            <KnowledgeBaseIcon size={18} strokeWidth={1.8} />
           </button>
         </div>
         <button
@@ -2267,7 +2303,7 @@ export default function MainChatView({
           </div>
         )}
         <header className="main-chat-header drag-region">
-          <div className="main-chat-toolbar">
+          <div className="omni-workbench-header main-chat-toolbar">
             <div className="main-chat-toolbar__session main-chat-toolbar__session--hero">
               <div className="main-chat-toolbar__project main-chat-toolbar__project--single-line">
                 <button
@@ -2307,6 +2343,7 @@ export default function MainChatView({
                     </div>
                     <div className="main-chat-toolbar__project-copy main-chat-toolbar__project-copy--single-line">
                       <strong>{currentTopicTitle}</strong>
+                      {activeScheduledRun?.task ? <span className="main-chat-toolbar__schedule-badge">定时任务</span> : null}
                     </div>
                   </>
                 )}
@@ -2480,6 +2517,16 @@ export default function MainChatView({
                             : "你可以直接输入问题，也可以从下方选择一个起点。后续任务、工具和技能会默认归属当前项目。"}
                         </p>
                       </div>
+                      {isEmptyGuideCompact && (
+                        <button
+                          type="button"
+                          className="empty-chat-state__secondary"
+                          onClick={() => updateEmptyGuideCompact(false)}
+                          aria-expanded="false"
+                        >
+                          展开推荐方式
+                        </button>
+                      )}
                       {!isEmptyGuideCompact && (
                         <>
                           <div className="empty-chat-state__subhead">
@@ -2491,11 +2538,13 @@ export default function MainChatView({
                               onClick={() =>
                                 updateEmptyGuideCompact(!isEmptyGuideCompact)
                               }
+                              aria-expanded="true"
+                              aria-controls="empty-chat-starter-list"
                             >
                               收起
                             </button>
                           </div>
-                          <div className="empty-chat-state__cards">
+                          <div className="empty-chat-state__cards" id="empty-chat-starter-list">
                             {recommendedStarters.map((starter) => (
                               <button
                                 key={starter.title}
@@ -2649,6 +2698,15 @@ export default function MainChatView({
       <aside className="chat-topic-panel">
         <div className="chat-topic-panel__body">
           <div className="chat-topic-panel__tabs">
+            {activeScheduledRun?.task ? (
+              <button
+                type="button"
+                className={`chat-topic-panel__tab ${sidePanelTab === "runs" ? "chat-topic-panel__tab--active" : ""}`}
+                onClick={() => setSidePanelTab("runs")}
+              >
+                <span>运行记录</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className={`chat-topic-panel__tab ${sidePanelTab === "artifacts" ? "chat-topic-panel__tab--active" : ""}`}
@@ -2766,6 +2824,73 @@ export default function MainChatView({
               }}
             />
           ) : null}
+
+          {sidePanelTab === "runs" && activeScheduledRun?.task ? (() => {
+            const task = activeScheduledRun.task;
+            const runs = scheduledRunHistory
+              .filter((entry) => entry.taskId === task.id)
+              .sort((a, b) => b.occurredAt - a.occurredAt);
+            const currentRun = activeChatId ? scheduledRunSessionTasks[activeChatId] : undefined;
+            const currentRunPersisted = runs.some((entry) => entry.sessionId === activeChatId);
+            if (currentRun && !currentRunPersisted && activeChatId) {
+              runs.unshift({
+                version: 1,
+                id: `active:${activeChatId}`,
+                taskId: currentRun.taskId,
+                scheduledAt: currentRun.scheduledAt,
+                occurredAt: currentRun.scheduledAt,
+                status: loadingSessionIds.includes(activeChatId) ? "claimed" : "delivered",
+                source: currentRun.source,
+                sessionId: activeChatId,
+              });
+            }
+            return (
+              <div className="chat-topic-panel__section">
+                <div className="chat-topic-panel__section-title">
+                  <Clock size={13} strokeWidth={1.8} />
+                  <span>{task.title} · 运行记录</span>
+                  <span className="chat-topic-panel__section-count">{runs.length}</span>
+                </div>
+                {runs.length === 0 ? (
+                  <div className="chat-topic-panel__empty">任务还没有运行记录</div>
+                ) : (
+                  <div className="chat-topic-panel__list scheduled-run-list">
+                    {runs.map((entry) => {
+                      const runSession = entry.sessionId ? chatSessions.find((session) => session.id === entry.sessionId) : null;
+                      const firstProjectReply = runSession?.messages.find((message) => message.role === "project");
+                      const reply = entry.summary ?? firstProjectReply?.content ?? entry.message ?? task.prompt;
+                      const canOpen = Boolean(entry.sessionId && chatSessions.some((session) => session.id === entry.sessionId));
+                      const statusLabel = entry.status === "delivered" ? "已完成"
+                        : entry.status === "failed" ? "失败"
+                        : entry.status === "claimed" ? "处理中"
+                        : entry.status === "unknown" ? "待确认" : "已触发";
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          className={`chat-topic-panel__item scheduled-run-item${canOpen ? "" : " is-disabled"}`}
+                          disabled={!canOpen}
+                          onClick={() => {
+                            if (entry.sessionId) onSelectChat(entry.sessionId);
+                          }}
+                          title={canOpen ? `打开 ${entry.source === "manual" ? "手动" : "定时"}运行会话` : "旧记录未关联独立会话"}
+                        >
+                          <Clock3 size={13} strokeWidth={1.8} className="chat-topic-panel__item-icon" />
+                          <span className="chat-topic-panel__item-copy">
+                            <span className="chat-topic-panel__item-title scheduled-run-item__time">
+                              {new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(entry.occurredAt)}
+                              <em>{entry.source === "manual" ? "手动" : "定时"} · {statusLabel}</em>
+                            </span>
+                            <span className="chat-topic-panel__item-meta">{truncateQuestionPreview(reply, 52)}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })() : null}
         </div>
       </aside>
         </div>

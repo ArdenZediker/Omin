@@ -1,5 +1,10 @@
 import type { ExpertProfile, PluginManifest } from "./types";
 
+export function getExpertCapabilityLabel(manifest?: Pick<PluginManifest, "name" | "description" | "expertProfile"> | null, fallbackName = "") {
+  const role = manifest?.expertProfile?.role?.trim().split(/\r?\n/, 1)[0];
+  return manifest?.description?.trim() || role || manifest?.name || fallbackName;
+}
+
 /** 将 DSH 专家的结构化资料编译为 Omni 运行时使用的角色提示词。 */
 export function compileExpertTemplatePrompt(name: string, profile: ExpertProfile): string {
   const examples = profile.examples.length > 0

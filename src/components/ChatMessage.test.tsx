@@ -176,7 +176,7 @@ describe("ChatMessage", () => {
       <ChatMessage
         message={{
           role: "user",
-          content: "UI UX Pro Max GitHub 你好",
+          content: "/目标 /summarize UI UX Pro Max GitHub 你好",
           attachments: [{ path: "D:/docs/spec.pdf", name: "spec.pdf", size: 1024 }],
           images: [{ src: "data:image/png;base64,AAAA", name: "screen.png" }],
           selectedKnowledgeCollection: { id: "collection-product", name: "产品知识库" },
@@ -199,8 +199,11 @@ describe("ChatMessage", () => {
     expect(messageText.querySelector(".message-user-context")).toBeNull();
     expect(bubble.querySelector(".message-user-context--expert")).toHaveTextContent("写作专家");
     expect(bubble.querySelector(".message-user-context--mode")).toHaveTextContent("内容总结");
+    expect(bubble.querySelectorAll(".message-user-command-token")).toHaveLength(2);
+    expect(bubble.querySelectorAll(".message-user-command-token")[0]).toHaveTextContent("/目标");
+    expect(bubble.querySelectorAll(".message-user-command-token")[1]).toHaveTextContent("/summarize");
     expect(bubble.querySelector(".message-user-media-label")).toHaveTextContent("附件");
-    expect(messageText).toHaveTextContent("UI UX Pro Max GitHub 你好");
+    expect(messageText).toHaveTextContent("/目标 /summarize UI UX Pro Max GitHub 你好");
   });
 
   it("工具结果消息不单独渲染（已合并到 assistant 的思考块）", () => {

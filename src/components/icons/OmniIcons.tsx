@@ -92,6 +92,57 @@ export const ReasoningIcon = createOmniIcon("Reasoning", "Reasoning", (
   </>
 ));
 
+/** 全部文件：四个对齐的文件格，缩小时仍能区分内容总览。 */
+export const FileGridIcon = createOmniIcon("FileGrid", "All files", (
+  <>
+    <rect x="4" y="4" width="7" height="7" rx="1.5" />
+    <rect x="13" y="4" width="7" height="7" rx="1.5" />
+    <rect x="4" y="13" width="7" height="7" rx="1.5" />
+    <rect x="13" y="13" width="7" height="7" rx="1.5" />
+  </>
+));
+
+/** 文档：折角纸页与正文线，避免小尺寸下图形挤成一团。 */
+export const DocumentIcon = createOmniIcon("Document", "Document", (
+  <>
+    <path d="M7 3.8h7l4 4v12.4H7a2 2 0 0 1-2-2V5.8a2 2 0 0 1 2-2Z" />
+    <path d="M14 4v4h4M8.5 12h6M8.5 15.5h6" />
+  </>
+));
+
+/** 图片：相片画框配日光和山线。 */
+export const ImageFileIcon = createOmniIcon("ImageFile", "Image", (
+  <>
+    <rect x="3.8" y="4.5" width="16.4" height="15" rx="2.8" />
+    <circle cx="9" cy="9.5" r="1.5" />
+    <path d="m5.8 17 4.5-4.5 2.7 2.5 2.1-2 3.2 3.5" />
+  </>
+));
+
+/** 音频：独立声道与波形，避免只用麦克风表示内容文件。 */
+export const AudioFileIcon = createOmniIcon("AudioFile", "Audio", (
+  <>
+    <rect x="4" y="3.8" width="16" height="16.4" rx="3" />
+    <path d="M8 12v.1m2-2.5v5m2-7v9m2-7v5m2-2.5v.1" />
+  </>
+));
+
+/** 视频：胶片画框与播放符号组合。 */
+export const VideoFileIcon = createOmniIcon("VideoFile", "Video", (
+  <>
+    <rect x="3.8" y="4.5" width="16.4" height="15" rx="2.8" />
+    <path d="m10 8.8 5.3 3.2-5.3 3.2z" />
+  </>
+));
+
+/** 知识库：摊开的双页书，与用户提供的参考图保持一致。 */
+export const KnowledgeBaseIcon = createOmniIcon("KnowledgeBase", "Knowledge base", (
+  <>
+    <path d="M12 7v14M3 18V5a2 2 0 0 1 2-2c4 0 7 2 7 4 0-2 3-4 7-4a2 2 0 0 1 2 2v13" />
+    <path d="M3 18a2 2 0 0 1 2-2c4 0 7 2 7 5 0-3 3-5 7-5a2 2 0 0 1 2 2" />
+  </>
+));
+
 /** 窗口最小化：底部短横线，保持窗口控制语义。 */
 export const WindowMinimizeIcon = createOmniIcon("WindowMinimize", "Minimize window", (
   <path d="M7 16.5h10" />

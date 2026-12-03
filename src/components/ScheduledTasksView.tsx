@@ -1,0 +1,533 @@
+import { useMemo, useRef, useState } from "react";
+import {
+  ChevronDown, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Search, Settings, Trash2, X,
+} from "lucide-react";
+import type { ScheduledTaskRecord } from "../chat/types";
+import { parseCron } from "../hooks/scheduledTaskCron";
+import type { ScheduleDeliveryRecord, ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
+import type { ScheduleIssue } from "../hooks/useScheduledTasks";
+import { useDialogFocus } from "../hooks/useDialogFocus";
+import { requestConfirmation } from "../chat/confirmationGate";
+import { omniIconSrc } from "../app/constants";
+import ModelSelector from "./ModelSelector";
+import PermissionModeSelector from "./PermissionModeSelector";
+import { CapabilityIcon, KnowledgeBaseIcon } from "./icons/OmniIcons";
+
+type Props = {
+  tasks: ScheduledTaskRecord[];
+  deliveries: Record<string, ScheduleDeliveryRecord>;
+  runningTaskIds: string[];
+  history: ScheduleHistoryEntry[];
+  issues: Record<string, ScheduleIssue>;
+  onRetry: (taskId: string) => void;
+  /** 立即运行一次指定任务，不等待下一个计划时间。 */
+  onRunNow: (taskId: string) => void;
+  onDeleteTaskRecords: (taskId: string) => Promise<void>;
+  onTasksChange: (update: (current: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void;
+  onBackToChat: () => void;
+  /** 回聊天并预填对话式创建指令；空值时只保留模板创建入口。 */
+  onJumpToChat?: (text: string) => void;
+  onOpenKnowledge: () => void;
+  onOpenRunSession?: (sessionId: string) => void;
+  onOpenMarketplace: () => void;
+  onSettingsOpen: () => void;
+  windowControls?: React.ReactNode;
+  /** 确认创建后回聊天：新建会话并返回会话 id，供任务投递绑定。 */
+  onCreateChatSession?: (input: { title: string; prompt: string }) => string | null;
+  /** 当前会话执行模型；弹窗内可临时切换，保存的任务触发时使用该模型链路。 */
+  currentModel?: string | null;
+  onModelChange?: (modelId: string) => void;
+};
+
+type Filter = "all" | "enabled" | "paused";
+type Section = "tasks" | "history";
+type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
+const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
+type ScheduleInterval = "once" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
+const INTERVAL_OPTIONS: { value: ScheduleInterval; label: string }[] = [
+  { value: "once", label: "单次" },
+  { value: "daily", label: "每天" },
+  { value: "weekly", label: "每周" },
+  { value: "biweekly", label: "每双周" },
+  { value: "monthly", label: "每月" },
+  { value: "yearly", label: "每年" },
+];
+const TASK_TEMPLATES = [
+  { title: "每日 AI 新闻推送", description: "关注当天 AI 领域的重要动态，侧重 AI coding 与具身智能进展，筛选 3-5 条有价值的信息，简要说明事件内容及值得关注的原因。", cron: "0 9 * * *" },
+  { title: "每日 5 个英语单词", description: "每天推荐 5 个高频实用英语单词，包含词义、音标、例句与记忆提示。", cron: "0 8 * * *" },
+  { title: "每日儿童睡前故事", description: "生成 3-5 分钟可读的温和睡前故事，情节完整，篇幅简短。", cron: "0 21 * * *" },
+  { title: "每周工作报告", description: "每周五汇总本周进展，输出关键变更、风险与待关注事项。", cron: "0 17 * * 5" },
+  { title: "经典电影推荐", description: "推荐一部高分经典电影，简要介绍剧情梗概、亮点与推荐理由。", cron: "0 20 * * 6" },
+  { title: "历史上的今天", description: "从科技、电影、音乐等领域挑选一件今天发生过的有趣事件，做 200-300 字介绍。", cron: "0 10 * * *" },
+  { title: "每日一个为什么", description: "每天抛出一个有趣问题，先提问再解答，语气轻松，通俗易懂。", cron: "0 12 * * *" },
+  { title: "父母联系提醒", description: "每周日 10:00 提醒你给家人打电话或发消息，简单问候近况。", cron: "0 10 * * 0" },
+  { title: "体检预约提醒", description: "在指定时间提醒你确认体检时间、准备证件，并注意空腹等事项。", cron: "0 7 * * *" },
+  { title: "面试准备提醒", description: "工作日每 2 小时提醒你复习大模型面试内容，并生成 3 个模拟问题。", cron: "0 9-17/2 * * 1-5" },
+  { title: "会议前准备", description: "在会议开始前提醒你整理议题、目标、待确认问题和关键结论。", cron: "0 9 * * 1-5" },
+  { title: "可爱萌宠手机壁纸", description: "随机从 7 种不同风格中挑选一种，为你生成一张 9:16 竖版高清萌宠壁纸。", cron: "0 9 * * *" },
+] as const;
+function describeCron(cron: string) {
+  const WEEK_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const time = (minute: string, hour: string) => `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+  const match = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) (\d{1,2}) \*$/.exec(cron);
+  if (match) {
+    const [, minute, hour, day, month] = match;
+    return `每年 ${month.padStart(2, "0")}-${day.padStart(2, "0")} ${time(minute, hour)}`;
+  }
+  const standard = /^(\S+) (\S+) (\S+) (\S+) (\S+)$/.exec(cron);
+  if (standard) {
+    const [, minute, hour, day, month, week] = standard;
+    if (minute === "0" && hour === "*" && day === "*" && month === "*" && week === "*") return "每小时";
+    if (/^\d{1,2}$/.test(minute) && /^\d{1,2}$/.test(hour) && day === "*" && month === "*" && week === "*") {
+      return `每天 ${time(minute, hour)}`;
+    }
+    if (/^\d{1,2}$/.test(minute) && /^\d{1,2}$/.test(hour) && day === "*" && month === "*" && week !== "*") {
+      const days = week.split(",").map((item) => {
+        const value = Number(item);
+        return WEEK_LABELS[value] ?? item;
+      }).join("、");
+      return `每周${days} ${time(minute, hour)}`;
+    }
+    if (/^\d{1,2}$/.test(minute) && /^\d{1,2}$/.test(hour) && day !== "*" && month === "*" && week === "*") {
+      return `每月 ${day.padStart(2, "0")} 日 ${time(minute, hour)}`;
+    }
+    if (minute.startsWith("*/")) return `每 ${minute.slice(2)} 分钟`;
+    if (hour.startsWith("*/") && minute === "0") return `每 ${hour.slice(2)} 小时`;
+    if (/^\d{1,2}$/.test(minute) && /^\d{1,2}$/.test(hour) && day === "*" && month === "*" && week === "1-5") {
+      return `工作日 ${time(minute, hour)}`;
+    }
+  }
+  try { parseCron(cron); return `自定义 ${cron}`; }
+  catch { return `无效计划 · ${cron}`; }
+}
+
+function formatTime(value?: number | null) {
+  if (value == null) return "尚未触发";
+  return new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(value);
+}
+
+function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord, issue?: ScheduleIssue) {
+  if (!task.enabled) return { label: "已暂停", tone: "muted" };
+  if (issue || delivery?.status === "failed" || delivery?.status === "unknown" || delivery?.status === "claimed") {
+    return { label: delivery?.status === "claimed" ? "结果待确认" : "投递异常", tone: "warning" };
+  }
+  return { label: "运行中", tone: "active" };
+}
+
+export default function ScheduledTasksView({
+  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, onModelChange,
+  onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
+  onOpenRunSession,
+}: Props) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [section, setSection] = useState<Section>("tasks");
+  const [historyTaskId, setHistoryTaskId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<ScheduledTaskRecord | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [interval, setInterval] = useState<ScheduleInterval>("daily");
+  const [runTime, setRunTime] = useState("09:00");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLElement | null>(null);
+  useDialogFocus(dialogRef, creating);
+
+  const filteredTasks = useMemo(() => tasks.filter((task) => {
+    if (filter === "enabled" && !task.enabled) return false;
+    if (filter === "paused" && task.enabled) return false;
+    const text = `${task.title} ${task.prompt} ${task.cron}`.toLocaleLowerCase();
+    return text.includes(query.trim().toLocaleLowerCase());
+  }), [tasks, filter, query]);
+
+  const historyEntries = useMemo(() => history
+    .map((entry) => ({ entry, task: tasks.find((item) => item.id === entry.taskId) }))
+    .filter((item): item is { entry: ScheduleHistoryEntry; task: ScheduledTaskRecord } => !!item.task)
+    .filter(({ entry }) => historyTaskId === null || entry.taskId === historyTaskId)
+    .filter(({ entry, task }) => `${task.title} ${task.prompt} ${entry.message ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+    .sort((a, b) => b.entry.occurredAt - a.entry.occurredAt),
+  [history, tasks, historyTaskId, query]);
+
+  const openTaskHistory = (taskId: string) => {
+    setHistoryTaskId(taskId);
+    setQuery("");
+    setSection("history");
+  };
+
+  const openCreate = () => {
+    setEditing(null);
+    setDraft(EMPTY_DRAFT);
+    setError("");
+    setCreating(true);
+    setCreateMenuOpen(false);
+  };
+  const openTemplates = () => {
+    setCreateMenuOpen(false);
+    setTemplatePickerOpen(true);
+  };
+  const applyTemplate = (template: typeof TASK_TEMPLATES[number]) => {
+    setEditing(null);
+    const timeMatch = /^(\d{1,2}) (\d{1,2}) /.exec(template.cron);
+    const nextTime = timeMatch ? `${timeMatch[2].padStart(2, "0")}:${timeMatch[1].padStart(2, "0")}` : "09:00";
+    setInterval("daily");
+    setRunTime(nextTime);
+    setExpiresAt("");
+    setDraft({ ...EMPTY_DRAFT, title: template.title, prompt: template.description, cron: template.cron });
+    setError("");
+    setTemplatePickerOpen(false);
+    setCreating(true);
+  };
+  const createFromChat = () => {
+    setCreateMenuOpen(false);
+    onJumpToChat?.(
+      "/save_scheduled_task 帮我创建一个定时任务。任务内容：[描述要做什么]。执行频率：[例如每天上午 9 点]。投递方式：系统通知/主窗口/指定会话。确认前请先复述我需要的任务计划。"
+    );
+    onBackToChat();
+  };
+  const openEdit = (task: ScheduledTaskRecord) => {
+    setEditing(task);
+    const cronMatch = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(task.cron);
+    setInterval(cronMatch ? "daily" : "daily");
+    setRunTime(cronMatch ? `${cronMatch[2].padStart(2, "0")}:${cronMatch[1].padStart(2, "0")}` : "09:00");
+    setExpiresAt(task.expiresAt ? new Date(task.expiresAt).toISOString().slice(0, 10) : "");
+    setDraft({ title: task.title, prompt: task.prompt, cron: task.cron });
+    setError("");
+    setCreating(true);
+    setMenuTaskId(null);
+  };
+  const closeEditor = () => {
+    setCreating(false);
+    setEditing(null);
+    setError("");
+    setTemplatePickerOpen(false);
+    setInterval("daily");
+    setRunTime("09:00");
+    setExpiresAt("");
+  };
+
+  const saveTask = () => {
+    const title = draft.title.trim();
+    const prompt = draft.prompt.trim();
+    if (!title || !prompt) { setError("请填写任务名称和提醒内容。"); return; }
+    const [hourText, minuteText] = runTime.split(":");
+    const hour = Number(hourText);
+    const minute = Number(minuteText);
+    let cron = `${minute} ${hour} * * *`;
+    let taskExpiresAt: number | null = null;
+    try {
+      if (interval === "weekly") {
+        const next = new Date();
+        const daysAhead = (1 - next.getDay() + 7) % 7 || 7;
+        next.setDate(next.getDate() + daysAhead);
+        cron = `${minute} ${hour} * * ${next.getDay()}`;
+      } else if (interval === "monthly") {
+        cron = `${minute} ${hour} ${new Date().getDate()} * *`;
+      } else if (interval === "yearly") {
+        const now = new Date();
+        cron = `${minute} ${hour} ${now.getDate()} ${now.getMonth() + 1} *`;
+      }
+      if (expiresAt) {
+        const parsed = new Date(`${expiresAt}T${runTime}:00`);
+        if (Number.isNaN(parsed.getTime())) throw new Error("有效期日期无效。");
+        taskExpiresAt = parsed.getTime() + 60_000;
+      }
+      parseCron(cron);
+    }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Cron 表达式无效。"); return; }
+    let sessionId = editing?.sessionId ?? null;
+    if (!editing && onCreateChatSession) {
+      sessionId = onCreateChatSession({ title, prompt });
+      if (!sessionId) { setError("任务会话创建失败，请稍后重试。"); return; }
+    }
+    const now = Date.now();
+    const value: ScheduledTaskRecord = {
+      id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
+      sessionId,
+      enabled: editing?.enabled ?? true, expiresAt: taskExpiresAt, lastRunAt: editing?.lastRunAt ?? null,
+      createdAt: editing?.createdAt ?? now, updatedAt: now,
+    };
+    onTasksChange((current) => editing
+      ? current.map((task) => task.id === editing.id ? value : task)
+      : [value, ...current]);
+    closeEditor();
+  };
+
+  const confirmDelete = async (task: ScheduledTaskRecord) => {
+    const taskRuns = history.filter((entry) => entry.taskId === task.id);
+    const runSessionCount = new Set([
+      ...(task.sessionId ? [task.sessionId] : []),
+      ...taskRuns.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []),
+    ]).size;
+    const approved = await requestConfirmation({
+      source: "ui:delete_scheduled_task",
+      title: "删除定时任务",
+      summary: `从本机删除这项提醒计划及其 ${taskRuns.length} 条运行记录、${runSessionCount} 个运行会话。`,
+      riskLevel: "destructive",
+      details: [
+        { label: "任务名称", value: task.title },
+        { label: "运行记录", value: `${taskRuns.length} 条` },
+        { label: "运行会话", value: `${runSessionCount} 个` },
+      ],
+      targets: [task.title],
+      warning: "删除后任务、运行记录和关联运行会话都无法恢复。",
+      confirmLabel: "确认删除",
+    });
+    if (!approved) return;
+    try {
+      await onDeleteTaskRecords(task.id);
+      onTasksChange((current) => current.filter((item) => item.id !== task.id));
+      setMenuTaskId(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "删除任务记录失败，请重试。");
+    }
+  };
+
+  return (
+    <div className="scheduled-task-root flex h-full min-h-0 flex-col text-[var(--omni-app-text)]">
+      <div className="scheduled-task-layout flex min-h-0 flex-1">
+        <aside className="main-chat-nav">
+          <button type="button" className="main-chat-nav__brand no-drag" title="Omni" aria-label="Omni">
+            <img src="/omni-mark.svg" alt="" className="omni-knowledge-brand-icon" />
+          </button>
+          <div className="main-chat-nav__items">
+            <button type="button" className="main-chat-nav__item no-drag" title="聊天" aria-label="聊天" onClick={onBackToChat}><MessageSquare size={18} strokeWidth={1.8} /></button>
+            <button type="button" className="main-chat-nav__item no-drag" title="扩展中心" aria-label="扩展中心" onClick={onOpenMarketplace}><CapabilityIcon size={18} strokeWidth={1.8} /></button>
+            <button type="button" className="main-chat-nav__item main-chat-nav__item--active no-drag" title="定时任务" aria-label="定时任务" aria-current="page"><Clock3 size={18} strokeWidth={1.8} /></button>
+            <button type="button" className="main-chat-nav__item no-drag" title="知识库" aria-label="知识库" onClick={onOpenKnowledge}><KnowledgeBaseIcon size={18} strokeWidth={1.8} /></button>
+          </div>
+          <button type="button" className="main-chat-nav__item main-chat-nav__item--bottom no-drag" title="设置" aria-label="设置" onClick={onSettingsOpen}><Settings size={18} strokeWidth={1.8} /></button>
+        </aside>
+
+        <aside className="scheduled-task-nav" aria-label="定时任务菜单">
+          <div className="scheduled-task-nav__brand">
+            <span className="scheduled-task-nav__brand-mark">
+              <img src={omniIconSrc} alt="" />
+            </span>
+            <span className="scheduled-task-nav__brand-copy">
+              <strong>Omni</strong>
+              <span>桌面 AI 工作台</span>
+            </span>
+          </div>
+          <div className="scheduled-task-nav__header">定时任务</div>
+          <div className="scheduled-task-nav__list">
+            <button type="button" className={`scheduled-task-nav__item${section === "tasks" ? " is-active" : ""}`} aria-current={section === "tasks" ? "page" : undefined} onClick={() => setSection("tasks")}>
+              <Clock3 size={16} strokeWidth={1.8} />定时任务
+            </button>
+            <button type="button" className={`scheduled-task-nav__item${section === "history" ? " is-active" : ""}`} aria-current={section === "history" ? "page" : undefined} onClick={() => { setHistoryTaskId(null); setSection("history"); }}>
+              <History size={16} strokeWidth={1.8} />运行历史
+            </button>
+          </div>
+        </aside>
+
+        <main className="scheduled-task-main min-h-0 min-w-0 flex-1">
+          <header className="omni-workbench-header scheduled-task-header drag-region">
+            <div className="scheduled-task-header__copy">
+              <h1>{section === "tasks" ? "定时任务" : "运行历史"}</h1>
+              <p>{section === "tasks" ? "按计划提醒自己，并把内容送到合适的位置" : "查看每项任务最近一次执行结果"}</p>
+            </div>
+            <div className="scheduled-task-header__actions no-drag">
+              {section === "tasks" && (
+                <div className="scheduled-task-create-group">
+                  <button type="button" className="scheduled-task-create" onClick={openCreate}><Plus size={16} />新建任务</button>
+                  <button
+                    type="button"
+                    className="scheduled-task-create scheduled-task-create-caret"
+                    aria-label="选择新建方式"
+                    aria-expanded={createMenuOpen}
+                    onClick={() => setCreateMenuOpen((current) => !current)}
+                  ><ChevronDown size={16} strokeWidth={2.8} /></button>
+                  {createMenuOpen && (
+                    <div className="scheduled-task-menu scheduled-task-create-menu">
+                      <button type="button" onClick={createFromChat}><MessageSquare size={14} />从对话新建</button>
+                      <button type="button" onClick={openTemplates}><Pencil size={14} />从模板新建</button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="omni-window-control-slot">{windowControls}</div>
+            </div>
+          </header>
+
+          <section className="omni-workbench-content scheduled-task-page min-h-0 flex-1 overflow-y-auto" aria-label="定时任务列表">
+            <div className="scheduled-task-toolbar">
+              {section === "tasks" ? <div className="scheduled-task-filters" aria-label="任务状态">
+                {([
+                  ["all", "全部", tasks.length],
+                  ["enabled", "运行中", tasks.filter((task) => task.enabled).length],
+                  ["paused", "已暂停", tasks.filter((task) => !task.enabled).length],
+                ] as const).map(([key, label, count]) => (
+                  <button key={key} type="button" aria-pressed={filter === key} className={filter === key ? "scheduled-task-filter is-active" : "scheduled-task-filter"} onClick={() => setFilter(key)}>
+                    {label}<span>{count}</span>
+                  </button>
+                ))}
+              </div> : <span className="scheduled-task-history-caption">{historyTaskId ? "当前任务的运行记录" : "每项任务最近一次结果"}</span>}
+              <label className="scheduled-task-search"><Search size={15} /><input aria-label={section === "tasks" ? "搜索任务" : "搜索运行记录"} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={section === "tasks" ? "搜索任务" : "搜索运行记录"} />{query && <button type="button" aria-label="清除搜索" onClick={() => setQuery("")}><X size={14} /></button>}</label>
+            </div>
+            {section === "tasks" ? <>
+            {filteredTasks.length ? (
+              <div className="scheduled-task-list">
+                {filteredTasks.map((task) => {
+                  const delivery = deliveries[task.id];
+                  const isRunning = runningTaskIds.includes(task.id);
+                  const issue = issues[task.id];
+                  const status = isRunning ? { label: "任务执行中", tone: "active" } : taskStatus(task, delivery, issue);
+                  return (
+                    <article key={task.id} className={`scheduled-task-row${task.enabled ? "" : " is-paused"}`}>
+                      <div className="scheduled-task-content">
+                        <div className="scheduled-task-title-line">
+                          <h2>{task.title}</h2>
+                          <div className="scheduled-task-actions">
+                            {delivery && delivery.status !== "delivered" && task.enabled && <button type="button" className="scheduled-task-retry" onClick={() => onRetry(task.id)}>重新提醒</button>}
+                            <button type="button" className="scheduled-task-retry" onClick={() => openTaskHistory(task.id)}><History size={13} />运行历史</button>
+                            {task.enabled && <button type="button" className="scheduled-task-run-now" disabled={isRunning} title={isRunning ? "任务正在运行，请稍后再试" : "立即运行一次"} aria-label={isRunning ? `${task.title}正在运行` : `立即运行：${task.title}`} onClick={() => onRunNow(task.id)}>{isRunning ? <span className="scheduled-task-run-spinner" aria-hidden="true" /> : <Play size={15} />}</button>}
+                            <div className="scheduled-task-menu-wrap">
+                              <button type="button" className="scheduled-task-more" aria-label={`更多操作：${task.title}`} aria-expanded={menuTaskId === task.id} onClick={() => setMenuTaskId((current) => current === task.id ? null : task.id)}><MoreHorizontal size={18} /></button>
+                              {menuTaskId === task.id && <div className="scheduled-task-menu"><button type="button" onClick={() => openEdit(task)}><Pencil size={14} />编辑</button><button type="button" className="is-danger" onClick={() => confirmDelete(task)}><Trash2 size={14} />删除</button></div>}
+                            </div>
+                          </div>
+                          <button type="button" role="switch" aria-checked={task.enabled} aria-label={`${task.enabled ? "暂停" : "启用"}${task.title}`} className={`scheduled-task-switch${task.enabled ? " is-on" : ""}`} onClick={() => onTasksChange((current) => current.map((item) => item.id === task.id ? { ...item, enabled: !item.enabled, updatedAt: Date.now() } : item))}><span /></button>
+                        </div>
+                        <p className="scheduled-task-prompt">{task.prompt}</p>
+                        <div className="scheduled-task-meta">
+                          <span><Clock3 size={13} />{describeCron(task.cron)}</span>
+                          <span className="scheduled-task-card-status">{status.label}</span>
+                        </div>
+                        {(issue || delivery?.message) && <p className="scheduled-task-issue">{issue?.message ?? delivery?.message}</p>}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              ) : (
+              <div className="scheduled-task-empty">
+                <div className="scheduled-task-empty-icon"><Clock3 size={22} strokeWidth={1.7} /></div>
+                <h2>{query ? "没有找到匹配的任务" : filter === "all" ? "安排一个定时提醒" : filter === "enabled" ? "当前没有运行中的任务" : "没有已暂停的任务"}</h2>
+                <p>{query ? "换个关键词试试。" : filter === "all" ? "选择提醒时间和投递位置，Omni 会在计划时间提醒你。" : "切换筛选或创建一个新任务。"}</p>
+                {!query && filter === "all" && <button type="button" className="scheduled-task-create" onClick={openTemplates}><Plus size={16} />从模板新建</button>}
+              </div>
+              )}
+            </> : (
+              <div className="scheduled-task-history" aria-label="最近运行记录">
+                {historyEntries.length ? historyEntries.map(({ entry, task }) => {
+                  const status = entry.status === "delivered"
+                    ? { label: "已完成", tone: "active" }
+                    : entry.status === "failed"
+                      ? { label: "投递失败", tone: "warning" }
+                      : entry.status === "claimed"
+                        ? { label: "处理中", tone: "warning" }
+                        : entry.status === "unknown"
+                          ? { label: "结果待确认", tone: "warning" }
+                          : { label: "已触发", tone: "muted" };
+                  return (
+                    <article
+                      key={entry.id}
+                      className="scheduled-task-history__row"
+                      role={entry.sessionId && onOpenRunSession ? "button" : undefined}
+                      tabIndex={entry.sessionId && onOpenRunSession ? 0 : undefined}
+                      aria-disabled={!entry.sessionId || !onOpenRunSession || undefined}
+                      aria-label={`${task.title}，${formatTime(entry.occurredAt)}，打开运行会话`}
+                      title={entry.sessionId ? "打开本次运行的定时会话" : "此记录没有关联的运行会话"}
+                      onClick={() => { if (entry.sessionId) onOpenRunSession?.(entry.sessionId); }}
+                      onKeyDown={(event) => {
+                        if ((event.key === "Enter" || event.key === " ") && entry.sessionId && onOpenRunSession) {
+                          event.preventDefault();
+                          onOpenRunSession(entry.sessionId);
+                        }
+                      }}
+                    >
+                      <div className="scheduled-task-title-line">
+                        <h2>{task.title}</h2>
+                        <span className={`scheduled-task-status is-${status.tone}`}><i />{status.label}</span>
+                      </div>
+                      <p className="scheduled-task-prompt">{entry.summary || task.prompt}</p>
+                      <div className="scheduled-task-meta">
+                        <span><History size={13} />{formatTime(entry.occurredAt)}</span>
+                        <span>{entry.source === "manual" ? "手动运行" : "定时触发"}</span>
+                      </div>
+                      {entry.message && <p className="scheduled-task-issue">{entry.message}</p>}
+                    </article>
+                  );
+                }) : (
+                  <div className="scheduled-task-empty">
+                    <div className="scheduled-task-empty-icon"><History size={22} strokeWidth={1.7} /></div>
+                    <h2>{query ? "没有找到匹配的记录" : "暂无运行记录"}</h2>
+                    <p>{query ? "换个关键词试试。" : "任务触发后，最近一次运行状态会显示在这里。"}</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </main>
+      </div>
+
+      {templatePickerOpen && (
+        <div className="omni-dialog-backdrop scheduled-task-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
+          <section ref={dialogRef} className="omni-dialog scheduled-task-template-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-template-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape") closeEditor(); }}>
+            <header className="omni-dialog__header"><div><h2 id="scheduled-task-template-title">从模板添加</h2><p className="omni-dialog__subtitle">选择模板后确认计划，保存时自动开启定时会话</p></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
+            <div className="omni-dialog__body scheduled-task-template-grid">
+              {TASK_TEMPLATES.map((template) => (
+                <button key={template.title} type="button" className="scheduled-task-template-card" onClick={() => applyTemplate(template)}>
+                  <span className="scheduled-task-template-card__title">{template.title}</span>
+                  <span className="scheduled-task-template-card__desc">{template.description}</span>
+                  <span className="scheduled-task-template-card__cron">{describeCron(template.cron)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {creating && (
+        <div className="omni-dialog-backdrop scheduled-task-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
+          <section ref={dialogRef} className="omni-dialog scheduled-task-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-dialog-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape") closeEditor(); }}>
+            <header className="omni-dialog__header"><div><h2 id="scheduled-task-dialog-title">{editing ? "编辑定时任务" : "新建定时任务"}</h2><p className="omni-dialog__subtitle">设置提醒内容、时间和接收位置</p></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
+            <div className="omni-dialog__body scheduled-task-form">
+              <label className="omni-dialog__field scheduled-task-field-inline"><span className="omni-dialog__label">任务名称</span><input data-dialog-initial-focus maxLength={80} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="输入任务名称" /></label>
+              <div className="scheduled-task-chatbox">
+                <textarea rows={5} value={draft.prompt} onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))} placeholder="添加提示词" />
+                <div className="scheduled-task-chatbox__toolbar">
+                  <button type="button" className="scheduled-task-chatbox__hint" title="提醒内容会按计划原文投递"><Plus size={15} /></button>
+                  <div className="scheduled-task-chatbox__actions">
+                    <PermissionModeSelector />
+                    {typeof currentModel === "string" && currentModel && (
+                      <ModelSelector currentModel={currentModel} onModelChange={onModelChange ?? (() => undefined)} />
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="scheduled-task-plan-row">
+                <label>
+                  <span>重复：{INTERVAL_OPTIONS.find((option) => option.value === interval)?.label ?? "每天"}</span>
+                  <select value={interval} onChange={(event) => setInterval(event.target.value as ScheduleInterval)}>
+                    <option value="daily">每天</option>
+                    <option value="once">单次</option>
+                    <option value="weekly">每周</option>
+                    <option value="biweekly">每双周</option>
+                    <option value="monthly">每月</option>
+                    <option value="yearly">每年</option>
+                  </select>
+                </label>
+                <label>
+                  <span>时间：{runTime}</span>
+                  <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                </label>
+                <label>
+                  <span>有效期：{expiresAt ? expiresAt.split("-").join("/") : "长期有效"}</span>
+                  <input type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+                </label>
+              </div>
+              {error && <p className="scheduled-task-form-error" role="alert">{error}</p>}
+            </div>
+            <footer className="omni-dialog__footer scheduled-task-dialog-footer">
+              <button type="button" className="omni-dialog__button omni-dialog__button--secondary" onClick={closeEditor}>取消</button>
+              <button type="button" className="omni-dialog__button omni-dialog__button--primary" onClick={saveTask}>{editing ? "确定" : "确定"}</button>
+            </footer>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

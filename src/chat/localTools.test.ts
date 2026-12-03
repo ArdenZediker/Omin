@@ -1921,4 +1921,67 @@ describe("/update_persona（长期记忆写入：JSON 与文本两形态都要�
     expect(result?.error).toContain("field");
     expect(mockedInvoke).not.toHaveBeenCalled();
   });
+
+  it("从对话保存定时任务：校验 cron、回写任务状态并返回确认文案", async () => {
+    const onScheduledTaskUpsert = vi.fn();
+    const runtime = createRuntime({ onScheduledTaskUpsert });
+    const { args, rawObject } = extractToolCallArgsDetailed(
+      JSON.stringify({
+        title: "每日复盘提醒",
+        prompt: "提醒我整理今日进展和明日计划。",
+        cron: "0 9 * * *",
+        target: "notification",
+      }),
+    );
+
+    const result = await executeLocalTool(runtime, {
+      command: "/save_scheduled_task",
+      args,
+      rawObject,
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(result?.outputText).toContain("已保存定时任务「每日复盘提醒」");
+    expect(onScheduledTaskUpsert).toHaveBeenCalledTimes(1);
+    const saved = onScheduledTaskUpsert.mock.calls[0][0];
+    expect(saved.title).toBe("每日复盘提醒");
+    expect(saved.cron).toBe("0 9 * * *");
+    expect(saved.enabled).toBe(true);
+  });
+
+  it("定时任务投递到会话但漏传 sessionId 时保存为每次运行独立会话", async () => {
+    const onScheduledTaskUpsert = vi.fn();
+    const { args, rawObject } = extractToolCallArgsDetailed(
+      JSON.stringify({ title: "会话提醒", prompt: "检查项目计划", cron: "0 9 * * *", target: "session" }),
+    );
+
+    const result = await executeLocalTool(createRuntime({ onScheduledTaskUpsert }), {
+      command: "/save_scheduled_task",
+      args,
+      rawObject,
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(onScheduledTaskUpsert).toHaveBeenCalledTimes(1);
+    const saved = onScheduledTaskUpsert.mock.calls[0][0];
+    expect(saved.target).toBe("session");
+    expect(saved.sessionId ?? null).toBeNull();
+  });
+
+  it("定时任务 cron 无效时不写回任务状态", async () => {
+    const onScheduledTaskUpsert = vi.fn();
+    const { args, rawObject } = extractToolCallArgsDetailed(
+      JSON.stringify({ title: "无效计划", prompt: "不应保存", cron: "99 9 * * *", target: "notification" }),
+    );
+
+    const result = await executeLocalTool(createRuntime({ onScheduledTaskUpsert }), {
+      command: "/save_scheduled_task",
+      args,
+      rawObject,
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).not.toBe("");
+    expect(onScheduledTaskUpsert).not.toHaveBeenCalled();
+  });
 });

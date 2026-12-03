@@ -570,13 +570,19 @@ export function parseUserPreferencesSnapshot(raw: string | null | undefined): Us
 export function parseScheduledTasksSnapshot(raw: string | null | undefined): ScheduledTaskRecord[] {
   try {
     const parsed = raw ? (JSON.parse(raw) as ScheduledTaskRecord[]) : [];
-    return parsed.filter(
-      (item) =>
-        typeof item?.id === "string" &&
-        typeof item?.title === "string" &&
-        typeof item?.prompt === "string" &&
-        typeof item?.cron === "string"
-    );
+    return parsed
+      .filter(
+        (item) =>
+          typeof item?.id === "string" &&
+          typeof item?.title === "string" &&
+          typeof item?.prompt === "string" &&
+          typeof item?.cron === "string"
+      )
+      .map((item) => ({
+        ...item,
+        // 兼容旧快照：没有到期字段时视为长期有效。
+        expiresAt: typeof item.expiresAt === "number" ? item.expiresAt : null,
+      }));
   } catch {
     return [];
   }

@@ -56,6 +56,7 @@ export function matchesCron(cron: ParsedCron, date: Date): boolean {
  * do not fire; repeated local minutes share a persisted slotKey. */
 export function findLatestScheduleOccurrence(task: ScheduledTaskRecord, now: number): ScheduleOccurrence | null {
   if (!task.enabled) return null;
+  if (typeof task.expiresAt === "number" && Number.isFinite(task.expiresAt) && task.expiresAt < now) return null;
   const cron = parseCron(task.cron);
   if (!Number.isFinite(task.createdAt) || !Number.isFinite(now)) throw new Error("提醒创建时间无效");
   if (task.lastRunAt != null && !Number.isFinite(task.lastRunAt)) throw new Error("提醒上次时段时间无效");

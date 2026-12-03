@@ -8,7 +8,7 @@
   flex: 1;
   display: flex;
   align-items: stretch;
-  gap: 12px;
+  gap: 14px;
   padding: 4px;
   background: transparent;
 }
@@ -20,7 +20,21 @@
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: 10px;
+  gap: 14px;
+}
+
+/* 四个主视图（聊天/扩展中心/定时任务/知识库）的标题卡统一走这套壳。
+ * 页面自己的 selector 只负责内部布局，最终视觉由 omni-workbench-* 保证一致。 */
+.omni-workbench-header {
+  box-sizing: border-box;
+}
+
+.omni-workbench-content {
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 86%, transparent);
+  border-radius: var(--omni-radius-xl);
+  background: var(--omni-app-bg);
+  box-shadow: none;
 }
 
 .main-chat-notice {
@@ -191,12 +205,12 @@
   flex-shrink: 0;
   border: 1px solid color-mix(in srgb, var(--omni-panel-border) 88%, transparent);
   border-radius: var(--omni-radius-lg);
-  background: var(--omni-panel-bg);
+  background: var(--omni-app-surface-2);
   /* 收紧阴影范围：Y 4 + blur 12 = 16px，向下投射。
    * 普通聊天模式下提供 toolbar ↔ chat 内容分隔感。
    * mainView（扩展中心）模式下 toolbar 自身底部 1px border 承担分隔
    * 角色，阴影不再单独画。 */
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
+  box-shadow: none;
   min-width: 0;
   backdrop-filter: blur(14px) saturate(1.03);
   -webkit-backdrop-filter: blur(14px) saturate(1.03);
@@ -291,6 +305,18 @@
 .main-chat-toolbar__project-copy > strong,
 .main-chat-toolbar__project-copy > span {
   flex: 0 0 auto;
+}
+
+.main-chat-toolbar__project-copy .main-chat-toolbar__schedule-badge {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--omni-accent) 24%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--omni-accent) 9%, transparent);
+  color: var(--omni-accent-strong, var(--omni-accent));
+  font-size: 10px;
+  line-height: 14px;
 }
 
 .main-chat-toolbar__model-stack {
@@ -3015,7 +3041,7 @@
   border-radius: 0;
   background: none;
   box-shadow: none;
-  color: var(--omni-accent);
+  color: var(--omni-link);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
@@ -3030,10 +3056,6 @@
   color: transparent;
   -webkit-text-fill-color: transparent;
   caret-color: var(--omni-app-text);
-}
-
-:root[data-omni-theme="dark"] .chat-composer__command-highlight {
-  color: var(--omni-link);
 }
 
 .chat-composer__textarea {
@@ -3408,7 +3430,7 @@
 
 .chat-topic-panel__tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 5px;
 }
 
@@ -3541,7 +3563,7 @@
   min-height: 64px;
   max-height: none;
   height: auto;
-  padding: 8px 14px;
+  padding: 12px 14px;
   justify-content: center;
 }
 
@@ -3738,6 +3760,38 @@
   white-space: nowrap;
 }
 
+.scheduled-run-list {
+  gap: 6px;
+}
+
+.scheduled-run-item {
+  align-items: flex-start;
+  min-height: 52px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 70%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--omni-panel-bg) 72%, transparent);
+}
+
+.scheduled-run-item.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.scheduled-run-item__time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: normal;
+}
+
+.scheduled-run-item__time em {
+  flex: 0 0 auto;
+  color: var(--omni-app-muted);
+  font-size: 10px;
+  font-style: normal;
+}
+
 .chat-topic-panel__section-title {
   display: flex;
   align-items: center;
@@ -3777,6 +3831,892 @@
 .omni-knowledge-root header .no-drag {
   -webkit-app-region: no-drag;
   app-region: no-drag;
+}
+
+.scheduled-task-root {
+  background: var(--omni-app-bg);
+}
+
+.scheduled-task-layout {
+  --project-panel-width: 280px;
+  gap: 14px;
+  padding: 4px;
+  background: var(--omni-app-bg);
+}
+
+.scheduled-task-nav {
+  box-sizing: border-box;
+  flex: 0 0 var(--project-panel-width);
+  width: var(--project-panel-width);
+  min-width: var(--project-panel-width);
+  padding: 12px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 88%, transparent);
+  border-radius: var(--omni-radius-xl);
+  background: var(--omni-app-surface-1);
+  overflow: hidden;
+  box-shadow: var(--omni-surface-shadow);
+}
+
+.scheduled-task-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 2px 2px 10px;
+  margin-left: 4px;
+}
+
+.scheduled-task-nav__brand-mark {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--omni-accent) 22%, var(--omni-panel-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--omni-accent) 8%, var(--omni-panel-bg));
+}
+
+.scheduled-task-nav__brand-mark img {
+  width: 24px;
+  height: 24px;
+}
+
+.scheduled-task-nav__brand-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+
+.scheduled-task-nav__brand-copy strong {
+  color: var(--omni-app-text);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.scheduled-task-nav__brand-copy span {
+  color: var(--omni-app-muted);
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.scheduled-task-nav__header {
+  padding: 0 6px;
+  margin-left: 4px;
+  color: var(--omni-app-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.scheduled-task-nav__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scheduled-task-nav__item {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--omni-control-radius);
+  background: transparent;
+  color: var(--omni-app-text);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.scheduled-task-nav__item:hover,
+.scheduled-task-nav__item.is-active {
+  border-color: color-mix(in srgb, var(--omni-accent) 42%, var(--omni-panel-border));
+  background: color-mix(in srgb, var(--omni-accent) 10%, var(--omni-panel-bg));
+  color: var(--omni-app-text);
+}
+
+.scheduled-task-nav__item.is-active {
+  font-weight: 600;
+}
+
+.scheduled-task-main {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 4px;
+}
+
+.scheduled-task-header {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 64px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 88%, transparent);
+  border-radius: var(--omni-radius-lg);
+  background: var(--omni-app-surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.scheduled-task-header__copy {
+  min-width: 0;
+}
+
+.scheduled-task-header__copy h1 {
+  margin: 0;
+  overflow: hidden;
+  color: var(--omni-app-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduled-task-header__copy p {
+  margin: 4px 0 0;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.scheduled-task-header__actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.scheduled-task-page {
+  min-width: 0;
+  padding: 22px clamp(18px, 3vw, 42px) 36px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 86%, transparent);
+  border-radius: var(--omni-radius-xl);
+  background: var(--omni-app-surface-1);
+}
+
+.scheduled-task-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 auto 16px;
+  max-width: none;
+}
+
+.scheduled-task-filters {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scheduled-task-history-caption {
+  color: var(--omni-app-muted);
+  font-size: 12px;
+}
+
+.scheduled-task-history {
+  max-width: none;
+  margin: 0 auto;
+  border-top: 1px solid var(--omni-panel-border);
+}
+
+.scheduled-task-history__row {
+  display: block;
+  width: 100%;
+  padding: 16px 2px;
+  border-bottom: 1px solid var(--omni-panel-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scheduled-task-history__row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--omni-accent) 4%, transparent);
+}
+
+.scheduled-task-history__row:focus-visible {
+  outline: 2px solid var(--omni-focus-ring);
+  outline-offset: -2px;
+}
+
+.scheduled-task-history__row[aria-disabled="true"] {
+  cursor: default;
+}
+
+.scheduled-task-filter {
+  min-height: 34px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.scheduled-task-filter span {
+  color: color-mix(in srgb, var(--omni-app-muted) 82%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.scheduled-task-filter:hover,
+.scheduled-task-filter.is-active {
+  border-color: var(--omni-panel-border);
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-text);
+}
+
+.scheduled-task-search {
+  width: min(240px, 35vw);
+  min-height: 34px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 9px;
+  color: var(--omni-app-muted);
+  background: var(--omni-panel-bg);
+}
+
+.scheduled-task-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.scheduled-task-search button,
+.scheduled-task-more {
+  padding: 3px;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--omni-app-muted);
+  cursor: pointer;
+}
+
+.scheduled-task-search button:hover,
+.scheduled-task-more:hover {
+  background: color-mix(in srgb, var(--omni-app-text) 7%, transparent);
+  color: var(--omni-app-text);
+}
+
+.scheduled-task-list {
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 16px;
+  padding: 16px 2px 4px;
+}
+
+.scheduled-task-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 160px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 14px;
+  background: var(--omni-panel-bg);
+}
+
+.scheduled-task-row.is-paused .scheduled-task-content {
+  opacity: .68;
+}
+
+.scheduled-task-icon,
+.scheduled-task-empty-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 11px;
+  color: var(--omni-app-muted);
+  background: color-mix(in srgb, var(--omni-panel-bg) 72%, transparent);
+}
+
+.scheduled-task-content {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.scheduled-task-title-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.scheduled-task-title-line h2 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--omni-app-text);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduled-task-title-line .scheduled-task-switch {
+  margin-left: auto;
+}
+
+.scheduled-task-card-status {
+  margin-left: auto;
+}
+
+.scheduled-task-status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
+.scheduled-task-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.scheduled-task-status.is-active { color: var(--omni-success, #2da44e); }
+.scheduled-task-status.is-warning { color: var(--omni-warning, #bf8700); }
+.scheduled-task-status.is-muted { color: var(--omni-app-muted); }
+
+.scheduled-task-prompt {
+  display: -webkit-box;
+  margin: 6px 0 9px;
+  overflow: hidden;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.scheduled-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 9px;
+  gap: 8px 16px;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
+.scheduled-task-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scheduled-task-issue {
+  margin: 8px 0 0;
+  color: var(--omni-warning, #bf8700);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.scheduled-task-actions {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  gap: 6px;
+}
+
+.scheduled-task-title-line .scheduled-task-actions {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.scheduled-task-title-line .scheduled-task-switch {
+  margin-left: 0;
+}
+
+.scheduled-task-run-now {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--omni-app-text);
+  cursor: pointer;
+}
+
+.scheduled-task-run-now:hover {
+  background: color-mix(in srgb, var(--omni-accent) 10%, transparent);
+  color: var(--omni-accent);
+}
+
+.scheduled-task-run-now:disabled {
+  color: var(--omni-muted-text);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.scheduled-task-run-spinner {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: scheduled-task-run-spin 0.8s linear infinite;
+}
+
+@keyframes scheduled-task-run-spin {
+  to { transform: rotate(360deg); }
+}
+
+.scheduled-task-create,
+.scheduled-task-retry {
+  min-height: 34px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--omni-accent) 34%, var(--omni-panel-border));
+  border-radius: 9px;
+  background: var(--omni-accent);
+  color: var(--omni-accent-contrast, #fff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+
+.scheduled-task-create:hover,
+.scheduled-task-retry:hover { filter: brightness(1.06); }
+.scheduled-task-create:active,
+.scheduled-task-retry:active { transform: translateY(1px); }
+
+.scheduled-task-create-group {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.scheduled-task-create-group .scheduled-task-create {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right-color: color-mix(in srgb, #fff 58%, transparent);
+}
+
+.scheduled-task-create-caret {
+  width: 32px;
+  min-height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  box-shadow: inset 1px 0 0 color-mix(in srgb, #fff 58%, transparent);
+  color: #ffffff;
+}
+
+/* 明亮主题会全局压低拖拽区图标的对比度；新建下拉箭头是主操作的一部分，必须保持白色高对比。 */
+:root[data-omni-theme="light"] .scheduled-task-header.drag-region .scheduled-task-create svg {
+  color: var(--omni-accent-contrast, #fff) !important;
+  stroke-width: 2.8;
+}
+
+.scheduled-task-retry {
+  min-height: 28px;
+  padding: 0 9px;
+  background: transparent;
+  color: var(--omni-app-text);
+  border-color: var(--omni-panel-border);
+  font-size: 11px;
+}
+
+.scheduled-task-switch {
+  width: 32px;
+  height: 19px;
+  padding: 2px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--omni-app-text) 12%, transparent);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.scheduled-task-switch span {
+  width: 13px;
+  height: 13px;
+  display: block;
+  border-radius: 50%;
+  background: var(--omni-panel-bg);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 18%, transparent);
+  transition: transform 140ms ease;
+}
+
+.scheduled-task-switch.is-on {
+  border-color: var(--omni-accent);
+  background: var(--omni-accent);
+}
+
+.scheduled-task-switch.is-on span { transform: translateX(13px); }
+
+.scheduled-task-menu-wrap { position: relative; }
+.scheduled-task-more { width: 30px; height: 30px; }
+
+.scheduled-task-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 5px);
+  right: 0;
+  width: 128px;
+  padding: 4px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 10px;
+  background: var(--omni-panel-bg);
+  box-shadow: var(--omni-dialog-shadow);
+}
+
+.scheduled-task-menu button {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--omni-app-text);
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.scheduled-task-menu button:hover { background: color-mix(in srgb, var(--omni-app-text) 7%, transparent); }
+.scheduled-task-menu button.is-danger { color: var(--omni-danger, #cf222e); }
+
+.scheduled-task-create-menu { width: 148px; }
+
+.scheduled-task-header .scheduled-task-create-menu {
+  z-index: 40;
+}
+
+.scheduled-task-empty {
+  min-height: min(420px, 60%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.scheduled-task-empty-icon { width: 44px; height: 44px; flex-basis: 44px; margin-bottom: 14px; }
+.scheduled-task-empty h2 { margin: 0; color: var(--omni-app-text); font-size: 15px; font-weight: 600; }
+.scheduled-task-empty p { max-width: 380px; margin: 7px 0 16px; color: var(--omni-app-muted); font-size: 12px; line-height: 1.6; }
+
+.scheduled-task-dialog { width: min(800px, calc(100vw - 32px)); }
+
+.scheduled-task-dialog-footer {
+  justify-content: center;
+  gap: 18px;
+}
+
+.scheduled-task-dialog-footer .omni-dialog__button {
+  min-width: 104px;
+}
+.scheduled-task-form { gap: 14px; padding-bottom: 16px; }
+.scheduled-task-form textarea { resize: vertical; min-height: 88px; }
+.scheduled-task-field-hint { color: var(--omni-app-muted); font-size: 11px; }
+.scheduled-task-form-error { margin: 0; color: var(--omni-danger, #cf222e); font-size: 12px; }
+.scheduled-task-backdrop { z-index: 130; }
+
+.scheduled-task-field-inline {
+  gap: 6px;
+}
+
+.scheduled-task-field-inline input {
+  height: 40px;
+}
+
+.scheduled-task-chatbox {
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 12px;
+  background: var(--omni-app-surface-1);
+  overflow: hidden;
+}
+
+.scheduled-task-chatbox textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 118px;
+  padding: 14px 14px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--omni-app-text);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+
+.scheduled-task-chatbox textarea:focus {
+  outline: none;
+}
+
+.scheduled-task-chatbox__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 10px;
+}
+
+.scheduled-task-chatbox__hint {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--omni-app-muted);
+  cursor: pointer;
+}
+
+.scheduled-task-chatbox__hint:hover {
+  background: color-mix(in srgb, var(--omni-app-text) 8%, transparent);
+}
+
+.scheduled-task-chatbox__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.scheduled-task-chatbox__actions .model-selector {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.scheduled-task-chatbox__actions .model-selector__trigger {
+  min-height: 30px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12px;
+}
+
+.scheduled-task-chatbox__actions .model-selector__trigger:hover {
+  border-color: color-mix(in srgb, var(--omni-accent) 28%, var(--omni-panel-border));
+  background: color-mix(in srgb, var(--omni-accent) 6%, transparent);
+}
+
+.scheduled-task-chatbox__actions .model-selector__dropdown {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: auto;
+  width: min(300px, calc(100vw - 56px));
+  max-height: min(320px, calc(100vh - 220px));
+}
+
+.scheduled-task-chatbox__actions .permission-mode-selector__panel {
+  bottom: calc(100% + 8px);
+}
+
+.scheduled-task-plan-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.scheduled-task-plan-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scheduled-task-plan-row label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+}
+
+.scheduled-task-plan-row select {
+  height: 40px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 9px;
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-text);
+  font-size: 13px;
+  padding: 0 10px;
+}
+
+.scheduled-task-plan-row input[type="time"],
+.scheduled-task-plan-row input[type="date"] {
+  height: 40px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 9px;
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-text);
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.scheduled-task-template-dialog {
+  width: min(960px, calc(100vw - 40px));
+  max-height: min(760px, calc(100vh - 48px));
+}
+
+.scheduled-task-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  padding-bottom: 20px;
+}
+
+.scheduled-task-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 118px;
+  padding: 14px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 12px;
+  background: var(--omni-app-surface-1);
+  color: var(--omni-app-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+}
+
+.scheduled-task-template-card:hover {
+  border-color: color-mix(in srgb, var(--omni-accent) 38%, var(--omni-panel-border));
+  background: color-mix(in srgb, var(--omni-accent) 5%, var(--omni-app-surface-1));
+  transform: translateY(-1px);
+}
+
+.scheduled-task-template-card__title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.scheduled-task-template-card__desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--omni-app-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.scheduled-task-template-card__cron {
+  margin-top: auto;
+  color: color-mix(in srgb, var(--omni-accent) 82%, var(--omni-app-text));
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  .scheduled-task-header { gap: 12px; padding: 8px 12px; }
+  .scheduled-task-nav { flex-basis: 220px; width: 220px; min-width: 220px; padding: 10px 8px; }
+  .scheduled-task-nav__brand { gap: 10px; }
+  .scheduled-task-nav__item { gap: 8px; padding: 8px; }
+  .scheduled-task-page { padding: 16px 14px 24px; }
+  .scheduled-task-toolbar { align-items: stretch; flex-direction: column-reverse; gap: 10px; }
+  .scheduled-task-search { width: 100%; box-sizing: border-box; }
+  .scheduled-task-filters { overflow-x: auto; }
+  .scheduled-task-row { gap: 10px; }
+  .scheduled-task-icon { width: 32px; height: 32px; flex-basis: 32px; }
+  .scheduled-task-actions { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .scheduled-task-meta { gap: 6px 10px; }
+}
+
+@media (max-width: 640px) {
+  .scheduled-task-layout {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .scheduled-task-layout > .main-chat-nav {
+    grid-column: 1;
+    grid-row: 1;
+    width: 56px;
+    padding-inline: 6px;
+  }
+
+  .scheduled-task-nav {
+    flex: none;
+    grid-column: 2;
+    grid-row: 1;
+    flex-direction: row;
+    padding: 5px;
+  }
+
+  .scheduled-task-nav__brand { gap: 8px; padding: 0; }
+  .scheduled-task-nav__brand-mark { width: 32px; height: 32px; flex-basis: 32px; border-radius: 11px; }
+  .scheduled-task-nav__brand-mark img { width: 19px; height: 19px; }
+  .scheduled-task-nav__brand-copy,
+  .scheduled-task-nav__header { display: none; }
+  .scheduled-task-nav__list { flex-direction: row; gap: 5px; }
+
+  .scheduled-task-nav__item {
+    justify-content: center;
+    padding-inline: 8px;
+  }
+
+  .scheduled-task-main {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+.scheduled-task-page :where(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--omni-accent);
+  outline-offset: 2px;
 }
 
 .message-project {
@@ -3853,8 +4793,29 @@
 }
 
 .message-user-context--mode {
-  background: color-mix(in srgb, var(--omni-warning) 12%, var(--omni-message-user-bg));
-  border-color: color-mix(in srgb, var(--omni-warning) 34%, var(--omni-message-user-border));
+  background: color-mix(in srgb, var(--omni-link) 9%, var(--omni-message-user-bg));
+  border-color: color-mix(in srgb, var(--omni-link) 26%, var(--omni-message-user-border));
+  color: var(--omni-link);
+}
+
+.message-user-context--skill {
+  background: color-mix(in srgb, var(--omni-link) 9%, var(--omni-message-user-bg));
+  border-color: color-mix(in srgb, var(--omni-link) 26%, var(--omni-message-user-border));
+}
+
+.message-user-context--tool {
+  background: color-mix(in srgb, var(--omni-accent) 8%, var(--omni-message-user-bg));
+  border-color: color-mix(in srgb, var(--omni-accent) 24%, var(--omni-message-user-border));
+  color: var(--omni-accent);
+}
+
+.message-user-command-token {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--omni-link) 10%, transparent);
+  color: var(--omni-link);
+  font-weight: 600;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .message-user-context__icon {
@@ -4214,7 +5175,7 @@
   border: 1px solid var(--omni-panel-border);
   border-radius: 8px;
   color: var(--omni-app-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .message-knowledge-source {

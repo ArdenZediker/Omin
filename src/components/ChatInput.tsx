@@ -24,6 +24,7 @@ import {
 } from "../chat/skills";
 import {
   findBuiltinSlashCommand,
+  BUILTIN_SLASH_COMMANDS,
   type BuiltinCommandDefinition,
 } from "../chat/builtinCommands";
 import {
@@ -125,6 +126,31 @@ function getDisplayedSuggestionCommand(suggestion: SlashSuggestion) {
 function getLeadingSlashToken(value: string): string | null {
   const leading = value.match(/^(\/[^\s]*)/)?.[1] ?? "";
   return leading.length > 1 ? leading : null;
+}
+
+function splitCommandMirrorText(value: string, knownCommands: Set<string>, partialCommand?: string | null) {
+  const segments: Array<{ text: string; command: boolean }> = [];
+  const tokenPattern = /(^|[\s,，.。!?！？;；:：、([{"'`“”‘’「」『』【】])\/([^\s,，.。!?！？;；:：、()[\]{}"'`“”‘’「」『』【】]+)/gu;
+  let cursor = 0;
+  for (const match of value.matchAll(tokenPattern)) {
+    const boundary = match[1] ?? "";
+    const token = `/${match[2] ?? ""}`;
+    const start = match.index ?? 0;
+    const tokenStart = start + boundary.length;
+    const beforeToken = value.slice(0, tokenStart);
+    if (/[A-Za-z][A-Za-z0-9+.-]*:$/.test(beforeToken)) continue;
+
+    const normalized = token.toLocaleLowerCase();
+    const isKnown = knownCommands.has(normalized);
+    const isActivePartial = partialCommand?.toLocaleLowerCase() === normalized;
+    if (!isKnown && !isActivePartial) continue;
+
+    if (tokenStart > cursor) segments.push({ text: value.slice(cursor, tokenStart), command: false });
+    segments.push({ text: token, command: true });
+    cursor = tokenStart + token.length;
+  }
+  if (cursor < value.length) segments.push({ text: value.slice(cursor), command: false });
+  return segments.length > 0 ? segments : [{ text: value, command: false }];
 }
 
 function getKnowledgeMentionTrigger(value: string, caretIndex: number): KnowledgeMentionTrigger | null {
@@ -300,21 +326,50 @@ export default function ChatInput({
     ? null
     : getAllLocalCommands().find((item) => item.command === activeSlashCommand) ?? null;
   const leadingSlashToken = getLeadingSlashToken(input);
+  const leadingCommandId = leadingSlashToken?.slice(1).toLocaleLowerCase();
+  const activeModeCommand = activeLocalCommand ?? (
+    leadingCommandId && allowedSkillIds?.some((id) => id.toLocaleLowerCase() === leadingCommandId)
+      ? { kind: "skill" as const, title: leadingSlashToken!.slice(1) }
+      : leadingCommandId && allowedToolIds?.some((id) => id.toLocaleLowerCase() === leadingCommandId)
+        ? { kind: "tool" as const, title: leadingSlashToken!.slice(1) }
+        : null
+  );
   const highlightedCommandToken = leadingSlashToken && (
     activeBuiltinCommand
-    || activeLocalCommand
+    || activeModeCommand
     || matchedSuggestions.some((suggestion) =>
       suggestion.command.toLocaleLowerCase().startsWith(leadingSlashToken.toLocaleLowerCase())
     )
   )
     ? leadingSlashToken
     : null;
-  const commandHighlightSuffix = highlightedCommandToken
-    ? input.slice(highlightedCommandToken.length)
-    : "";
-  const showCommandTextDecoration = Boolean(highlightedCommandToken);
-  const activeModeLabel = activeLocalCommand?.title ?? null;
-  const activeModeTypeLabel = activeLocalCommand ? (activeLocalCommand.kind === "skill" ? "技能模式" : "工具模式") : null;
+  const knownCommandTokens = useMemo(() => {
+    const commands = new Set<string>();
+    for (const command of getAllLocalCommands()) commands.add(command.command.toLocaleLowerCase());
+    for (const command of BUILTIN_SLASH_COMMANDS) {
+      commands.add(command.command.toLocaleLowerCase());
+      for (const alias of command.aliases ?? []) commands.add(alias.toLocaleLowerCase());
+    }
+    for (const id of allowedToolIds ?? []) commands.add(`/${id}`.toLocaleLowerCase());
+    for (const id of allowedSkillIds ?? []) commands.add(`/${id}`.toLocaleLowerCase());
+    return commands;
+  }, [allowedSkillIds, allowedToolIds]);
+  const partialSlashToken = slashTrigger && matchedSuggestions.some((suggestion) =>
+    suggestion.command.toLocaleLowerCase().startsWith(input.slice(slashTrigger.start, slashTrigger.end).toLocaleLowerCase())
+  )
+    ? input.slice(slashTrigger.start, slashTrigger.end)
+    : null;
+  const commandMirrorSegments = useMemo(
+    () => splitCommandMirrorText(input, knownCommandTokens, highlightedCommandToken ?? partialSlashToken),
+    [highlightedCommandToken, input, knownCommandTokens, partialSlashToken],
+  );
+  const showCommandTextDecoration = Boolean(
+    highlightedCommandToken
+    || partialSlashToken
+    || commandMirrorSegments.some((segment) => segment.command),
+  );
+  const activeModeLabel = activeModeCommand?.title ?? null;
+  const activeModeTypeLabel = activeModeCommand ? (activeModeCommand.kind === "skill" ? "技能模式" : "工具模式") : null;
   const mentionTrigger = getKnowledgeMentionTrigger(input, caretIndex);
   const mentionQuery = mentionTrigger?.query ?? null;
   const normalizedMentionQuery = normalizeMentionText(mentionQuery ?? "");
@@ -888,8 +943,8 @@ export default function ChatInput({
     expertId: selectedExpert?.id ?? null,
     expertName: selectedExpert?.name ?? null,
     ...(selectedExpertTeam ? { expertTeamId: selectedExpertTeam.id, expertTeamName: selectedExpertTeam.name } : {}),
-    selectedMode: activeLocalCommand
-      ? { kind: activeLocalCommand.kind, command: activeSlashCommand, name: activeModeLabel ?? activeSlashCommand }
+    selectedMode: activeModeCommand
+      ? { kind: activeModeCommand.kind, command: activeSlashCommand, name: activeModeLabel ?? activeSlashCommand }
       : null,
     attachments: attachments.length > 0 ? orderedAttachments : undefined,
   });
@@ -1378,10 +1433,11 @@ export default function ChatInput({
                     aria-hidden="true"
                     style={{ transform: `translateY(-${textareaScrollTop}px)` }}
                   >
-                    <span className="chat-composer__command-highlight">
-                      {highlightedCommandToken}
-                    </span>
-                    {commandHighlightSuffix}
+                    {commandMirrorSegments.map((segment, index) => segment.command ? (
+                      <span className="chat-composer__command-highlight" key={`command-${index}`}>
+                        {segment.text}
+                      </span>
+                    ) : <span key={`text-${index}`}>{segment.text}</span>)}
                   </div>
                 )}
                 <textarea

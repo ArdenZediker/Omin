@@ -302,6 +302,12 @@ export function createStructuredOutputFilter() {
   };
 }
 
+/** Remove internal structured blocks from a complete model response, including malformed blocks. */
+export function stripStructuredOutputBlocks(text: string): string {
+  const structuredStart = text.search(/<omni_(?:memory|summary)\b[^>]*(?:>|$)/i);
+  return structuredStart < 0 ? text : text.slice(0, structuredStart).trimEnd();
+}
+
 export function canUseTauriEvents() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

@@ -11,6 +11,8 @@ import { runAgentHostTurn } from "../app/agentHostRuntime";
 import { buildAgentHostContext } from "./agentHostContext";
 import { normalizeChatExecutionResult } from "./structuredOutput";
 import type { ExpertTeam } from "../plugins/expertTeams";
+import { pluginRegistry } from "../plugins/registry";
+import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
 
 function createTaskId() {
   return `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -472,7 +474,11 @@ export async function executeInputTask(options: {
         selectedExpertTeam.leadInstruction ? `主理人职责：${selectedExpertTeam.leadInstruction}` : "",
         "用户选择团队仅表示允许本轮使用，不代表已授权自动运行所有成员。简单问题直接回答；确有专业分工价值时，再依据可复用场景决定采用 workflowId，或用 teamId、memberIds、task 定向派遣成员。",
         "可选成员：",
-        ...selectedExpertTeam.members.map((member) => `- ${member.id}: ${member.name}，职责：${member.role}`),
+        ...selectedExpertTeam.members.map((member) => {
+          const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
+          const nickname = member.name && member.name !== capability ? `，昵称：${member.name}` : "";
+          return `- ${member.id}: ${capability}${nickname}，团队分工：${member.role}`;
+        }),
         ...(selectedExpertTeam.workflows ?? []).flatMap((workflow) => [
           `协作场景 ${workflow.id}：${workflow.name}；适用：${workflow.triggers.join("、") || workflow.description}`,
           ...workflow.phases.map((phase) => `  阶段 ${phase.id}：${phase.name}；依赖：${phase.dependsOn.join(", ") || "无"}；成员：${phase.assignments.map((assignment) => `${assignment.memberId}（${assignment.instruction}）`).join("；")}`),

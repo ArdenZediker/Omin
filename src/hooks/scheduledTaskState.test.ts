@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { createScheduleStateStore, SCHEDULE_STATE_PREFIX, type ScheduleKvStorage } from "./scheduledTaskState";
+import { createScheduleHistoryStore, createScheduleStateStore, SCHEDULE_STATE_PREFIX, type ScheduleHistoryEntry, type ScheduleKvStorage } from "./scheduledTaskState";
 
 function fixture() {
   const data = new Map<string, string>();
   const storage: ScheduleKvStorage = {
     read: vi.fn(async (key) => data.get(key) ?? null),
     write: vi.fn(async (key, value) => { data.set(key, value); }),
+    remove: vi.fn(async (key) => { data.delete(key); }),
   };
   return { data, storage, store: createScheduleStateStore(storage) };
 }
@@ -75,5 +76,52 @@ describe("durable schedule claim", () => {
     data.set(SCHEDULE_STATE_PREFIX + "one", raw);
     await expect(store.claim("one", slot, 2_000)).rejects.toThrow();
     expect(storage.write).not.toHaveBeenCalled();
+  });
+});
+
+describe("scheduled run history", () => {
+  it("persists the answer summary as an immutable run snapshot", async () => {
+    const { storage } = fixture();
+    const store = createScheduleHistoryStore(storage);
+    const entry = {
+      version: 1 as const,
+      id: "run-1",
+      taskId: "task-1",
+      scheduledAt: 1_000,
+      occurredAt: 1_000,
+      status: "delivered" as const,
+      source: "manual" as const,
+      sessionId: "session-1",
+      summary: "固定的任务回答摘要",
+    };
+
+    await store.append(entry);
+
+    expect(await store.list()).toEqual([entry]);
+  });
+
+  it("removes every run record for the deleted task and preserves other tasks", async () => {
+    const { storage } = fixture();
+    const store = createScheduleHistoryStore(storage);
+    const entry = (id: string, taskId: string): ScheduleHistoryEntry => ({
+      version: 1, id, taskId, scheduledAt: 1_000, occurredAt: 1_000,
+      status: "delivered", source: "manual", summary: "任务结果",
+    });
+    await store.append(entry("run-1", "task-1"));
+    await store.append(entry("run-2", "task-1"));
+    await store.append(entry("run-3", "task-2"));
+
+    expect(await store.removeTask("task-1")).toHaveLength(2);
+    expect((await store.list()).map((item) => item.id)).toEqual(["run-3"]);
+  });
+
+  it("removes the deleted task's scheduler claim state", async () => {
+    const { data, store } = fixture();
+    await store.claim("task-1", slot, 2_000);
+
+    await store.remove("task-1");
+
+    expect(data.has(SCHEDULE_STATE_PREFIX + "task-1")).toBe(false);
+    expect(await store.load("task-1")).toBeNull();
   });
 });

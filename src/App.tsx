@@ -72,6 +72,7 @@ import { recoverAgentHostSession } from "./app/agentHostRuntime";
 import "./App.css";
 
 const KnowledgeBaseView = lazy(() => import("./components/KnowledgeBaseView"));
+const ScheduledTasksView = lazy(() => import("./components/ScheduledTasksView"));
 
 type ComposerDraft = {
   text: string;
@@ -179,6 +180,7 @@ function MainApp() {
     deleteProjectProfile,
     deleteProjectMemory,
     deleteChatSession,
+    deleteChatSessions,
     getChatSessionById,
     getProjectMemories,
     getRelatedContextForProject,
@@ -240,7 +242,7 @@ function MainApp() {
   } = useCompactWindowState({ isCompactWindow });
 
   const [currentModel, setCurrentModel] = useState("");
-  const [view, setView] = useState<"chat" | "knowledge">(getStoredMainView);
+  const [view, setView] = useState<"chat" | "knowledge" | "scheduled-tasks">(getStoredMainView);
   const [openMarketplace, setOpenMarketplace] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [inputFocusKey, setInputFocusKey] = useState(0);
@@ -457,6 +459,10 @@ function MainApp() {
     setInputFocusKey((key) => key + 1);
   }, [activeProjectId, createSessionFromMessages]);
 
+  useEffect(() => {
+    saveSqliteBackedValue("omni_main_view", view);
+  }, [view]);
+
   const handleModelChange = useCallback((modelId: string) => {
     setCurrentModel((current) => {
       if (current && current !== modelId) {
@@ -509,6 +515,7 @@ function MainApp() {
     handleNewChatInProject,
     handleRegenerateMessage,
     handleSend,
+    runScheduledSessionTurn,
     handleStop,
     handleSubmitEditedUserMessage,
     handleUseEmptyPrompt,
@@ -539,6 +546,16 @@ function MainApp() {
     setMessages,
     setOpenChatMenu,
     updateChatSessionMessages,
+    onScheduledTaskUpsert: (task) => {
+      setScheduledTasks((current) => {
+        if (current.some((item) => item.id === task.id)) {
+          return current.map((item) => (item.id === task.id
+            ? { ...task, createdAt: item.createdAt, lastRunAt: item.lastRunAt }
+            : item));
+        }
+        return [{ ...task, createdAt: Date.now() }, ...current];
+      });
+    },
     isCompactWindow,
     view,
   });
@@ -856,6 +873,22 @@ function MainApp() {
   const scheduledReminderActions = useMemo(() => ({
     ...desktopActions,
     sendSystemNotification,
+    runScheduledSessionTurn: async (sessionId: string, prompt: string) => {
+      return await runScheduledSessionTurn(sessionId, prompt, { background: true, scheduledTaskRun: true });
+    },
+    createScheduledRunSession: (input: { taskId: string; taskTitle: string; scheduledAt: number; source: "scheduled" | "manual" }) => {
+      const previousChatId = activeChatId;
+      const session = createSessionFromMessages([], activeProjectId);
+      const occurred = new Intl.DateTimeFormat("zh-CN", {
+        month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+      }).format(input.scheduledAt);
+      renameChatSession(session.id, `${input.taskTitle} · ${occurred}`);
+      // 手动运行应直接跳到这次运行；定时触发保持后台，不打断用户当前会话。
+      if (input.source === "scheduled" && previousChatId && previousChatId !== session.id && getChatSessionById(previousChatId)) {
+        selectChatSession(previousChatId);
+      }
+      return session.id;
+    },
     async openSessionReminder(sessionId: string, draft: string) {
       if (!getChatSessionById(sessionId)) throw new Error("提醒指定的会话已被删除");
       await handleRestoreMain(true);
@@ -864,7 +897,7 @@ function MainApp() {
       updateProjectDraft(session.projectId, (current) => ({ ...current, text: draft, images: [] }));
       setInputDraftKey((value) => value + 1);
     },
-  }), [desktopActions, getChatSessionById, handleRestoreMain, selectChatSession, setInputDraftKey, updateProjectDraft]);
+  }), [activeChatId, activeProjectId, createSessionFromMessages, desktopActions, getChatSessionById, handleRestoreMain, renameChatSession, runScheduledSessionTurn, selectChatSession, setInputDraftKey, updateProjectDraft]);
 
   const scheduledReminderState = useScheduledTasks({
     scheduledTasks,
@@ -1080,10 +1113,15 @@ function MainApp() {
           onDraftChange={handleComposerDraftChange}
           onJumpToChat={handleJumpToChat}
           onOpenKnowledge={() => setView("knowledge")}
+          onOpenScheduledTasks={() => setView("scheduled-tasks")}
+          scheduledTasks={scheduledTasks}
+          scheduledRunHistory={Object.values(scheduledReminderState.history)}
+          scheduledRunSessionIds={scheduledReminderState.runSessionIds}
+          scheduledRunSessionTasks={scheduledReminderState.runSessionTasks}
           openMarketplace={openMarketplace}
           onMarketplaceChange={setOpenMarketplace}
         />
-      ) : (
+      ) : view === "knowledge" ? (
         <Suspense
           fallback={
             <div className="omni-view-loading">
@@ -1093,6 +1131,51 @@ function MainApp() {
         >
           <KnowledgeBaseView
             onBackToChat={() => setView("chat")}
+            onOpenMarketplace={() => {
+              setOpenMarketplace(true);
+              setView("chat");
+            }}
+            onOpenScheduledTasks={() => setView("scheduled-tasks")}
+            onSettingsOpen={desktopActions.openSettings}
+            windowControls={<TitleBar inline onMinimizeToCompact={handleOpenCompact} minimizeBehavior={basicSettings.minimizeBehavior} />}
+          />
+        </Suspense>
+      ) : (
+        <Suspense fallback={<div className="omni-view-loading"><span>正在打开定时任务...</span></div>}>
+          <ScheduledTasksView
+            tasks={scheduledTasks}
+            deliveries={scheduledReminderState.deliveries}
+            runningTaskIds={scheduledReminderState.runningTaskIds}
+            history={Object.values(scheduledReminderState.history)}
+            issues={scheduledReminderState.issues}
+            onRetry={(taskId) => { void scheduledReminderState.retryReminder(taskId); }}
+            onDeleteTaskRecords={async (taskId) => {
+              const removed = await scheduledReminderState.deleteTaskRecords(taskId);
+              const taskSessionId = scheduledTasks.find((task) => task.id === taskId)?.sessionId;
+              await deleteChatSessions([...new Set([
+                ...(taskSessionId ? [taskSessionId] : []),
+                ...removed.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []),
+              ])]);
+              setScheduledTasks((current) => current.filter((task) => task.id !== taskId));
+            }}
+            onRunNow={(taskId) => {
+              setView("chat");
+              void scheduledReminderState.runNow(taskId);
+            }}
+            onTasksChange={(update) => setScheduledTasks(update)}
+            currentModel={currentModel}
+            onModelChange={handleModelChange}
+            onBackToChat={() => setView("chat")}
+            onOpenKnowledge={() => setView("knowledge")}
+            onOpenRunSession={(sessionId) => {
+              if (selectChatSession(sessionId)) setView("chat");
+            }}
+            onJumpToChat={handleJumpToChat}
+            onCreateChatSession={(input) => {
+              const session = createSessionFromMessages([], activeProjectId);
+              if (input.title.trim()) renameChatSession(session.id, input.title);
+              return session.id;
+            }}
             onOpenMarketplace={() => {
               setOpenMarketplace(true);
               setView("chat");

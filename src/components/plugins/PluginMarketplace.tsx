@@ -32,6 +32,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { pluginRegistry } from "../../plugins/registry";
+import { getExpertCapabilityLabel } from "../../plugins/expertProfiles";
 import { isModelInvocable } from "../../plugins/invocation";
 import { CapabilityIcon, ExpertIcon, SkillIcon } from "../icons/OmniIcons";
 import { useDialogFocus } from "../../hooks/useDialogFocus";
@@ -195,6 +196,117 @@ function renderPluginIcon(manifest: PluginManifest) {
   }
   const Icon = ICON_MAP[manifest.kind] ?? Puzzle;
   return <Icon size={20} strokeWidth={1.8} aria-hidden="true" />;
+}
+
+function ExpertTeamDetailDrawer({
+  team,
+  onClose,
+  onEdit,
+}: {
+  team: ExpertTeam | null;
+  onClose: () => void;
+  onEdit: (team: ExpertTeam) => void;
+}) {
+  const dialogRef = useRef<HTMLElement>(null);
+  useDialogFocus(dialogRef, Boolean(team));
+
+  useEffect(() => {
+    if (!team) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [team, onClose]);
+
+  if (!team) return null;
+
+  return (
+    <div className="skillhub-detail__overlay" onClick={onClose} role="presentation">
+      <aside
+        ref={dialogRef}
+        className="skillhub-detail"
+        onClick={(event) => event.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${team.name} 专家团详情`}
+        tabIndex={-1}
+      >
+        <header className="skillhub-detail__header">
+          <div className="skillhub-detail__identity">
+            <div className="skillhub-detail__icon"><UsersRound size={22} strokeWidth={1.8} /></div>
+            <div className="skillhub-detail__title-wrap">
+              <h2>{team.name || "未命名专家团"}</h2>
+              <div className="skillhub-detail__title-row"><span className="plugin-card__badge">专家团</span></div>
+            </div>
+          </div>
+          <button type="button" className="skillhub-detail__close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭详情"><X size={18} strokeWidth={1.8} /></button>
+        </header>
+
+        <div className="skillhub-detail__body plugin-team-detail__body">
+          <p className="skillhub-detail__description">{team.description || "暂无团队目标描述。"}</p>
+          <div className="skillhub-detail__meta-grid">
+            <div className="skillhub-detail__meta-item"><span className="skillhub-detail__meta-label">专家成员</span><span className="skillhub-detail__meta-value">{team.members.length} 位</span></div>
+            <div className="skillhub-detail__meta-item"><span className="skillhub-detail__meta-label">协作流程</span><span className="skillhub-detail__meta-value">{(team.workflows ?? []).length} 个</span></div>
+          </div>
+
+          {team.leadInstruction?.trim() && (
+            <section className="plugin-team-detail__section">
+              <h3>主理人职责</h3>
+              <p>{team.leadInstruction}</p>
+            </section>
+          )}
+
+          <section className="plugin-team-detail__section">
+            <h3>专家成员与职责</h3>
+            <div className="plugin-team-detail__members">
+              {team.members.map((member) => {
+                const expert = pluginRegistry.getManifest(member.expertId);
+                const capability = getExpertCapabilityLabel(expert, member.name);
+                return (
+                  <article className="plugin-team-detail__member" key={member.id}>
+                    <strong>{capability}</strong>
+                    {member.name && member.name !== capability && <span className="plugin-team-detail__nickname">昵称：{member.name}</span>}
+                    <p>{member.role || "未设置成员职责"}</p>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="plugin-team-detail__section">
+            <h3>协作流程</h3>
+            {(team.workflows ?? []).length > 0 ? (team.workflows ?? []).map((workflow) => (
+              <article className="plugin-team-detail__workflow" key={workflow.id}>
+                <strong>{workflow.name || "未命名流程"}</strong>
+                {workflow.description && <p>{workflow.description}</p>}
+                {workflow.triggers.length > 0 && <div className="plugin-team-detail__triggers"><span>适用场景</span>{workflow.triggers.map((trigger) => <span key={trigger}>{trigger}</span>)}</div>}
+                {workflow.phases.length > 0 && (
+                  <ol>
+                    {workflow.phases.map((phase) => (
+                      <li key={phase.id}>
+                        <strong>{phase.name || "未命名阶段"}</strong>
+                        {phase.description && <p>{phase.description}</p>}
+                        {phase.assignments.length > 0 && <span>{phase.assignments.map((assignment) => {
+                          const member = team.members.find((entry) => entry.id === assignment.memberId);
+                          const expert = member ? pluginRegistry.getManifest(member.expertId) : undefined;
+                          return `${getExpertCapabilityLabel(expert, member?.name ?? "未指定成员")}：${assignment.instruction}`;
+                        }).join("；")}</span>}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </article>
+            )) : <p className="plugin-team-detail__empty">暂无协作流程。</p>}
+          </section>
+        </div>
+
+        <footer className="skillhub-detail__footer">
+          <button type="button" className="plugin-card__button plugin-card__button--primary" onClick={() => onEdit(team)}><Pencil size={14} strokeWidth={1.8} /><span>编辑专家团</span></button>
+        </footer>
+      </aside>
+    </div>
+  );
 }
 
 /** 通用插件详情抽屉。复用 .skillhub-detail* 样式（从右滑入、半透明遮罩、Esc 关闭），
@@ -747,6 +859,7 @@ export default function PluginMarketplace({
   const [refreshKey, setRefreshKey] = useState(0);
   const [editingTeam, setEditingTeam] = useState<ExpertTeam | "new" | null>(null);
   const [editingTeamDraft, setEditingTeamDraft] = useState(false);
+  const [teamDetail, setTeamDetail] = useState<ExpertTeam | null>(null);
   const [workBuddyImportPreview, setWorkBuddyImportPreview] = useState<WorkBuddyImportPreview | null>(null);
   const [workBuddyImportError, setWorkBuddyImportError] = useState<string | null>(null);
   const [workBuddyImportBusy, setWorkBuddyImportBusy] = useState(false);
@@ -2835,16 +2948,33 @@ export default function PluginMarketplace({
                             <span>将多个专家组合起来，设置成员分工和可复用的协作流程。</span>
                           </div>
                         ) : expertTeams.length > 0 ? (
-                          <div className="plugin-marketplace__team-list">
+                          <div className="plugin-marketplace__grid">
                             {expertTeams.map((team) => (
-                              <button type="button" className="plugin-marketplace__team-row" key={team.id} onClick={() => { setEditingTeamDraft(true); setEditingTeam(team); }}>
-                                <span className="plugin-marketplace__team-icon"><UsersRound size={18} strokeWidth={1.8} /></span>
-                                <span className="plugin-marketplace__team-copy">
-                                  <strong>{team.name || "未命名专家团"}</strong>
-                                  {team.description && <span>{team.description}</span>}
+                              <div
+                                className="plugin-card plugin-card--clickable plugin-marketplace__team-card"
+                                key={team.id}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`${team.name || "未命名专家团"}详情`}
+                                onClick={() => setTeamDetail(team)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" || event.key === " ") {
+                                    event.preventDefault();
+                                    setTeamDetail(team);
+                                  }
+                                }}
+                              >
+                                <span className="plugin-card__header">
+                                  <span className="plugin-card__icon"><UsersRound size={18} strokeWidth={1.8} /></span>
+                                  <span className="plugin-card__main">
+                                    <span className="plugin-card__title-row"><h3>{team.name || "未命名专家团"}</h3></span>
+                                    <span className="plugin-card__description">{team.description || "由多位专家协作完成任务"}</span>
+                                  </span>
                                 </span>
-                                <span className="plugin-marketplace__team-meta">{team.members.length} 位专家 · {(team.workflows ?? []).length} 个流程</span>
-                              </button>
+                                <span className="plugin-card__meta">
+                                  <span className="plugin-marketplace__team-meta">{team.members.length} 位专家 · {(team.workflows ?? []).length} 个流程</span>
+                                </span>
+                              </div>
                             ))}
                           </div>
                         ) : null}
@@ -2952,6 +3082,16 @@ export default function PluginMarketplace({
           }}
           onSummonExpert={onSummonExpert}
           canDeleteExpert={expertSection === "mine" && Boolean(detailManifest && !pluginRegistry.isBuiltin(detailManifest.id))}
+        />
+
+        <ExpertTeamDetailDrawer
+          team={teamDetail}
+          onClose={() => setTeamDetail(null)}
+          onEdit={(team) => {
+            setTeamDetail(null);
+            setEditingTeamDraft(false);
+            setEditingTeam(team);
+          }}
         />
 
         {/* 危险操作二次确认 dialog（参考 .omni-confirm-overlay / .omni-confirm-dialog
@@ -3116,7 +3256,10 @@ export default function PluginMarketplace({
               <header className="plugin-workbuddy-import-dialog__header">
                 <div>
                   <h2 id="workbuddy-import-title">WorkBuddy {workBuddyImportPreview.source === "team" ? "专家团" : "专家"}导入预检</h2>
-                  <p>{workBuddyImportPreview.team?.name ?? workBuddyImportPreview.experts[0]?.name} · 包 {workBuddyImportPreview.package.packageId}</p>
+                  <p>{(() => {
+                    const first = workBuddyImportPreview.experts[0];
+                    return workBuddyImportPreview.team?.name ?? (first ? getExpertCapabilityLabel(first, first.name) : "") ;
+                  })()} · 包 {workBuddyImportPreview.package.packageId}</p>
                 </div>
                 <button type="button" className="omni-tools-dialog__close" aria-label="关闭" disabled={workBuddyImportBusy} onClick={() => setWorkBuddyImportPreview(null)}><X size={18} /></button>
               </header>
@@ -3129,7 +3272,16 @@ export default function PluginMarketplace({
                 </div>
                 <h3>转换出的专家</h3>
                 <ul className="plugin-workbuddy-import-dialog__experts">
-                  {workBuddyImportPreview.experts.map((expert) => <li key={expert.id}><strong>{expert.name}</strong><span>{expert.description}</span></li>)}
+                  {workBuddyImportPreview.experts.map((expert) => {
+                    const capability = getExpertCapabilityLabel(expert, expert.name);
+                    return (
+                      <li key={expert.id}>
+                        <strong>{capability}</strong>
+                        {expert.name && expert.name !== capability && <span>昵称：{expert.name}</span>}
+                        {expert.description && expert.description !== capability && <span>{expert.description}</span>}
+                      </li>
+                    );
+                  })}
                 </ul>
                 {workBuddyImportPreview.team && <p className="plugin-workbuddy-import-dialog__team">专家团「{workBuddyImportPreview.team.name}」将引用上方成员专家，含 {workBuddyImportPreview.team.workflows?.length ?? 0} 个 Omni 初始协作流程。</p>}
                 <h3>能力依赖</h3>

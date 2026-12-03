@@ -218,8 +218,9 @@ function profileFor(name: string, profession: string, description: string, body:
     title: examples.length === 0 ? "明确目标" : "核对交付",
     prompt: examples.length === 0 ? `请作为${name}，根据我的目标制定解决方案。` : "请核对结论的依据、边界和仍需确认的事项。",
   });
+  const capabilityDescription = description && description !== profession ? description : null;
   return {
-    role: [profession, description].filter(Boolean).join("\n\n") || `围绕「${name}」的专业领域协助用户。`,
+    role: [profession, capabilityDescription].filter(Boolean).join("\n\n") || `围绕「${name}」的专业领域协助用户。`,
     methodology: `${body || "先明确用户目标、现有事实与约束，再组织分析并给出可执行结论。"}\n\nOmni 兼容边界：WorkBuddy 的 dispatch/spawn、工具命令和脚本指引不是 Omni 运行时接口。仅按 Omni 已安装专家团工作流和实际暴露的工具执行，不得声称运行了不可用的 WorkBuddy 能力。`,
     boundaries: "WorkBuddy 声明的外部服务、工具和脚本不会随角色提示词自动变成 Omni 能力。只使用 Omni 实际提供且用户已授权的工具；缺少能力时明确说明，不伪称执行。",
     deliverables: "按用户目标提供结构化、可核验的结论；区分已知事实、推断和待确认事项。",
@@ -239,7 +240,12 @@ function buildExpert(
   const agent = parseAgentDocument(docFile.text);
   const name = localized(agent.displayName) || localized(member?.name) || localized(plugin.displayName) || agent.name || agentId;
   const profession = localized(agent.profession) || localized(member?.profession) || localized(plugin.profession);
-  const description = localized(member?.profession) || localized(plugin.displayDescription) || agent.description || plugin.description || "WorkBuddy 专家定义导入";
+  const description = localized(member?.profession)
+    || localized(plugin.displayDescription)
+    || agent.description
+    || plugin.description
+    || profession
+    || "";
   const tags = (plugin.tags ?? []).map(localized).filter(Boolean).slice(0, 8);
   const promptExamples = (plugin.quickPrompts ?? []).map(localized).filter(Boolean);
   const manifest: PluginManifest = {

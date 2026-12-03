@@ -527,8 +527,18 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       // 记下「本窗口创建的会话」：follower 只窄写这些，其余会话是 owner 的副本。
       ownedSessionIdsRef.current.add(nextSession.id);
       activeChatIdRef.current = nextSession.id;
+      // Scheduled runs start in the same tick as session creation. Keep imperative
+      // lookups current immediately instead of waiting for the state-sync effect.
+      const nextSessions = [nextSession, ...chatSessionsRef.current];
+      chatSessionsRef.current = nextSessions;
       setActiveChatId(nextSession.id);
-      setChatSessions((sessions) => [nextSession, ...sessions]);
+      setChatSessions((sessions) => {
+        const next = sessions.some((session) => session.id === nextSession.id)
+          ? sessions
+          : [nextSession, ...sessions];
+        chatSessionsRef.current = next;
+        return next;
+      });
       setMessages(conversationMessages);
       return nextSession;
     },
@@ -872,6 +882,39 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     ]
   );
 
+  /** Bulk removal used after a parent destructive action has already been confirmed. */
+  const deleteChatSessions = useCallback(async (sessionIds: string[]): Promise<void> => {
+    const ids = new Set(sessionIds.filter(Boolean));
+    if (ids.size === 0) return;
+    const removedSessions = chatSessions.filter((session) => ids.has(session.id));
+    if (removedSessions.length === 0) return;
+    const nextSessions = chatSessions.filter((session) => !ids.has(session.id));
+    const nextSummaries = sessionSummaries.filter((summary) => !ids.has(summary.sessionId));
+    setChatSessions(nextSessions);
+    if (nextSummaries.length !== sessionSummaries.length) setSessionSummaries(nextSummaries);
+    for (const id of ids) ownedSessionIdsRef.current.delete(id);
+    if (activeChatId && ids.has(activeChatId)) {
+      activeChatIdRef.current = null;
+      setActiveChatId(null);
+      setMessages([]);
+    }
+    await Promise.all(removedSessions.map(async (session) => {
+      try { await invoke("delete_chat_session", { id: session.id }); }
+      catch (error) { console.error("deleteChatSessions: delete_chat_session failed", error); }
+      await deleteAgentHostSession(session.id);
+      clearSessionArtifacts(session.projectId, session.id);
+    }));
+    persistLocalState({
+      projects,
+      sessions: nextSessions,
+      memories: projectMemories,
+      summaries: nextSummaries,
+      preferences: userPreferences,
+      tasks: scheduledTasks,
+    });
+    broadcastLocalChanges(projects, nextSessions);
+  }, [activeChatId, broadcastLocalChanges, chatSessions, persistLocalState, projectMemories, projects, scheduledTasks, sessionSummaries, userPreferences]);
+
   const groupedChatSessions = useMemo(() => {
     const groups = new Map<string, ChatSession[]>();
     [...projectSessions]
@@ -904,7 +947,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     [chatSessions]
   );
 
-  const getChatSessionById = useCallback((sessionId: string) => chatSessions.find((session) => session.id === sessionId) ?? null, [chatSessions]);
+  const getChatSessionById = useCallback((sessionId: string) => chatSessionsRef.current.find((session) => session.id === sessionId) ?? null, []);
 
   const getProjectMemories = useCallback(
     (projectId: string) =>
@@ -1122,6 +1165,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     createCustomProjectProfile,
     createSessionFromMessages,
     deleteChatSession,
+    deleteChatSessions,
     getChatSessionById,
     addProjectMemory,
     getProjectMemories,

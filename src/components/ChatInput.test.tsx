@@ -325,6 +325,29 @@ describe("ChatInput", () => {
     expect(document.querySelector(".chat-composer__command-highlight")).not.toBeInTheDocument();
   });
 
+  it("一条输入中的多个有效命令都独立高亮", () => {
+    render(
+      <ChatInput
+        allowedSkillIds={["workdsh-word-design"]}
+        onSend={vi.fn()}
+        isLoading={false}
+        onStop={vi.fn()}
+      />,
+    );
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    const value = "/目标 /workdsh-word-design 你好";
+
+    fireEvent.change(textarea, {
+      target: { value, selectionStart: value.length },
+    });
+
+    const highlightedCommands = document.querySelectorAll(".chat-composer__command-highlight");
+    expect(highlightedCommands).toHaveLength(2);
+    expect(highlightedCommands[0]).toHaveTextContent("/目标");
+    expect(highlightedCommands[1]).toHaveTextContent("/workdsh-word-design");
+    expect(document.querySelector(".chat-composer__command-mirror")).toHaveTextContent(value);
+  });
+
   it("按 Escape 关闭斜杠命令菜单", () => {
     renderChatInput();
     const textarea = screen.getByPlaceholderText("输入聊天内容...");

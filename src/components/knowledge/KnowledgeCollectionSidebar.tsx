@@ -1,6 +1,7 @@
-import { BookOpen, EllipsisVertical, Plus } from "lucide-react";
+import { EllipsisVertical, Plus } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { KnowledgeCollection } from "../../chat/knowledgeTypes";
+import { KnowledgeBaseIcon } from "../icons/OmniIcons";
 
 // 颜色一律走 --omni-* token。浅色模式下这些 token 的取值与原先的 slate-*/white
 // 基本一致（panel-bg #ffffff、panel-border #e5e6eb、soft-bg #f7f8fa、
@@ -29,10 +30,6 @@ type KnowledgeCollectionSidebarProps = {
   onOpenCollectionSettings: (collection: KnowledgeCollection) => void;
   onDeleteCollection: (collectionId: string) => void;
 };
-
-function KnowledgeCollectionIcon({ className }: { className?: string }) {
-  return <BookOpen aria-hidden="true" className={className} size={16} strokeWidth={1.8} />;
-}
 
 export default function KnowledgeCollectionSidebar({
   isCollapsed,
@@ -133,7 +130,7 @@ export default function KnowledgeCollectionSidebar({
                     className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left"
                     title={collection.name}
                   >
-                    <KnowledgeCollectionIcon className="h-4 w-4 shrink-0 text-[var(--omni-app-muted)]" />
+                    <KnowledgeBaseIcon className="h-4 w-4 shrink-0 text-[var(--omni-app-muted)]" />
                     <span className="flex-1 truncate">{collection.name}</span>
                   </button>
 

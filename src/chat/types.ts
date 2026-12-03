@@ -165,6 +165,8 @@ export type ScheduledTaskRecord = {
   target: "desktop" | "notification" | "session";
   sessionId?: string | null;
   enabled: boolean;
+  /** 到期时间戳（ms）。单次任务触发或到达该时间后不再运行；长期任务为空。 */
+  expiresAt?: number | null;
   lastRunAt?: number | null;
   createdAt: number;
   updatedAt: number;
