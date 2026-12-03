@@ -4623,8 +4623,8 @@
 
 .scheduled-task-plan-row label {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  min-width: 0;
 }
 
 .scheduled-task-plan-row label span {

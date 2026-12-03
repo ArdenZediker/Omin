@@ -502,7 +502,6 @@ export default function ScheduledTasksView({
               </div>
               <div className="scheduled-task-plan-row">
                 <label>
-                  <span>重复：{INTERVAL_OPTIONS.find((option) => option.value === interval)?.label ?? "每天"}</span>
                   <select value={interval} onChange={(event) => setInterval(event.target.value as ScheduleInterval)}>
                     <option value="daily">每天</option>
                     <option value="once">单次</option>
@@ -513,11 +512,9 @@ export default function ScheduledTasksView({
                   </select>
                 </label>
                 <label>
-                  <span>时间：{runTime}</span>
                   <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
                 </label>
                 <label>
-                  <span>有效期：</span>
                   <button
                     type="button"
                     className="scheduled-task-expiry"
