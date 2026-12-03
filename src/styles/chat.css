@@ -4569,6 +4569,52 @@
   bottom: calc(100% + 8px);
 }
 
+/* 定时任务弹窗内的权限面板紧凑版：宽度与内容贴合小弹窗，减少遮挡感 */
+.scheduled-task-chatbox .permission-mode-selector__panel {
+  width: 230px;
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__header {
+  gap: 6px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__title {
+  font-size: 12px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__badge {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__desc,
+.scheduled-task-chatbox .permission-mode-selector__hint {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__row {
+  padding: 5px 8px;
+  gap: 8px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__label {
+  font-size: 11.5px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__sandbox {
+  padding-top: 6px;
+  gap: 2px 8px;
+}
+
+.scheduled-task-chatbox .permission-mode-selector__sandbox-label,
+.scheduled-task-chatbox .permission-mode-selector__sandbox-value,
+.scheduled-task-chatbox .permission-mode-selector__sandbox-hint {
+  font-size: 10.5px;
+}
+
 .scheduled-task-plan-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
