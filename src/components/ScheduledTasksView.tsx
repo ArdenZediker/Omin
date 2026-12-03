@@ -494,17 +494,23 @@ export default function ScheduledTasksView({
               </div>
               <div className="scheduled-task-plan-row">
                 <label>
-                  <select value={interval} onChange={(event) => setInterval(event.target.value as ScheduleInterval)}>
-                    <option value="daily">每天</option>
-                    <option value="once">单次</option>
-                    <option value="weekly">每周</option>
-                    <option value="biweekly">每双周</option>
-                    <option value="monthly">每月</option>
-                    <option value="yearly">每年</option>
-                  </select>
+                  <div className="scheduled-task-plan-field">
+                    <span className="scheduled-task-plan-field__prefix">重复：</span>
+                    <select value={interval} onChange={(event) => setInterval(event.target.value as ScheduleInterval)}>
+                      <option value="daily">每天</option>
+                      <option value="once">单次</option>
+                      <option value="weekly">每周</option>
+                      <option value="biweekly">每双周</option>
+                      <option value="monthly">每月</option>
+                      <option value="yearly">每年</option>
+                    </select>
+                  </div>
                 </label>
                 <label>
-                  <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                  <div className="scheduled-task-plan-field">
+                    <span className="scheduled-task-plan-field__prefix">时间：</span>
+                    <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                  </div>
                 </label>
                 <label>
                   <button
@@ -517,6 +523,7 @@ export default function ScheduledTasksView({
                       input?.focus();
                     }}
                   >
+                    <span className="scheduled-task-plan-field__prefix">有效期：</span>
                     <span className="scheduled-task-expiry__value">
                       {expiresAt
                         ? `${expiresAt.split("-").join("/")} 23:59`
