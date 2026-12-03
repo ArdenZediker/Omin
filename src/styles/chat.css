@@ -4728,6 +4728,17 @@
   font-weight: 500;
 }
 
+/* 每年月份行：左侧月份名 + 右侧两位日期，整行一键选定 */
+.scheduled-task-plan-menu__item--wide {
+  justify-content: space-between;
+  min-width: 190px;
+}
+
+.scheduled-task-plan-menu__day {
+  color: var(--omni-app-muted);
+  font-size: 12px;
+}
+
 .scheduled-task-plan-menu__submenu {
   position: absolute;
   left: calc(100% - 4px);
