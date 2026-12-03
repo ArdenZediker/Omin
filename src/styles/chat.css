@@ -4463,6 +4463,7 @@
 }
 .scheduled-task-form { gap: 14px; padding-bottom: 16px; }
 .scheduled-task-form textarea { resize: vertical; min-height: 88px; }
+.scheduled-task-form.omni-dialog__body { overflow: visible; }
 .scheduled-task-field-hint { color: var(--omni-app-muted); font-size: 11px; }
 .scheduled-task-form-error { margin: 0; color: var(--omni-danger, #cf222e); font-size: 12px; }
 .scheduled-task-backdrop { z-index: 130; }
@@ -4636,7 +4637,6 @@
   border: 1px solid var(--omni-panel-border);
   border-radius: 9px;
   background: var(--omni-panel-bg);
-  overflow: hidden;
 }
 
 .scheduled-task-plan-field__prefix {
