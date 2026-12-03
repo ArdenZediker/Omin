@@ -720,26 +720,30 @@ export default function ScheduledTasksView({
                           <Clock3 size={14} strokeWidth={1.8} className="scheduled-task-time-field__icon" />
                           {timeMenuOpen && (
                             <div className="scheduled-task-time-menu">
-                              {[...Array(24).keys()].map((hour) => (
-                                <button
-                                  key={hour}
-                                  type="button"
-                                  className={`scheduled-task-time-menu__item ${Number(runTime.split(":")[0]) === hour ? "scheduled-task-time-menu__item--active" : ""}`}
-                                  onClick={() => setRunTime(`${String(hour).padStart(2, "0")}:${runTime.split(":")[1] || "00"}`)}
-                                >
-                                  {String(hour).padStart(2, "0")}
-                                </button>
-                              ))}
-                              {[...Array(60).keys()].map((minute) => (
-                                <button
-                                  key={minute}
-                                  type="button"
-                                  className={`scheduled-task-time-menu__item scheduled-task-time-menu__item--minute ${Number(runTime.split(":")[1]) === minute ? "scheduled-task-time-menu__item--active" : ""}`}
-                                  onClick={() => setRunTime(`${runTime.split(":")[0] || "00"}:${String(minute).padStart(2, "0")}`)}
-                                >
-                                  {String(minute).padStart(2, "0")}
-                                </button>
-                              ))}
+                              <div className="scheduled-task-time-menu__column">
+                                {[...Array(24).keys()].map((hour) => (
+                                  <button
+                                    key={hour}
+                                    type="button"
+                                    className={`scheduled-task-time-menu__item ${Number(runTime.split(":")[0]) === hour ? "scheduled-task-time-menu__item--active" : ""}`}
+                                    onClick={() => setRunTime(`${String(hour).padStart(2, "0")}:${runTime.split(":")[1] || "00"}`)}
+                                  >
+                                    {String(hour).padStart(2, "0")}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="scheduled-task-time-menu__column">
+                                {[...Array(60).keys()].map((minute) => (
+                                  <button
+                                    key={minute}
+                                    type="button"
+                                    className={`scheduled-task-time-menu__item ${Number(runTime.split(":")[1]) === minute ? "scheduled-task-time-menu__item--active" : ""}`}
+                                    onClick={() => setRunTime(`${runTime.split(":")[0] || "00"}:${String(minute).padStart(2, "0")}`)}
+                                  >
+                                    {String(minute).padStart(2, "0")}
+                                  </button>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </div>

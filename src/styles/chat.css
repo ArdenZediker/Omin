@@ -4892,10 +4892,26 @@
   box-shadow: var(--omni-dialog-shadow);
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 3px;
+  gap: 5px;
+  overflow: hidden;
 }
 
 .scheduled-task-time-menu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.scheduled-task-time-menu__column {
+  max-height: min(224px, calc(100vh - 300px));
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scheduled-task-time-menu__column::-webkit-scrollbar {
   width: 0;
   height: 0;
 }
