@@ -517,8 +517,13 @@ export default function ScheduledTasksView({
                   <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
                 </label>
                 <label>
-                  <span>有效期：{expiresAt ? expiresAt.split("-").join("/") : "长期有效"}</span>
-                  <input type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+                  <span>有效期：</span>
+                  <input
+                    type="date"
+                    value={expiresAt}
+                    onChange={(event) => setExpiresAt(event.target.value)}
+                    placeholder="长期有效"
+                  />
                 </label>
               </div>
               {error && <p className="scheduled-task-form-error" role="alert">{error}</p>}

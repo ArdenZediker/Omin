@@ -4610,6 +4610,10 @@
   padding: 0 10px;
 }
 
+.scheduled-task-plan-row input[type="date"]::placeholder {
+  color: var(--omni-app-muted);
+}
+
 .scheduled-task-template-dialog {
   width: min(960px, calc(100vw - 40px));
   max-height: min(760px, calc(100vh - 48px));
