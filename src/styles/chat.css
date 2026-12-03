@@ -4660,6 +4660,75 @@
   color: var(--omni-app-muted);
 }
 
+/* 有效期显示按钮：未填显示「长期有效」，填了显示具体日期并带清除按钮 */
+.scheduled-task-expiry {
+  position: relative;
+  height: 40px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 9px;
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-text);
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.scheduled-task-expiry:hover {
+  border-color: color-mix(in srgb, var(--omni-accent) 40%, var(--omni-panel-border));
+}
+
+.scheduled-task-expiry__value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.scheduled-task-expiry__value--empty,
+.scheduled-task-expiry:has(.scheduled-task-expiry__value:empty) {
+  color: var(--omni-app-muted);
+}
+
+.scheduled-task-expiry__icon {
+  flex-shrink: 0;
+  color: var(--omni-app-muted);
+}
+
+.scheduled-task-expiry__clear {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--omni-app-text) 8%, transparent);
+  color: var(--omni-app-muted);
+  cursor: pointer;
+}
+
+.scheduled-task-expiry__clear:hover {
+  background: color-mix(in srgb, #dc5050 16%, transparent);
+  color: #dc5050;
+}
+
+/* 隐藏的原生日期输入：仅作为 showPicker 的触发载体 */
+.scheduled-task-expiry__input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .scheduled-task-template-dialog {
   width: min(960px, calc(100vw - 40px));
   max-height: min(760px, calc(100vh - 48px));

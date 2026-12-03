@@ -518,12 +518,53 @@ export default function ScheduledTasksView({
                 </label>
                 <label>
                   <span>有效期：</span>
-                  <input
-                    type="date"
-                    value={expiresAt}
-                    onChange={(event) => setExpiresAt(event.target.value)}
-                    placeholder="长期有效"
-                  />
+                  <button
+                    type="button"
+                    className="scheduled-task-expiry"
+                    title={expiresAt ? "点击修改有效期" : "点击设置有效期"}
+                    onClick={(event) => {
+                      const input = event.currentTarget.querySelector("input");
+                      input?.showPicker?.();
+                      input?.focus();
+                    }}
+                  >
+                    <span className="scheduled-task-expiry__value">
+                      {expiresAt
+                        ? `${expiresAt.split("-").join("/")} 23:59`
+                        : "长期有效"}
+                    </span>
+                    {expiresAt ? (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="scheduled-task-expiry__clear"
+                        aria-label="清除有效期，恢复长期有效"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpiresAt("");
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.stopPropagation();
+                            setExpiresAt("");
+                          }
+                        }}
+                      >
+                        <X size={13} strokeWidth={1.8} />
+                      </span>
+                    ) : (
+                      <Clock3 size={14} strokeWidth={1.8} className="scheduled-task-expiry__icon" />
+                    )}
+                    {/* 隐藏的日期输入：点击触发原生日期选择器，值变化立即同步到显示层 */}
+                    <input
+                      type="date"
+                      value={expiresAt}
+                      onChange={(event) => setExpiresAt(event.target.value)}
+                      className="scheduled-task-expiry__input"
+                      tabIndex={-1}
+                      aria-hidden="true"
+                    />
+                  </button>
                 </label>
               </div>
               {error && <p className="scheduled-task-form-error" role="alert">{error}</p>}
