@@ -229,6 +229,12 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         try {
           const settled = await store.settle(record, status, message);
           if (status === "delivered") clearIssue(task.id);
+        // 单次任务投递成功后自动停用，避免 expiresAt 槽位被反复扫描。
+        if (status === "delivered" && typeof task.expiresAt === "number"
+          && Math.abs(record.scheduledAt - task.expiresAt) < 60_000) {
+          current.current.setScheduledTasks((old) => old.map((item) => item.id === task.id
+            ? { ...item, enabled: false } : item));
+        }
           void recordHistory({
             taskId: task.id,
             scheduledAt: record.scheduledAt,

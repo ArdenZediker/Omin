@@ -694,6 +694,10 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         | "session";
       const sessionId = strArg(args, "sessionId", "session_id") ?? "";
       const enabled = args?.enabled === undefined ? true : args.enabled === true;
+      const expiresAtArg = args?.expiresAt;
+      const expiresAt = typeof expiresAtArg === "number" && Number.isFinite(expiresAtArg) && expiresAtArg > 0
+        ? expiresAtArg
+        : null;
       if (!title || !prompt || !cron) {
         return { ok: false, error: "用法：/save_scheduled_task {title, prompt, cron}；可传 id 编辑已有任务。" };
       }
@@ -740,6 +744,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         target,
         ...(target === "session" && sessionId ? { sessionId } : {}),
         enabled,
+        expiresAt,
         createdAt: now,
         updatedAt: now,
       });

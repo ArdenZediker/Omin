@@ -57,6 +57,9 @@ export function matchesCron(cron: ParsedCron, date: Date): boolean {
 export function findLatestScheduleOccurrence(task: ScheduledTaskRecord, now: number): ScheduleOccurrence | null {
   if (!task.enabled) return null;
   if (typeof task.expiresAt === "number" && Number.isFinite(task.expiresAt) && task.expiresAt < now) return null;
+  // 单次任务：expiresAt 即唯一触发时间，触发一次（lastRunAt 记录）后不再重复。
+  if (typeof task.expiresAt === "number" && Number.isFinite(task.expiresAt)
+    && typeof task.lastRunAt === "number" && task.lastRunAt >= task.expiresAt) return null;
   const cron = parseCron(task.cron);
   if (!Number.isFinite(task.createdAt) || !Number.isFinite(now)) throw new Error("提醒创建时间无效");
   if (task.lastRunAt != null && !Number.isFinite(task.lastRunAt)) throw new Error("提醒上次时段时间无效");

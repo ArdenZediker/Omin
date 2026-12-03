@@ -4772,6 +4772,31 @@
   padding: 0 6px 0 0;
 }
 
+/* 单次模式 datetime / 间隔模式小时数选择：继承统一字段框样式 */
+.scheduled-task-plan-row input[type="datetime-local"] {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--omni-app-text);
+  font-size: 12px;
+  padding: 0 6px 0 0;
+}
+
+.scheduled-task-plan-row select.scheduled-task-plan-select {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--omni-app-text);
+  font-size: 13px;
+  padding: 0 6px 0 0;
+}
+
 .scheduled-task-plan-row input[type="date"]::placeholder {
   color: var(--omni-app-muted);
 }

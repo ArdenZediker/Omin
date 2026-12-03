@@ -43,7 +43,7 @@ type Filter = "all" | "enabled" | "paused";
 type Section = "tasks" | "history";
 type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
 const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
-type ScheduleInterval = "once" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
+type ScheduleInterval = "once" | "hourly" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
 const TASK_TEMPLATES = [
@@ -130,7 +130,16 @@ export default function ScheduledTasksView({
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
   const [intervalSubmenu, setIntervalSubmenu] = useState<ScheduleInterval | null>(null);
   const [runTime, setRunTime] = useState("09:00");
+  /** 单次模式的触发时间（datetime-local 格式）。 */
+  const [onceAt, setOnceAt] = useState(() => {
+    const now = new Date(Date.now() + 60_000);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  });
   const [expiresAt, setExpiresAt] = useState("");
+  /** 间隔模式（图二）：每小时/每 N 小时；为空表示不按间隔。 */
+  const [intervalHours, setIntervalHours] = useState<number>(1);
+  const [intervalMode, setIntervalMode] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
   useDialogFocus(dialogRef, creating);
@@ -164,6 +173,8 @@ export default function ScheduledTasksView({
     setCreateMenuOpen(false);
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setIntervalMode(false);
+    setIntervalHours(1);
   };
   const openTemplates = () => {
     setCreateMenuOpen(false);
@@ -207,6 +218,8 @@ export default function ScheduledTasksView({
     setInterval("daily");
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setIntervalMode(false);
+    setIntervalHours(1);
     setRunTime("09:00");
     setExpiresAt("");
   };
@@ -215,23 +228,33 @@ export default function ScheduledTasksView({
     const title = draft.title.trim();
     const prompt = draft.prompt.trim();
     if (!title || !prompt) { setError("请填写任务名称和提醒内容。"); return; }
-    const [hourText, minuteText] = runTime.split(":");
-    const hour = Number(hourText);
-    const minute = Number(minuteText);
-    let cron = `${minute} ${hour} * * *`;
+    let cron = "";
     let taskExpiresAt: number | null = null;
+    let taskCreatedAt = editing?.createdAt ?? Date.now();
     try {
-      if (interval === "weekly") {
-        cron = `${minute} ${hour} * * ${weekday}`;
-      } else if (interval === "monthly") {
-        cron = `${minute} ${hour} ${monthDay} * *`;
-      } else if (interval === "yearly") {
-        cron = `${minute} ${hour} ${monthDay} ${new Date().getMonth() + 1} *`;
-      }
-      if (expiresAt) {
-        const parsed = new Date(`${expiresAt}T${runTime}:00`);
-        if (Number.isNaN(parsed.getTime())) throw new Error("有效期日期无效。");
-        taskExpiresAt = parsed.getTime() + 60_000;
+      if (intervalMode) {
+        // 间隔模式：每小时/每 N 小时，从创建时间起每 N 小时触发一次。
+        cron = `0 */${intervalHours} * * *`;
+      } else if (interval === "once") {
+        // 单次模式：只在选定时间触发一次（用 expiresAt 承载，触发后自动停用）。
+        const parsed = new Date(onceAt);
+        if (Number.isNaN(parsed.getTime())) throw new Error("单次触发时间无效。");
+        if (parsed.getTime() < Date.now()) throw new Error("单次触发时间必须晚于当前时间。");
+        taskExpiresAt = parsed.getTime();
+        cron = "0 0 1 1 *";
+      } else {
+        const [hourText, minuteText] = runTime.split(":");
+        const hour = Number(hourText);
+        const minute = Number(minuteText);
+        if (interval === "weekly") {
+          cron = `${minute} ${hour} * * ${weekday}`;
+        } else if (interval === "monthly") {
+          cron = `${minute} ${hour} ${monthDay} * *`;
+        } else if (interval === "yearly") {
+          cron = `${minute} ${hour} ${monthDay} ${new Date().getMonth() + 1} *`;
+        } else {
+          cron = `${minute} ${hour} * * *`;
+        }
       }
       parseCron(cron);
     }
@@ -246,7 +269,7 @@ export default function ScheduledTasksView({
       id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
       sessionId,
       enabled: editing?.enabled ?? true, expiresAt: taskExpiresAt, lastRunAt: editing?.lastRunAt ?? null,
-      createdAt: editing?.createdAt ?? now, updatedAt: now,
+      createdAt: taskCreatedAt, updatedAt: now,
     };
     onTasksChange((current) => editing
       ? current.map((task) => task.id === editing.id ? value : task)
@@ -514,6 +537,7 @@ export default function ScheduledTasksView({
                     >
                       <span className="scheduled-task-plan-trigger__value">
                         {interval === "once" && "单次"}
+                        {intervalMode && `间隔`}
                         {interval === "daily" && "每天"}
                         {interval === "weekly" && `每周 ${WEEKDAY_OPTIONS[weekday]}`}
                         {interval === "biweekly" && `每双周 ${WEEKDAY_OPTIONS[weekday]}`}
@@ -526,6 +550,7 @@ export default function ScheduledTasksView({
                       <div className="scheduled-task-plan-menu">
                         {([
                           { value: "once", label: "单次" },
+                          { value: "hourly", label: "间隔" },
                           { value: "daily", label: "每天" },
                           { value: "weekly", label: "每周", sub: true },
                           { value: "biweekly", label: "每双周", sub: true },
@@ -541,7 +566,12 @@ export default function ScheduledTasksView({
                                 if (option.sub) {
                                   setIntervalSubmenu(option.value);
                                 } else {
-                                  setInterval(option.value);
+                                  if (option.value === "hourly") {
+                                    setIntervalMode(true);
+                                  } else {
+                                    setIntervalMode(false);
+                                    setInterval(option.value);
+                                  }
                                   setIntervalMenuOpen(false);
                                   setIntervalSubmenu(null);
                                 }
@@ -593,8 +623,35 @@ export default function ScheduledTasksView({
                 </label>
                 <label>
                   <div className="scheduled-task-plan-field">
-                    <span className="scheduled-task-plan-field__prefix">时间：</span>
-                    <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                    {intervalMode ? (
+                      <>
+                        <span className="scheduled-task-plan-field__prefix">每隔：</span>
+                        <select
+                          className="scheduled-task-plan-select"
+                          value={intervalHours}
+                          onChange={(event) => setIntervalHours(Number(event.target.value))}
+                        >
+                          {Array.from({ length: 12 }, (_, index) => index + 1).map((hour) => (
+                            <option key={hour} value={hour}>{hour} 小时</option>
+                          ))}
+                        </select>
+                      </>
+                    ) : interval === "once" ? (
+                      <>
+                        <span className="scheduled-task-plan-field__prefix">时间：</span>
+                        <input
+                          type="datetime-local"
+                          className="scheduled-task-plan-datetime"
+                          value={onceAt}
+                          onChange={(event) => setOnceAt(event.target.value)}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <span className="scheduled-task-plan-field__prefix">时间：</span>
+                        <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                      </>
+                    )}
                   </div>
                 </label>
                 <label>
