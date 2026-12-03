@@ -4980,6 +4980,8 @@
 }
 
 .scheduled-task-expiry__clear {
+  position: relative;
+  z-index: 2;
   flex-shrink: 0;
   width: 20px;
   height: 20px;
@@ -5006,6 +5008,7 @@
   opacity: 0;
   /* 铺满整框并接收原生点击；showPicker 不可用时点击 input 本身仍可弹出选择器 */
   pointer-events: auto;
+  z-index: 1;
 }
 
 .scheduled-task-template-dialog {
