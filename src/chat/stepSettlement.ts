@@ -19,9 +19,8 @@ export function isResolvedAsSuccess(step: ChatStep): boolean {
   );
 }
 
-/** 单条消息：把所有 tool_call 的 running 过渡态定案为 interrupted（无变化返回原数组）。
- *  已经是「成功 result」的 running 步骤跳过——它们其实已完成，避免被误标 interrupted。 */
-export function settleMessageSteps(steps: ChatStep[] | undefined): ChatStep[] | undefined {
+/** 单层步骤流：把工具与子智能体派遣卡片的 running 过渡态定案为 interrupted。 */
+function settleStepList(steps: ChatStep[] | undefined): ChatStep[] | undefined {
   if (!steps || steps.length === 0) return steps;
   let changed = false;
   const next = steps.map((step) => {
@@ -29,9 +28,25 @@ export function settleMessageSteps(steps: ChatStep[] | undefined): ChatStep[] | 
       changed = true;
       return { ...step, status: "interrupted" as const };
     }
+    if (step.type === "action" && step.status === "running") {
+      changed = true;
+      return { ...step, status: "interrupted" as const };
+    }
+    if (step.type === "action" && step.subSteps?.length) {
+      const settledChildren = settleStepList(step.subSteps);
+      if (settledChildren !== step.subSteps) {
+        changed = true;
+        return { ...step, subSteps: settledChildren };
+      }
+    }
     return step;
   });
   return changed ? next : steps;
+}
+
+/** 单条消息：running 过渡态递归定案（含子智能体嵌套步骤）。 */
+export function settleMessageSteps(steps: ChatStep[] | undefined): ChatStep[] | undefined {
+  return settleStepList(steps);
 }
 
 /** 消息数组：把所有 running 过渡态步骤定案为 interrupted（幂等；无变化返回原引用） */
@@ -46,7 +61,7 @@ export function settleInterruptedSteps(messages: Message[]): Message[] {
   return changed ? next : messages;
 }
 
-/** 未完成（running / interrupted）工具步骤的数量（成功完成的 running 不计） */
+/** 未完成（running / interrupted）工具与派遣步骤的数量（成功完成的 running 不计，递归嵌套步骤） */
 export function countIncompleteToolSteps(steps: ChatStep[] | undefined): number {
   if (!steps) return 0;
   return steps.reduce(
@@ -56,7 +71,9 @@ export function countIncompleteToolSteps(steps: ChatStep[] | undefined): number 
       (s.status === "running" || s.status === "interrupted") &&
       !isResolvedAsSuccess(s)
         ? 1
-        : 0),
+        : 0) +
+      (s.type === "action" && (s.status === "running" || s.status === "interrupted") ? 1 : 0) +
+      (s.type === "action" ? countIncompleteToolSteps(s.subSteps) : 0),
     0
   );
 }

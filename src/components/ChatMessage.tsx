@@ -734,6 +734,18 @@ function ProcessBlock({
       : durationText
         ? `已完成，用时 ${durationText}`
         : "已完成";
+  /** 子智能体派遣卡片数（递归嵌套计入），摘要行一眼看出本轮派发了几个子 Agent。 */
+  const countSubAgentDispatches = (items: ChatStep[] | undefined): number =>
+    (items ?? []).reduce(
+      (total, step) =>
+        total +
+        (step.type === "action" && step.dispatchId ? 1 : 0) +
+        (step.type === "action" ? countSubAgentDispatches(step.subSteps) : 0),
+      0
+    );
+  const subAgentCount = countSubAgentDispatches(steps as ChatStep[] | undefined);
+  const summaryWithSubAgents =
+    subAgentCount > 0 ? `${summaryText} · ${subAgentCount} 次子智能体` : summaryText;
 
   return (
     <div
@@ -750,7 +762,7 @@ function ProcessBlock({
         }}
         aria-expanded={expanded}
       >
-        <span className="message-process__label">{summaryText}</span>
+        <span className="message-process__label">{summaryWithSubAgents}</span>
         <ChevronDown
           size={14}
           strokeWidth={1.8}
