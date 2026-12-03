@@ -132,6 +132,7 @@ export default function ScheduledTasksView({
   const [yearlyMonth, setYearlyMonth] = useState<number>(new Date().getMonth() + 1);
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
   const [intervalSubmenu, setIntervalSubmenu] = useState<ScheduleInterval | null>(null);
+  const [timeMenuOpen, setTimeMenuOpen] = useState(false);
   const [runTime, setRunTime] = useState("09:00");
   /** 单次模式的触发时间（datetime-local 格式）。 */
   const [onceAt, setOnceAt] = useState(() => {
@@ -145,7 +146,6 @@ export default function ScheduledTasksView({
   const [intervalMode, setIntervalMode] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
-  const timeInputRef = useRef<HTMLInputElement | null>(null);
   useDialogFocus(dialogRef, creating);
 
   const filteredTasks = useMemo(() => tasks.filter((task) => {
@@ -177,6 +177,7 @@ export default function ScheduledTasksView({
     setCreateMenuOpen(false);
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setTimeMenuOpen(false);
     setIntervalMode(false);
     setIntervalHours(1);
   };
@@ -222,6 +223,7 @@ export default function ScheduledTasksView({
     setInterval("daily");
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setTimeMenuOpen(false);
     setIntervalMode(false);
     setIntervalHours(1);
     setRunTime("09:00");
@@ -685,27 +687,36 @@ export default function ScheduledTasksView({
                           className="scheduled-task-time-field"
                           title="点击选择时间"
                           onClick={() => {
-                            try {
-                              timeInputRef.current?.showPicker?.();
-                            } catch {
-                              // WebView2 可能不支持 showPicker；input 已铺满整框，可直接点击触发原生选择器
-                            }
-                            timeInputRef.current?.focus();
+                            setTimeMenuOpen((open) => !open);
                           }}
                         >
                           <span className="scheduled-task-plan-field__prefix">时间：</span>
                           <span className="scheduled-task-time-field__value">{runTime}</span>
                           <Clock3 size={14} strokeWidth={1.8} className="scheduled-task-time-field__icon" />
-                          {/* 隐藏的原生时间输入：点击整框触发选择器，值变化立即同步 */}
-                          <input
-                            ref={timeInputRef}
-                            type="time"
-                            value={runTime}
-                            onChange={(event) => setRunTime(event.target.value)}
-                            className="scheduled-task-expiry__input"
-                            tabIndex={-1}
-                            aria-hidden="true"
-                          />
+                          {timeMenuOpen && (
+                            <div className="scheduled-task-time-menu">
+                              {[...Array(24).keys()].map((hour) => (
+                                <button
+                                  key={hour}
+                                  type="button"
+                                  className={`scheduled-task-time-menu__item ${Number(runTime.split(":")[0]) === hour ? "scheduled-task-time-menu__item--active" : ""}`}
+                                  onClick={() => setRunTime(`${String(hour).padStart(2, "0")}:${runTime.split(":")[1] || "00"}`)}
+                                >
+                                  {String(hour).padStart(2, "0")}
+                                </button>
+                              ))}
+                              {[...Array(60).keys()].map((minute) => (
+                                <button
+                                  key={minute}
+                                  type="button"
+                                  className={`scheduled-task-time-menu__item scheduled-task-time-menu__item--minute ${Number(runTime.split(":")[1]) === minute ? "scheduled-task-time-menu__item--active" : ""}`}
+                                  onClick={() => setRunTime(`${runTime.split(":")[0] || "00"}:${String(minute).padStart(2, "0")}`)}
+                                >
+                                  {String(minute).padStart(2, "0")}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </>
                     )}

@@ -4864,6 +4864,54 @@
   color: var(--omni-app-muted);
 }
 
+/* 自绘时间选择：替代 WebView2 原生选择器，避免原生蓝色选中块样式 */
+.scheduled-task-time-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 90;
+  width: min(240px, calc(100vw - 120px));
+  max-height: min(240px, calc(100vh - 280px));
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 8px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 12px;
+  background: var(--omni-panel-bg);
+  box-shadow: var(--omni-dialog-shadow);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.scheduled-task-time-menu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.scheduled-task-time-menu__item {
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--omni-app-text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.scheduled-task-time-menu__item:hover {
+  background: color-mix(in srgb, var(--omni-accent) 10%, transparent);
+}
+
+.scheduled-task-time-menu__item--active {
+  color: var(--omni-accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--omni-accent) 12%, transparent);
+}
+
 /* 有效期显示按钮：未填显示「长期有效」，填了显示具体日期并带清除按钮 */
 .scheduled-task-expiry {
   position: relative;
