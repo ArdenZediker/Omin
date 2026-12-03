@@ -4681,6 +4681,8 @@
   min-width: 150px;
   max-height: min(280px, calc(100vh - 240px));
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 6px;
   border: 1px solid var(--omni-panel-border);
   border-radius: 10px;
@@ -4689,6 +4691,11 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.scheduled-task-plan-menu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .scheduled-task-plan-menu__row {
@@ -4729,6 +4736,8 @@
   min-width: 110px;
   max-height: min(260px, calc(100vh - 260px));
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 6px;
   border: 1px solid var(--omni-panel-border);
   border-radius: 10px;
@@ -4737,6 +4746,11 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.scheduled-task-plan-menu__submenu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .scheduled-task-plan-row label span {
