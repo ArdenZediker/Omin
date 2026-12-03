@@ -4802,6 +4802,7 @@
   color: var(--omni-app-text);
   font-size: 12px;
   padding: 0 6px 0 0;
+  color-scheme: light dark;
 }
 
 /* 单次模式 datetime / 间隔模式小时数选择：继承统一字段框样式 */
@@ -4815,6 +4816,7 @@
   color: var(--omni-app-text);
   font-size: 12px;
   padding: 0 6px 0 0;
+  color-scheme: light dark;
 }
 
 .scheduled-task-plan-row select.scheduled-task-plan-select {
@@ -4928,7 +4930,8 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  pointer-events: none;
+  /* 铺满整框并接收原生点击；showPicker 不可用时点击 input 本身仍可弹出选择器 */
+  pointer-events: auto;
 }
 
 .scheduled-task-template-dialog {

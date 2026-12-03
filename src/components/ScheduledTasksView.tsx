@@ -682,7 +682,11 @@ export default function ScheduledTasksView({
                           className="scheduled-task-time-field"
                           title="点击选择时间"
                           onClick={() => {
-                            timeInputRef.current?.showPicker?.();
+                            try {
+                              timeInputRef.current?.showPicker?.();
+                            } catch {
+                              // WebView2 可能不支持 showPicker；input 已铺满整框，可直接点击触发原生选择器
+                            }
                             timeInputRef.current?.focus();
                           }}
                         >
@@ -711,7 +715,11 @@ export default function ScheduledTasksView({
                     title={expiresAt ? "点击修改有效期" : "点击设置有效期"}
                     onClick={(event) => {
                       const input = event.currentTarget.querySelector("input");
-                      input?.showPicker?.();
+                      try {
+                        input?.showPicker?.();
+                      } catch {
+                        // 与时间字段一致：input 自身接收点击，showPicker 仅作增强
+                      }
                       input?.focus();
                     }}
                   >
