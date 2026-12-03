@@ -46,6 +46,7 @@ const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
 type ScheduleInterval = "once" | "hourly" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
+const DAY_OPTIONS = Array.from({ length: 31 }, (_, index) => index + 1);
 const TASK_TEMPLATES = [
   { title: "每日 AI 新闻推送", description: "关注当天 AI 领域的重要动态，侧重 AI coding 与具身智能进展，筛选 3-5 条有价值的信息，简要说明事件内容及值得关注的原因。", cron: "0 9 * * *" },
   { title: "每日 5 个英语单词", description: "每天推荐 5 个高频实用英语单词，包含词义、音标、例句与记忆提示。", cron: "0 8 * * *" },
@@ -127,6 +128,10 @@ export default function ScheduledTasksView({
   /** 每周/每双周选的周几（0=周日）；每月/每年选的几号（1-31）。 */
   const [weekday, setWeekday] = useState<number>(1);
   const [monthDay, setMonthDay] = useState<number>(new Date().getDate());
+  /** 每年模式选的月份（1-12）。 */
+  const [yearlyMonth, setYearlyMonth] = useState<number>(new Date().getMonth() + 1);
+  /** 每年子菜单的层级：先选月再选日。 */
+  const [yearlySubmenu, setYearlySubmenu] = useState<"month" | "day" | null>(null);
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
   const [intervalSubmenu, setIntervalSubmenu] = useState<ScheduleInterval | null>(null);
   const [runTime, setRunTime] = useState("09:00");
@@ -173,6 +178,7 @@ export default function ScheduledTasksView({
     setCreateMenuOpen(false);
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setYearlySubmenu(null);
     setIntervalMode(false);
     setIntervalHours(1);
   };
@@ -218,6 +224,7 @@ export default function ScheduledTasksView({
     setInterval("daily");
     setIntervalMenuOpen(false);
     setIntervalSubmenu(null);
+    setYearlySubmenu(null);
     setIntervalMode(false);
     setIntervalHours(1);
     setRunTime("09:00");
@@ -251,7 +258,7 @@ export default function ScheduledTasksView({
         } else if (interval === "monthly") {
           cron = `${minute} ${hour} ${monthDay} * *`;
         } else if (interval === "yearly") {
-          cron = `${minute} ${hour} ${monthDay} ${new Date().getMonth() + 1} *`;
+        cron = `${minute} ${hour} ${monthDay} ${yearlyMonth} *`;
         } else {
           cron = `${minute} ${hour} * * *`;
         }
@@ -545,7 +552,7 @@ export default function ScheduledTasksView({
                         {interval === "weekly" && `每周 ${WEEKDAY_OPTIONS[weekday]}`}
                         {interval === "biweekly" && `每双周 ${WEEKDAY_OPTIONS[weekday]}`}
                         {interval === "monthly" && `每月 ${monthDay} 日`}
-                        {interval === "yearly" && `每年 ${new Date().getMonth() + 1}月${monthDay}日`}
+                        {interval === "yearly" && `每年 ${yearlyMonth}月${monthDay}日`}
                       </span>
                       <ChevronDown size={14} strokeWidth={1.8} className={intervalMenuOpen ? "rotate-180" : ""} />
                     </button>
@@ -601,6 +608,49 @@ export default function ScheduledTasksView({
                                         {label}
                                       </button>
                                     ))
+                                  : option.value === "yearly" ? (
+                                      yearlySubmenu === "month" ? (
+                                        MONTH_OPTIONS.map((month) => (
+                                          <button
+                                            key={month}
+                                            type="button"
+                                            className={`scheduled-task-plan-menu__item ${yearlyMonth === month ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                            onClick={() => {
+                                              setYearlyMonth(month);
+                                              setYearlySubmenu("day");
+                                            }}
+                                          >
+                                            {month} 月
+                                          </button>
+                                        ))
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="scheduled-task-plan-menu__item"
+                                            onClick={() => setYearlySubmenu("month")}
+                                          >
+                                            ‹ 返回月份
+                                          </button>
+                                          {DAY_OPTIONS.map((day) => (
+                                            <button
+                                              key={day}
+                                              type="button"
+                                              className={`scheduled-task-plan-menu__item ${monthDay === day ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                              onClick={() => {
+                                                setMonthDay(day);
+                                                setInterval(option.value);
+                                                setIntervalMenuOpen(false);
+                                                setIntervalSubmenu(null);
+                                                setYearlySubmenu(null);
+                                              }}
+                                            >
+                                              {day} 日
+                                            </button>
+                                          ))}
+                                        </>
+                                      )
+                                    )
                                   : MONTH_OPTIONS.map((day) => (
                                       <button
                                         key={day}
