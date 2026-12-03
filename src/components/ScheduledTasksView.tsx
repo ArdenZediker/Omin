@@ -556,13 +556,15 @@ export default function ScheduledTasksView({
                       }}
                     >
                       <span className="scheduled-task-plan-trigger__value">
-                        {interval === "once" && "单次"}
-                        {intervalMode && `间隔`}
-                        {interval === "daily" && "每天"}
-                        {interval === "weekly" && `每周 ${WEEKDAY_OPTIONS[weekday]}`}
-                        {interval === "biweekly" && `每双周 ${WEEKDAY_OPTIONS[weekday]}`}
-                        {interval === "monthly" && `每月 ${monthDay} 日`}
-                        {interval === "yearly" && `每年 ${yearlyMonth}月${monthDay}日`}
+                        {intervalMode ? "间隔" : interval === "once" ? "单次" : interval === "weekly"
+                          ? `每周 ${WEEKDAY_OPTIONS[weekday]}`
+                          : interval === "biweekly"
+                            ? `每双周 ${WEEKDAY_OPTIONS[weekday]}`
+                            : interval === "monthly"
+                              ? `每月 ${monthDay} 日`
+                              : interval === "yearly"
+                                ? `每年 ${yearlyMonth}月${monthDay}日`
+                                : "每天"}
                       </span>
                       <ChevronDown size={14} strokeWidth={1.8} className={intervalMenuOpen ? "rotate-180" : ""} />
                     </button>
