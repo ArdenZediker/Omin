@@ -144,6 +144,14 @@ export function ExecutionTimeline({
         }
         if (step.type === "tool_call") {
           const meta = getToolActionMeta(step.name);
+          // 子 Agent 的通用工具行与专属派遣卡片二选一：已有 dispatchId 卡片时隐藏通用行，
+          // 避免同一派遣在时间线里重复出现；无卡片时（如派遣被拒绝、旧消息兼容）保留工具行展示原因。
+          if (
+            step.name === "agent" &&
+            items.some((candidate) => candidate.type === "action" && candidate.dispatchId)
+          ) {
+            return null;
+          }
           // running 过渡态仅在流式进行中有意义（转圈）；定案态 interrupted（或流式结束后仍遗留
           // running 步骤的旧数据兜底）一律弱化为「已中断」呈现，不再无限转圈。
           //
