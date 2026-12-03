@@ -23,17 +23,18 @@ function renderScheduledTasks() {
 }
 
 describe("ScheduledTasksView yearly plan menu", () => {
-  it("keeps the selected day attached to every month row while scrolling", () => {
+  it("shows a complete 1-31 day column beside months", () => {
     renderScheduledTasks();
 
     fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
     fireEvent.click(screen.getByRole("button", { name: "重复：" }));
     fireEvent.click(screen.getByRole("button", { name: "每年" }));
 
-    const dayCells = Array.from(document.querySelectorAll(".scheduled-task-plan-menu__day"))
-      .map((cell) => cell.textContent);
+    const dayColumn = document.querySelector(".scheduled-task-plan-day-column:nth-child(2)");
+    const dayCells = Array.from(dayColumn?.querySelectorAll("button") ?? []).map((cell) => cell.textContent);
 
-    expect(dayCells).toHaveLength(12);
-    expect(new Set(dayCells).size).toBe(1);
+    expect(dayCells).toHaveLength(31);
+    expect(dayCells[0]).toBe("1 日");
+    expect(dayCells[30]).toBe("31 日");
   });
 });

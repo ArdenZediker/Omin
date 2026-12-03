@@ -45,7 +45,7 @@ type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
 const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
 type ScheduleInterval = "once" | "hourly" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-const MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
+const DAY_OPTIONS = Array.from({ length: 31 }, (_, index) => index + 1);
 const MONTH_LABELS = ["一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"];
 const TASK_TEMPLATES = [
   { title: "每日 AI 新闻推送", description: "关注当天 AI 领域的重要动态，侧重 AI coding 与具身智能进展，筛选 3-5 条有价值的信息，简要说明事件内容及值得关注的原因。", cron: "0 9 * * *" },
@@ -608,32 +608,42 @@ export default function ScheduledTasksView({
                                       </button>
                                     ))
                                   : option.value === "yearly" ? (
-                                      MONTH_LABELS.map((label, monthIndex) => {
-                                        const month = monthIndex + 1;
-                                        const daysInMonth = new Date(2024, month, 0).getDate();
-                                        const visibleDay = Math.min(monthDay, daysInMonth);
-                                        return (
-                                          <button
-                                            key={month}
-                                            type="button"
-                                            className={`scheduled-task-plan-menu__item scheduled-task-plan-menu__item--wide ${yearlyMonth === month ? "scheduled-task-plan-menu__item--active" : ""}`}
-                                            onClick={() => {
-                                              setYearlyMonth(month);
-                                              setMonthDay(Math.min(monthDay, daysInMonth));
-                                              setInterval(option.value);
-                                              setIntervalMenuOpen(false);
-                                              setIntervalSubmenu(null);
-                                            }}
-                                          >
-                                            <span>{label}</span>
-                                            <span className="scheduled-task-plan-menu__day">
-                                              {String(visibleDay).padStart(2, "0")}
-                                            </span>
-                                          </button>
-                                        );
-                                      })
+                                      <div className="scheduled-task-plan-day-columns">
+                                        <div className="scheduled-task-plan-day-column">
+                                          {MONTH_LABELS.map((label, monthIndex) => (
+                                            <button
+                                              key={label}
+                                              type="button"
+                                              className={`scheduled-task-plan-menu__item ${yearlyMonth === monthIndex + 1 ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                              onClick={() => {
+                                                setYearlyMonth(monthIndex + 1);
+                                                setInterval(option.value);
+                                              }}
+                                            >
+                                              {label}
+                                            </button>
+                                          ))}
+                                        </div>
+                                        <div className="scheduled-task-plan-day-column">
+                                          {DAY_OPTIONS.map((day) => (
+                                            <button
+                                              key={day}
+                                              type="button"
+                                              className={`scheduled-task-plan-menu__item ${monthDay === day ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                              onClick={() => {
+                                                setMonthDay(day);
+                                                setInterval(option.value);
+                                                setIntervalMenuOpen(false);
+                                                setIntervalSubmenu(null);
+                                              }}
+                                            >
+                                              {day} 日
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
                                     )
-                                  : MONTH_OPTIONS.map((day) => (
+                                    : DAY_OPTIONS.map((day) => (
                                       <button
                                         key={day}
                                         type="button"
