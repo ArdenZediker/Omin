@@ -524,12 +524,22 @@ export default function ScheduledTasksView({
               </div>
               <div className="scheduled-task-plan-row">
                 <label>
-                  <div className="scheduled-task-plan-field">
+                  <div
+                    className="scheduled-task-plan-field"
+                    onMouseLeave={() => {
+                      setIntervalMenuOpen(false);
+                      setIntervalSubmenu(null);
+                    }}
+                  >
                     <span className="scheduled-task-plan-field__prefix">重复：</span>
                     <button
                       type="button"
                       className="scheduled-task-plan-trigger"
                       aria-expanded={intervalMenuOpen}
+                      onMouseEnter={() => {
+                        setIntervalMenuOpen(true);
+                        setIntervalSubmenu(null);
+                      }}
                       onClick={() => {
                         setIntervalMenuOpen((open) => !open);
                         setIntervalSubmenu(null);
