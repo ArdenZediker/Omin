@@ -4820,6 +4820,35 @@
   color: var(--omni-app-muted);
 }
 
+/* 时间字段：整框可点击触发原生时间选择器，视觉与其它计划字段一致 */
+.scheduled-task-time-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.scheduled-task-time-field__value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--omni-app-text);
+  font-size: 12px;
+}
+
+.scheduled-task-time-field__icon {
+  flex-shrink: 0;
+  margin-right: 6px;
+  color: var(--omni-app-muted);
+}
+
 /* 有效期显示按钮：未填显示「长期有效」，填了显示具体日期并带清除按钮 */
 .scheduled-task-expiry {
   position: relative;

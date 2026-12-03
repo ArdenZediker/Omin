@@ -147,6 +147,7 @@ export default function ScheduledTasksView({
   const [intervalMode, setIntervalMode] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
+  const timeInputRef = useRef<HTMLInputElement | null>(null);
   useDialogFocus(dialogRef, creating);
 
   const filteredTasks = useMemo(() => tasks.filter((task) => {
@@ -701,8 +702,28 @@ export default function ScheduledTasksView({
                       </>
                     ) : (
                       <>
-                        <span className="scheduled-task-plan-field__prefix">时间：</span>
-                        <input type="time" value={runTime} onChange={(event) => setRunTime(event.target.value)} />
+                        <div
+                          className="scheduled-task-time-field"
+                          title="点击选择时间"
+                          onClick={() => {
+                            timeInputRef.current?.showPicker?.();
+                            timeInputRef.current?.focus();
+                          }}
+                        >
+                          <span className="scheduled-task-plan-field__prefix">时间：</span>
+                          <span className="scheduled-task-time-field__value">{runTime}</span>
+                          <Clock3 size={14} strokeWidth={1.8} className="scheduled-task-time-field__icon" />
+                          {/* 隐藏的原生时间输入：点击整框触发选择器，值变化立即同步 */}
+                          <input
+                            ref={timeInputRef}
+                            type="time"
+                            value={runTime}
+                            onChange={(event) => setRunTime(event.target.value)}
+                            className="scheduled-task-expiry__input"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                          />
+                        </div>
                       </>
                     )}
                   </div>
