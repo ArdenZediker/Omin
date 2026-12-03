@@ -4812,7 +4812,7 @@
   color: var(--omni-app-text);
   font-size: 12px;
   padding: 0 6px 0 0;
-  color-scheme: light dark;
+  color-scheme: inherit;
 }
 
 /* 单次模式 datetime / 间隔模式小时数选择：继承统一字段框样式 */
@@ -4826,7 +4826,7 @@
   color: var(--omni-app-text);
   font-size: 12px;
   padding: 0 6px 0 0;
-  color-scheme: light dark;
+  color-scheme: inherit;
 }
 
 .scheduled-task-plan-row select.scheduled-task-plan-select {
