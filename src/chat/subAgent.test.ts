@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PluginManifest } from "../plugins/types";
+import type { ChatStep } from "../adapters/types";
 import type { Project } from "./types";
 import {
   SUB_AGENT_TOOL_IDS,
@@ -382,6 +383,26 @@ describe("runSubAgent", () => {
     const labels = onToolStep.mock.calls.map(([step]) => (step as { label: string }).label);
     expect(labels[0]).toBe("派出子Agent");
     expect(labels[labels.length - 1]).toBe("子Agent完成");
+  });
+
+  it("子 Agent 内部工具步骤收进派遣卡片的嵌套 subSteps，不再平铺到父时间线", async () => {
+    mockedExecuteChatTurn.mockImplementation(async (options) => {
+      options.onToolStep?.({ type: "tool_call", name: "read_file", arguments: "{}", result: "内容" });
+      return { content: "报告", toolRounds: 1, usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 }, estimated: false } as never;
+    });
+    const onToolStep = vi.fn();
+    await runSubAgent({ args: "做点调研", context: makeContext({ onToolStep }) });
+    const steps = onToolStep.mock.calls.map(([step]) => step as Extract<ChatStep, { type: "action" }>);
+    const dispatchSteps = steps.filter((step) => step.type === "action" && step.dispatchId);
+    // running → 内部步骤实时并入 → 完成态升级：三次推送共用同一 dispatchId
+    expect(dispatchSteps).toHaveLength(3);
+    expect(dispatchSteps[0].status).toBe("running");
+    expect(dispatchSteps[0].subSteps).toHaveLength(0);
+    expect(dispatchSteps[1].subSteps?.map((step) => step.type === "tool_call" ? step.name : "")).toEqual(["read_file"]);
+    expect(dispatchSteps[2].status).toBe("completed");
+    expect(dispatchSteps[2].subSteps?.map((step) => step.type === "tool_call" ? step.name : "")).toEqual(["read_file"]);
+    // 父时间线不再出现内部工具步骤
+    expect(steps.some((step) => (step as { type: string }).type === "tool_call")).toBe(false);
   });
 
   it("嵌套调用被拒绝（深度守卫）", async () => {

@@ -396,7 +396,18 @@ export function useChatRuntime({
           a.type === "tool_call" && a.name === b.name;
 
         let nextSteps: ChatStep[];
-        if (step.type === "tool_call" && step.status === "running") {
+        if (step.type === "action" && step.dispatchId) {
+          // 子智能体派遣 / 专家团阶段卡片：按 dispatchId 原地升级，实时把内部步骤并入嵌套容器。
+          const dispatchIdx = existing.findIndex(
+            (candidate) => candidate.type === "action" && candidate.dispatchId === step.dispatchId
+          );
+          if (dispatchIdx >= 0) {
+            nextSteps = existing.slice();
+            nextSteps[dispatchIdx] = step;
+          } else {
+            nextSteps = [...existing, step];
+          }
+        } else if (step.type === "tool_call" && step.status === "running") {
           // running 过渡态：同工具同参数已在跑则跳过，否则追加
           if (existing.some((s) => sameCall(s, step) && s.status === "running")) return prev;
           nextSteps = [...existing, step];
@@ -1899,6 +1910,31 @@ export function useChatRuntime({
             return {
               status: result.run.status === "completed" ? "completed" : "failed",
               outputText: formatExpertTeamReports(activeExpertTeam, result.reports),
+              teamReportStep: {
+                type: "action" as const,
+                label: "专家团协作",
+                title: activeExpertTeam.name,
+                icon: "Users",
+                teamReport: {
+                  teamName: activeExpertTeam.name,
+                  phases: [...new Set(result.reports.map((report) => report.phaseName ?? "专家团协作"))].map(
+                    (phaseName) => ({
+                      name: phaseName,
+                      members: result.reports
+                        .filter((report) => (report.phaseName ?? "专家团协作") === phaseName)
+                        .map((report) => {
+                          const member = selectedMembers.find((entry) => entry.id === report.memberId);
+                          return {
+                            name: report.memberName,
+                            role: member?.role ?? "专家意见",
+                            status: report.status === "failed" ? ("failed" as const) : ("completed" as const),
+                            summary: report.outputText.slice(0, 160),
+                          };
+                        }),
+                    })
+                  ),
+                },
+              },
             };
           };
           if (ENABLE_AGENT_HOST_TURNS) {

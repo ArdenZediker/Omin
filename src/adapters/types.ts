@@ -229,6 +229,25 @@ export type ChatStep =
       icon?: string;
       /** 若动作产出文件，附路径与状态标签（如「已导出」） */
       file?: { path: string; badge: string };
+      /** 子智能体派遣卡片携带的内部执行步骤（实时嵌套展示，避免平铺到父时间线） */
+      subSteps?: ChatStep[];
+  /** 子智能体派遣/专家团阶段卡片的稳定标识，用于运行态卡片原地升级 */
+  dispatchId?: string;
+  /** 动作卡片状态：派遣运行中 / 已完成 / 已中断（缺省为普通最终态动作） */
+  status?: "running" | "completed" | "interrupted";
+  /** 专家团协作卡片：按阶段分组的成员执行状态（替代纯 Markdown 报告展示） */
+  teamReport?: {
+    teamName: string;
+    phases: Array<{
+      name: string;
+      members: Array<{
+        name: string;
+        role: string;
+        status: "completed" | "failed";
+        summary?: string;
+      }>;
+    }>;
+  };
     }
   /** WorkBuddy 式异构时间线条目：动作产出的可交付物引用（打开右侧产物面板）。 */
   | { type: "artifact"; artifactId: string; title: string };

@@ -194,6 +194,9 @@ export function ExecutionTimeline({
               title={step.title}
               argsSummary={step.detail ?? ""}
               file={step.file}
+              subSteps={step.subSteps}
+              dispatchStatus={step.status}
+              teamReport={step.teamReport}
             />
           );
         }
@@ -273,6 +276,9 @@ function ActionStep({
   isRunning,
   isInterrupted,
   hasSuccessResult,
+  subSteps,
+  dispatchStatus,
+  teamReport,
 }: {
   icon: LucideIcon;
   verb: string;
@@ -289,17 +295,39 @@ function ActionStep({
   isRunning?: boolean;
   isInterrupted?: boolean;
   hasSuccessResult?: boolean;
+  /** 子智能体派遣卡片的嵌套内部步骤 */
+  subSteps?: ChatStep[];
+  /** 派遣卡片状态：running / completed / interrupted */
+  dispatchStatus?: "running" | "completed" | "interrupted";
+  /** 专家团结构化报告：阶段分组 + 成员状态 */
+  teamReport?: {
+    teamName: string;
+    phases: Array<{
+      name: string;
+      members: Array<{
+        name: string;
+        role: string;
+        status: "completed" | "failed";
+        summary?: string;
+      }>;
+    }>;
+  };
 }) {
+  const [subOpen, setSubOpen] = useState(false);
   const fileName = file ? file.path.split(/[\\/]/).pop() || file.path : "";
   // 有 result 但 status 字段仍为 running/interrupted（race 兜底）：按完成态渲染，不显示「已中断」。
   const effectivelyResolved = hasSuccessResult && !isError;
-  const showSpinner = isRunning && !effectivelyResolved;
-  const showInterrupted = isInterrupted && !effectivelyResolved;
+  const showSpinner = (isRunning && !effectivelyResolved) || dispatchStatus === "running";
+  const showInterrupted =
+    (isInterrupted && !effectivelyResolved) || dispatchStatus === "interrupted";
   const stateClass = showSpinner
     ? "exec-action--running"
     : showInterrupted
       ? "exec-action--interrupted"
       : "";
+  if (teamReport) {
+    return <TeamReportCard report={teamReport} />;
+  }
   return (
     <div className={`exec-action ${isError ? "exec-action--error" : ""} ${stateClass}`}>
       {showSpinner ? (
@@ -338,6 +366,28 @@ function ActionStep({
             </button>
           </div>
         ) : null}
+        {subSteps && subSteps.length > 0 ? (
+          <div className="exec-substeps">
+            <button
+              type="button"
+              className="exec-substeps__toggle"
+              onClick={() => setSubOpen((current) => !current)}
+              aria-expanded={subOpen}
+            >
+              <ChevronRight
+                size={12}
+                strokeWidth={1.8}
+                className={`exec-substeps__chevron ${subOpen ? "exec-substeps__chevron--open" : ""}`}
+              />
+              <span>{subOpen ? "收起执行过程" : `${subSteps.length} 个内部步骤`}</span>
+            </button>
+            {subOpen && (
+              <div className="exec-substeps__body">
+                <ExecutionTimeline steps={subSteps} isStreaming={dispatchStatus === "running"} />
+              </div>
+            )}
+          </div>
+        ) : null}
         {searchMatches && searchMatches.length > 0 ? (
           <div className="exec-search-matches">
             {searchMatches.map((match, matchIndex) => (
@@ -372,6 +422,72 @@ function ArtifactMiniRow({ artifactId, title }: { artifactId: string; title: str
       <span className="exec-artifact__title">{title}</span>
       <span className="exec-artifact__open">在产物面板打开</span>
     </button>
+  );
+}
+
+/** 专家团结构化报告：团 → 阶段 → 成员状态行（对齐 DSH WorkflowRunPanel 的两级披露）。 */
+function TeamReportCard({ report }: {
+  report: {
+    teamName: string;
+    phases: Array<{
+      name: string;
+      members: Array<{
+        name: string;
+        role: string;
+        status: "completed" | "failed";
+        summary?: string;
+      }>;
+    }>;
+  };
+}) {
+  const [openPhases, setOpenPhases] = useState<Set<string>>(() => new Set());
+  const togglePhase = (name: string) =>
+    setOpenPhases((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  return (
+    <div className="exec-action exec-action--dispatch">
+      <div className="exec-team">
+        <div className="exec-team__name">{report.teamName}</div>
+        {report.phases.map((phase) => {
+          const open = openPhases.has(phase.name);
+          return (
+            <div key={phase.name} className="exec-team__phase">
+              <button
+                type="button"
+                className="exec-team__phase-toggle"
+                onClick={() => togglePhase(phase.name)}
+                aria-expanded={open}
+              >
+                <ChevronRight
+                  size={12}
+                  strokeWidth={1.8}
+                  className={`exec-team__phase-chev ${open ? "exec-team__phase-chev--open" : ""}`}
+                />
+                {phase.name}
+              </button>
+              {open && (
+                <div className="exec-team__members">
+                  {phase.members.map((member, memberIndex) => (
+                    <div key={`${member.name}-${memberIndex}`} className="exec-team__member">
+                      <span className="exec-team__member-name">{member.name}</span>
+                      <span className="exec-team__member-role">{member.role}</span>
+                      <span className={`exec-team__status exec-team__status--${member.status}`}>
+                        {member.status === "completed" ? "已完成" : "执行失败"}
+                      </span>
+                      {member.summary ? <span title={member.summary} /> : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

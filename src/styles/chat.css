@@ -5937,6 +5937,164 @@ span.exec-web-item__title:hover {
   color: var(--omni-message-muted, rgba(100, 106, 115, 0.82));
 }
 
+/* 子智能体派遣专属卡片：视觉区分普通工具行 */
+.exec-action--dispatch {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--omni-accent, #7c3aed) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--omni-accent, #7c3aed) 18%, transparent);
+}
+
+.exec-action--dispatch .exec-action__icon {
+  color: var(--omni-accent, #7c3aed);
+}
+
+.exec-action--dispatch .exec-action__verb {
+  color: var(--omni-accent, #7c3aed);
+}
+
+.exec-action--dispatch.exec-action--interrupted {
+  border-color: color-mix(in srgb, #dc5050 26%, transparent);
+  background: color-mix(in srgb, #dc5050 8%, transparent);
+}
+
+.exec-action--dispatch.exec-action--interrupted .exec-action__verb {
+  color: #dc5050;
+}
+
+/* 子智能体嵌套步骤：DSH 式左边界缩进树 */
+.exec-substeps {
+  margin-top: 4px;
+}
+
+.exec-substeps__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--omni-message-muted, #646a73);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.exec-substeps__toggle:hover {
+  color: var(--omni-message-text, #1f2329);
+}
+
+.exec-substeps__chevron {
+  transition: transform 0.16s ease;
+}
+
+.exec-substeps__chevron--open {
+  transform: rotate(90deg);
+}
+
+.exec-substeps__body {
+  margin: 4px 0 2px 18px;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--omni-panel-border, #e5e7eb) 92%, transparent);
+}
+
+.exec-substeps__body .exec-timeline {
+  margin-top: 0;
+  gap: 4px;
+}
+
+/* 专家团结构化协作卡片 */
+.exec-team {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--omni-panel-bg, #f6f7f9) 78%, transparent);
+  border: 1px solid var(--omni-panel-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.exec-team__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--omni-message-text, #1f2329);
+}
+
+.exec-team__phase {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exec-team__phase-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--omni-message-text, #1f2329);
+  cursor: pointer;
+  text-align: left;
+}
+
+.exec-team__phase-chev {
+  color: var(--omni-message-muted, #646a73);
+  transition: transform 0.16s ease;
+}
+
+.exec-team__phase-chev--open {
+  transform: rotate(90deg);
+}
+
+.exec-team__members {
+  margin-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.exec-team__member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--omni-message-text, #1f2329);
+  min-width: 0;
+}
+
+.exec-team__member-name {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.exec-team__member-role {
+  color: var(--omni-message-muted, #646a73);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.exec-team__status {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.exec-team__status--completed {
+  color: #16a34a;
+}
+
+.exec-team__status--failed {
+  color: #dc5050;
+}
+
 .exec-action__icon--spin {
   animation: exec-spin 1s linear infinite;
   color: var(--omni-accent, #7c3aed);

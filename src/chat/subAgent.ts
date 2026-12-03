@@ -59,6 +59,8 @@ export type SubAgentTaskSpec = { task: string; expertId?: string; tier?: SubAgen
 export type SubAgentResult = {
   outputText: string;
   status: "completed" | "failed" | "rejected";
+  /** 结构化 UI 步骤（专家团阶段卡片等），由工具执行链路透传到父时间线 */
+  uiStep?: ChatStep;
   usage?: { promptTokens: number; completionTokens: number; totalTokens: number; estimated?: boolean };
   toolRounds?: number;
 };
@@ -249,7 +251,12 @@ export type SubAgentRunContext = {
   dispatchBudget: SubAgentDispatchBudget;
   /** Only the team explicitly selected for this parent turn may be dispatched. */
   selectedExpertTeam?: ExpertTeam | null;
-  runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{ outputText: string; status: "completed" | "failed" }>;
+  runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{
+    outputText: string;
+    status: "completed" | "failed";
+    /** 专家团结构化报告步骤：UI 渲染为阶段分组卡片 */
+    teamReportStep?: ChatStep;
+  }>;
   project?: Project | null;
   /** 父运行的完整工具声明集（专家继承；通用调研 Agent 另按只读白名单过滤） */
   tools: ChatToolParam[];
@@ -347,17 +354,30 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
 
   const { project, executeToolCall, signal, onToolStep } = context;
   const model = resolveSubAgentModel(context, spec);
-  onToolStep?.({
+  /** 子智能体内部步骤收集到派遣卡片内，父时间线只保留一张专属卡片。 */
+  const dispatchId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const subSteps: ChatStep[] = [];
+  const dispatchStep: ChatStep = {
     type: "action",
     label: expert ? "委派专家" : "派出子Agent",
     title: expert?.name ?? "Sub Agent",
     icon: "UserCog",
     detail: expert ? expertActionDetail(expert, task) : `${summarizeTask(task)} · ${model}`,
-  });
+    subSteps,
+    status: "running",
+    dispatchId,
+  };
+  // 推送独立快照：避免后续 push 污染历史推送对象（React/持久化批处理需要不可变步骤）。
+  onToolStep?.({ ...dispatchStep, subSteps: [] });
+  const handleSubAgentToolStep = (step: ChatStep) => {
+    subSteps.push(step);
+    dispatchStep.subSteps = [...subSteps];
+    onToolStep?.({ ...dispatchStep, subSteps: [...subSteps] });
+  };
 
   try {
     const result = expert && context.runPersistentExpert
-      ? await context.runPersistentExpert({ expert, task, model, systemPrompt, tools, project, signal, onToolStep })
+      ? await context.runPersistentExpert({ expert, task, model, systemPrompt, tools, project, signal, onToolStep: handleSubAgentToolStep })
       : await executeChatTurn({
           model,
           messages: [{ role: "user", content: task } satisfies Message],
@@ -368,7 +388,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
           executeToolCall: (toolCall) => toolCall.name === "agent"
             ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前任务内完成并汇报。")
             : executeToolCall(toolCall),
-          onToolStep,
+          onToolStep: handleSubAgentToolStep,
           // 子 Agent 保持精简：无知识检索、无记忆/摘要抽取、无结构化输出协议
           enableKnowledgeContext: false,
           enableMemoryExtraction: false,
@@ -380,16 +400,28 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
 
     const report = result.content?.trim() || "";
     if (!report) {
-      onToolStep?.({ type: "action", label: "子Agent失败", title: "Sub Agent", icon: "UserCog", detail: "未返回有效报告" });
+      onToolStep?.({
+        type: "action",
+        label: "子Agent失败",
+        title: expert?.name ?? "Sub Agent",
+        icon: "UserCog",
+        detail: "未返回有效报告",
+        subSteps: [...subSteps],
+        status: "interrupted",
+        dispatchId,
+      });
       return { status: "failed", outputText: "子 Agent 未返回有效报告，请直接自行完成该子任务。" };
     }
     const rounds = typeof result.toolRounds === "number" ? result.toolRounds : 0;
     onToolStep?.({
       type: "action",
       label: "子Agent完成",
-      title: "Sub Agent",
+      title: expert?.name ?? "Sub Agent",
       icon: "UserCog",
       detail: `${rounds} 轮工具调用，报告 ${truncateSubAgentOutput(report).length} 字符`,
+      subSteps: [...subSteps],
+      status: "completed",
+      dispatchId,
     });
     return {
       status: "completed",
@@ -413,6 +445,9 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
       title: expert?.name ?? "Sub Agent",
       icon: "UserCog",
       detail: error instanceof Error ? error.message : String(error),
+      subSteps: [...subSteps],
+      status: "interrupted",
+      dispatchId,
     });
     return {
       status: "failed",
@@ -462,9 +497,17 @@ export async function runSubAgent(options: {
     }
     context.dispatchBudget.used += dispatchCount;
     try {
-      return parsed.workflowId
+      const result = parsed.workflowId
         ? await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task, parsed.workflowId)
         : await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task);
+      context.onToolStep?.(result.teamReportStep ?? {
+        type: "action",
+        label: "专家团协作",
+        title: team.name,
+        icon: "Users",
+        status: result.status === "completed" ? "completed" : "interrupted",
+      });
+      return { ...result, uiStep: result.teamReportStep };
     } catch (error) {
       return { status: "failed", outputText: `专家团运行失败：${error instanceof Error ? error.message : String(error)}。本轮结果不完整，请检查团队运行记录。` };
     }
