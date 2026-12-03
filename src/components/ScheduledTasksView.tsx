@@ -44,14 +44,6 @@ type Section = "tasks" | "history";
 type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
 const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
 type ScheduleInterval = "once" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
-const INTERVAL_OPTIONS: { value: ScheduleInterval; label: string }[] = [
-  { value: "once", label: "单次" },
-  { value: "daily", label: "每天" },
-  { value: "weekly", label: "每周" },
-  { value: "biweekly", label: "每双周" },
-  { value: "monthly", label: "每月" },
-  { value: "yearly", label: "每年" },
-];
 const TASK_TEMPLATES = [
   { title: "每日 AI 新闻推送", description: "关注当天 AI 领域的重要动态，侧重 AI coding 与具身智能进展，筛选 3-5 条有价值的信息，简要说明事件内容及值得关注的原因。", cron: "0 9 * * *" },
   { title: "每日 5 个英语单词", description: "每天推荐 5 个高频实用英语单词，包含词义、音标、例句与记忆提示。", cron: "0 8 * * *" },
