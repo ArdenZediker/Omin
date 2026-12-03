@@ -4451,7 +4451,7 @@
 .scheduled-task-empty h2 { margin: 0; color: var(--omni-app-text); font-size: 15px; font-weight: 600; }
 .scheduled-task-empty p { max-width: 380px; margin: 7px 0 16px; color: var(--omni-app-muted); font-size: 12px; line-height: 1.6; }
 
-.scheduled-task-dialog { width: min(800px, calc(100vw - 32px)); }
+.scheduled-task-dialog { width: min(550px, calc(100vw - 32px)); }
 
 .scheduled-task-dialog-footer {
   justify-content: center;
