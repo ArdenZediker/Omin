@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import {
-  ChevronDown, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Search, Settings, Trash2, X,
+  ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Search, Settings, Trash2, X,
 } from "lucide-react";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { parseCron } from "../hooks/scheduledTaskCron";
@@ -44,6 +44,8 @@ type Section = "tasks" | "history";
 type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
 const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
 type ScheduleInterval = "once" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
+const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
 const TASK_TEMPLATES = [
   { title: "每日 AI 新闻推送", description: "关注当天 AI 领域的重要动态，侧重 AI coding 与具身智能进展，筛选 3-5 条有价值的信息，简要说明事件内容及值得关注的原因。", cron: "0 9 * * *" },
   { title: "每日 5 个英语单词", description: "每天推荐 5 个高频实用英语单词，包含词义、音标、例句与记忆提示。", cron: "0 8 * * *" },
@@ -122,6 +124,11 @@ export default function ScheduledTasksView({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [interval, setInterval] = useState<ScheduleInterval>("daily");
+  /** 每周/每双周选的周几（0=周日）；每月/每年选的几号（1-31）。 */
+  const [weekday, setWeekday] = useState<number>(1);
+  const [monthDay, setMonthDay] = useState<number>(new Date().getDate());
+  const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
+  const [intervalSubmenu, setIntervalSubmenu] = useState<ScheduleInterval | null>(null);
   const [runTime, setRunTime] = useState("09:00");
   const [expiresAt, setExpiresAt] = useState("");
   const [error, setError] = useState("");
@@ -155,6 +162,8 @@ export default function ScheduledTasksView({
     setError("");
     setCreating(true);
     setCreateMenuOpen(false);
+    setIntervalMenuOpen(false);
+    setIntervalSubmenu(null);
   };
   const openTemplates = () => {
     setCreateMenuOpen(false);
@@ -196,6 +205,8 @@ export default function ScheduledTasksView({
     setError("");
     setTemplatePickerOpen(false);
     setInterval("daily");
+    setIntervalMenuOpen(false);
+    setIntervalSubmenu(null);
     setRunTime("09:00");
     setExpiresAt("");
   };
@@ -211,15 +222,11 @@ export default function ScheduledTasksView({
     let taskExpiresAt: number | null = null;
     try {
       if (interval === "weekly") {
-        const next = new Date();
-        const daysAhead = (1 - next.getDay() + 7) % 7 || 7;
-        next.setDate(next.getDate() + daysAhead);
-        cron = `${minute} ${hour} * * ${next.getDay()}`;
+        cron = `${minute} ${hour} * * ${weekday}`;
       } else if (interval === "monthly") {
-        cron = `${minute} ${hour} ${new Date().getDate()} * *`;
+        cron = `${minute} ${hour} ${monthDay} * *`;
       } else if (interval === "yearly") {
-        const now = new Date();
-        cron = `${minute} ${hour} ${now.getDate()} ${now.getMonth() + 1} *`;
+        cron = `${minute} ${hour} ${monthDay} ${new Date().getMonth() + 1} *`;
       }
       if (expiresAt) {
         const parsed = new Date(`${expiresAt}T${runTime}:00`);
@@ -496,14 +503,92 @@ export default function ScheduledTasksView({
                 <label>
                   <div className="scheduled-task-plan-field">
                     <span className="scheduled-task-plan-field__prefix">重复：</span>
-                    <select value={interval} onChange={(event) => setInterval(event.target.value as ScheduleInterval)}>
-                      <option value="daily">每天</option>
-                      <option value="once">单次</option>
-                      <option value="weekly">每周</option>
-                      <option value="biweekly">每双周</option>
-                      <option value="monthly">每月</option>
-                      <option value="yearly">每年</option>
-                    </select>
+                    <button
+                      type="button"
+                      className="scheduled-task-plan-trigger"
+                      aria-expanded={intervalMenuOpen}
+                      onClick={() => {
+                        setIntervalMenuOpen((open) => !open);
+                        setIntervalSubmenu(null);
+                      }}
+                    >
+                      <span className="scheduled-task-plan-trigger__value">
+                        {interval === "once" && "单次"}
+                        {interval === "daily" && "每天"}
+                        {interval === "weekly" && `每周 ${WEEKDAY_OPTIONS[weekday]}`}
+                        {interval === "biweekly" && `每双周 ${WEEKDAY_OPTIONS[weekday]}`}
+                        {interval === "monthly" && `每月 ${monthDay} 日`}
+                        {interval === "yearly" && `每年 ${new Date().getMonth() + 1}月${monthDay}日`}
+                      </span>
+                      <ChevronDown size={14} strokeWidth={1.8} className={intervalMenuOpen ? "rotate-180" : ""} />
+                    </button>
+                    {intervalMenuOpen && (
+                      <div className="scheduled-task-plan-menu">
+                        {([
+                          { value: "once", label: "单次" },
+                          { value: "daily", label: "每天" },
+                          { value: "weekly", label: "每周", sub: true },
+                          { value: "biweekly", label: "每双周", sub: true },
+                          { value: "monthly", label: "每月", sub: true },
+                          { value: "yearly", label: "每年", sub: true },
+                        ] as Array<{ value: ScheduleInterval; label: string; sub?: boolean }>).map((option) => (
+                          <div key={option.value} className="scheduled-task-plan-menu__row">
+                            <button
+                              type="button"
+                              className={`scheduled-task-plan-menu__item ${interval === option.value && !option.sub ? "scheduled-task-plan-menu__item--active" : ""}`}
+                              onMouseEnter={() => option.sub ? setIntervalSubmenu(option.value) : setIntervalSubmenu(null)}
+                              onClick={() => {
+                                if (option.sub) {
+                                  setIntervalSubmenu(option.value);
+                                } else {
+                                  setInterval(option.value);
+                                  setIntervalMenuOpen(false);
+                                  setIntervalSubmenu(null);
+                                }
+                              }}
+                            >
+                              {option.label}
+                              {option.sub && <ChevronRight size={13} strokeWidth={1.8} />}
+                            </button>
+                            {option.sub && intervalSubmenu === option.value && (
+                              <div className="scheduled-task-plan-menu__submenu">
+                                {option.value === "weekly" || option.value === "biweekly"
+                                  ? WEEKDAY_OPTIONS.map((label, index) => (
+                                      <button
+                                        key={label}
+                                        type="button"
+                                        className={`scheduled-task-plan-menu__item ${weekday === index ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                        onClick={() => {
+                                          setWeekday(index);
+                                          setInterval(option.value);
+                                          setIntervalMenuOpen(false);
+                                          setIntervalSubmenu(null);
+                                        }}
+                                      >
+                                        {label}
+                                      </button>
+                                    ))
+                                  : MONTH_OPTIONS.map((day) => (
+                                      <button
+                                        key={day}
+                                        type="button"
+                                        className={`scheduled-task-plan-menu__item ${monthDay === day ? "scheduled-task-plan-menu__item--active" : ""}`}
+                                        onClick={() => {
+                                          setMonthDay(day);
+                                          setInterval(option.value);
+                                          setIntervalMenuOpen(false);
+                                          setIntervalSubmenu(null);
+                                        }}
+                                      >
+                                        {day} 日
+                                      </button>
+                                    ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </label>
                 <label>
