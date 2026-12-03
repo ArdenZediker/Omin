@@ -4761,6 +4761,12 @@
   font-size: 12px;
 }
 
+/* 时间输入的原生聚焦/选中样式与其他两个字段对齐：外框统一由 field 提供 */
+.scheduled-task-plan-row input:focus,
+.scheduled-task-plan-row input:focus-visible {
+  outline: none;
+}
+
 .scheduled-task-plan-row select {
   flex: 1;
   min-width: 0;
