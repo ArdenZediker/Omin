@@ -608,6 +608,8 @@ export default function ScheduledTasksView({
                                   : option.value === "yearly" ? (
                                       MONTH_LABELS.map((label, monthIndex) => {
                                         const month = monthIndex + 1;
+                                        const daysInMonth = new Date(2024, month, 0).getDate();
+                                        const visibleDay = Math.min(monthDay, daysInMonth);
                                         return (
                                           <button
                                             key={month}
@@ -615,6 +617,7 @@ export default function ScheduledTasksView({
                                             className={`scheduled-task-plan-menu__item scheduled-task-plan-menu__item--wide ${yearlyMonth === month ? "scheduled-task-plan-menu__item--active" : ""}`}
                                             onClick={() => {
                                               setYearlyMonth(month);
+                                              setMonthDay(Math.min(monthDay, daysInMonth));
                                               setInterval(option.value);
                                               setIntervalMenuOpen(false);
                                               setIntervalSubmenu(null);
@@ -622,7 +625,7 @@ export default function ScheduledTasksView({
                                           >
                                             <span>{label}</span>
                                             <span className="scheduled-task-plan-menu__day">
-                                              {String(month === yearlyMonth ? monthDay : 1).padStart(2, "0")}
+                                              {String(visibleDay).padStart(2, "0")}
                                             </span>
                                           </button>
                                         );
