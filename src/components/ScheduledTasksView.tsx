@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Search, Settings, Trash2, X,
 } from "lucide-react";
@@ -146,6 +146,7 @@ export default function ScheduledTasksView({
   const [intervalMode, setIntervalMode] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
+  const timeFieldRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(dialogRef, creating);
 
   const filteredTasks = useMemo(() => tasks.filter((task) => {
@@ -162,6 +163,16 @@ export default function ScheduledTasksView({
     .filter(({ entry, task }) => `${task.title} ${task.prompt} ${entry.message ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => b.entry.occurredAt - a.entry.occurredAt),
   [history, tasks, historyTaskId, query]);
+
+  useEffect(() => {
+    if (!timeMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (timeFieldRef.current?.contains(event.target as Node)) return;
+      setTimeMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [timeMenuOpen]);
 
   const openTaskHistory = (taskId: string) => {
     setHistoryTaskId(taskId);
@@ -694,9 +705,11 @@ export default function ScheduledTasksView({
                     ) : (
                       <>
                         <div
-                          className="scheduled-task-time-field"
+                          ref={timeFieldRef}
+                          className="scheduled-task-time-field no-drag"
                           title="点击选择时间"
-                          onClick={() => {
+                          onPointerDown={(event) => {
+                            if ((event.target as HTMLElement).closest(".scheduled-task-time-menu")) return;
                             setTimeMenuOpen((open) => !open);
                           }}
                         >

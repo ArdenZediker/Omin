@@ -38,3 +38,14 @@ describe("ScheduledTasksView yearly plan menu", () => {
     expect(dayCells[30]).toBe("31 日");
   });
 });
+
+describe("ScheduledTasksView time picker", () => {
+  it("opens the custom hour and minute menu from the whole field", () => {
+    renderScheduledTasks();
+
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.pointerDown(screen.getByText("时间："));
+
+    expect(document.querySelectorAll(".scheduled-task-time-menu__item")).toHaveLength(84);
+  });
+});
