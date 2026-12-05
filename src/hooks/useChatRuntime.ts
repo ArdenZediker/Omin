@@ -19,6 +19,7 @@ import { resolveCurrentModelId, resolveExecutionModelId } from "../chat/modelSel
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, listBackgroundSubAgents, readBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
+import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { settleInterruptedSteps } from "../chat/stepSettlement";
 import { createTurnUsage } from "../chat/turnUsage";
 import { executeLocalTool } from "../chat/localTools";
@@ -1660,14 +1661,16 @@ export function useChatRuntime({
   );
 
   const getWorkspacePathForSession = (sid: string | null): string => {
-    // 会话级固化值优先（已落盘的工作目录，避免改全局默认后旧会话「瞬移」）。
-    const sess = sid ? getChatSessionById(sid) : null;
-    if (sess?.workspacePath) return sess.workspacePath;
-    // 其次回退项目工作目录 → 全局默认工作空间 → 兜底目录（仿 codex 永远有 cwd）。
-    const proj = sess?.projectId ? getProjectById(sess.projectId) : activeProject;
-    if (proj?.workspacePath) return proj.workspacePath;
-    if (defaultWorkspacePath) return defaultWorkspacePath;
-    return getFallbackWorkspacePath();
+    return resolveSessionWorkspace({
+      sessionId: sid,
+      session: sid ? getChatSessionById(sid) : null,
+      sessionProject: (() => {
+        const session = sid ? getChatSessionById(sid) : null;
+        return session?.projectId ? getProjectById(session.projectId) : null;
+      })(),
+      activeProject,
+      defaultWorkspacePath,
+    });
   };
   // 上面的解析器每次渲染都重建，而 executeTool 的 useCallback 依赖数组里没有它；
   // 用 ref 转发，保证工具执行时读到最新 props（改项目工作目录/默认工作空间后不「瞬移」）。
