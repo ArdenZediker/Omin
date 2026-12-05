@@ -1,11 +1,13 @@
 import type { ScheduledTaskRecord } from "../chat/types";
 import { findLatestScheduleOccurrence, findNextScheduleAt, localScheduleSlotKey } from "../chat/scheduledTaskCron";
 import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 export type ScheduledTaskWake = {
   taskId: string;
   scheduledAt: number;
   slotKey: string;
+  taskFingerprint: string;
 };
 
 export interface ScheduleHostClock {
@@ -50,7 +52,7 @@ export class ScheduledTaskHostController {
     const incoming = new Map(tasks.map((task) => [task.id, task]));
     for (const [taskId, current] of this.timers) {
       const task = incoming.get(taskId);
-      if (!task || !task.enabled || fingerprint(task) !== current.fingerprint
+      if (!task || !task.enabled || scheduledTaskFingerprint(task) !== current.fingerprint
         || (task.lastRunAt ?? -Infinity) >= current.wake.scheduledAt) {
         this.clock.clearTimeout(current.timer);
         this.timers.delete(taskId);
@@ -59,14 +61,14 @@ export class ScheduledTaskHostController {
     await this.updatePending((records) => {
       const retained = records.filter((receipt) => {
         const task = incoming.get(receipt.wake.taskId);
-        return !!task && task.enabled && fingerprint(task) === receipt.fingerprint
+        return !!task && task.enabled && scheduledTaskFingerprint(task) === receipt.fingerprint
           && (task.lastRunAt ?? -Infinity) < receipt.wake.scheduledAt;
       });
       return retained.length === records.length ? records : retained;
     });
     for (const receipt of this.pending) {
       const task = incoming.get(receipt.wake.taskId);
-      if (!task || !task.enabled || fingerprint(task) !== receipt.fingerprint
+      if (!task || !task.enabled || scheduledTaskFingerprint(task) !== receipt.fingerprint
         || (task.lastRunAt ?? -Infinity) >= receipt.wake.scheduledAt) continue;
       if (!this.timers.has(task.id)) this.armReceipt(receipt);
     }
@@ -99,9 +101,9 @@ export class ScheduledTaskHostController {
       : null);
     if (!wake) return;
     const entry: ScheduledTimer = {
-      fingerprint: fingerprint(task),
+      fingerprint: scheduledTaskFingerprint(task),
       timer: undefined,
-      wake: { taskId: task.id, ...wake },
+      wake: { taskId: task.id, ...wake, taskFingerprint: scheduledTaskFingerprint(task) },
     };
     const delay = Math.max(1, Math.min(MAX_TIMEOUT_MS, wake.scheduledAt - now));
     entry.timer = this.clock.setTimeout(() => this.fire(task.id, entry), delay);
@@ -163,23 +165,4 @@ export class ScheduledTaskHostController {
     this.pendingWrites = update;
     return update;
   }
-}
-
-function fingerprint(task: ScheduledTaskRecord): string {
-  return JSON.stringify([
-    task.enabled,
-    task.cron,
-    task.title,
-    task.prompt,
-    task.target,
-    task.sessionId ?? null,
-    task.expiresAt ?? null,
-    task.skillIds ?? null,
-    task.knowledgeCollectionId ?? null,
-    task.knowledgeCollectionName ?? null,
-    task.expertId ?? null,
-    task.expertName ?? null,
-    task.connectorIds ?? null,
-    task.createdAt,
-  ]);
 }

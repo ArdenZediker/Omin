@@ -427,17 +427,162 @@ pub(crate) fn compare_and_swap_schedule_kv(
     Ok(true)
 }
 
+pub(crate) fn claim_schedule_delivery_kv(
+    connection: &mut Connection,
+    task_id: &str,
+    scheduled_at: i64,
+    slot_key: &str,
+    task_fingerprint: &str,
+    claimed_at: i64,
+    claim_id: &str,
+) -> Result<Option<String>, String> {
+    if task_id.trim().is_empty()
+        || claim_id.trim().is_empty()
+        || task_fingerprint.trim().is_empty()
+        || scheduled_at <= 0
+        || claimed_at <= 0
+        || !is_schedule_slot_key(slot_key)
+    {
+        return Err("Invalid schedule delivery claim".into());
+    }
+    let key = format!(
+        "omni_schedule_delivery_v1:{}",
+        encode_schedule_task_id(task_id)
+    );
+    let previous = read_structured_app_value(connection, &key)?;
+    let mut replace_stale_reservation = false;
+    if let Some(raw) = previous.as_deref() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).map_err(|error| format!("定时任务认领记录损坏：{error}"))?;
+        let previous_slot = parsed
+            .get("slotKey")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "定时任务认领记录缺少 slotKey".to_string())?;
+        if parsed.get("status").and_then(serde_json::Value::as_str) == Some("claimed") {
+            let is_host_reserved = parsed
+                .get("hostReserved")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            let same_task = parsed
+                .get("taskFingerprint")
+                .and_then(serde_json::Value::as_str)
+                == Some(task_fingerprint);
+            if previous_slot == slot_key && same_task && is_host_reserved {
+                return Ok(Some(raw.to_string()));
+            }
+            if is_host_reserved && previous_slot == slot_key && !same_task {
+                replace_stale_reservation = true;
+            } else {
+                return Ok(None);
+            }
+        }
+        if previous_slot > slot_key || (previous_slot == slot_key && !replace_stale_reservation) {
+            return Ok(None);
+        }
+    }
+
+    let claim = serde_json::json!({
+        "version": 1,
+        "taskId": task_id,
+        "scheduledAt": scheduled_at,
+        "slotKey": slot_key,
+        "taskFingerprint": task_fingerprint,
+        "hostReserved": true,
+        "claimId": claim_id,
+        "claimedAt": claimed_at,
+        "status": "claimed",
+    });
+    let encoded = serde_json::to_string(&claim).map_err(|error| error.to_string())?;
+    if compare_and_swap_schedule_kv(connection, &key, previous.as_deref(), Some(&encoded))? {
+        Ok(Some(encoded))
+    } else {
+        let current = read_structured_app_value(connection, &key)?;
+        let Some(current_raw) = current else {
+            return Ok(None);
+        };
+        let current_claim: serde_json::Value = serde_json::from_str(&current_raw)
+            .map_err(|error| format!("定时任务认领记录损坏：{error}"))?;
+        if current_claim
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            == Some("claimed")
+            && current_claim
+                .get("hostReserved")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && current_claim
+                .get("slotKey")
+                .and_then(serde_json::Value::as_str)
+                == Some(slot_key)
+            && current_claim
+                .get("taskFingerprint")
+                .and_then(serde_json::Value::as_str)
+                == Some(task_fingerprint)
+        {
+            Ok(Some(current_raw))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn is_schedule_slot_key(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 16
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13) || byte.is_ascii_digit())
+}
+
+fn encode_schedule_task_id(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(
+                char::from_digit((byte >> 4) as u32, 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
+            encoded.push(
+                char::from_digit((byte & 0x0f) as u32, 16)
+                    .unwrap()
+                    .to_ascii_uppercase(),
+            );
+        }
+    }
+    encoded
+}
+
 #[cfg(test)]
 mod schedule_storage_tests {
     use super::*;
 
-    #[test]
-    fn schedule_claim_cas_has_one_winner_across_connections() {
-        let path = std::env::temp_dir().join(format!("omni-schedule-{}.sqlite", uuid::Uuid::new_v4()));
+    fn schedule_database() -> (std::path::PathBuf, Connection) {
+        let path =
+            std::env::temp_dir().join(format!("omni-schedule-{}.sqlite", uuid::Uuid::new_v4()));
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(
             "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
         ).unwrap();
+        (path, connection)
+    }
+
+    #[test]
+    fn schedule_claim_cas_has_one_winner_across_connections() {
+        let (path, connection) = schedule_database();
         let key = "omni_schedule_delivery_v1:example";
         write_structured_app_value(&connection, key, "previous").unwrap();
         let barrier = std::sync::Barrier::new(2);
@@ -450,15 +595,161 @@ mod schedule_storage_tests {
                     connection.busy_timeout(Duration::from_secs(5)).unwrap();
                     let previous = read_structured_app_value(&connection, key).unwrap();
                     barrier.wait();
-                    compare_and_swap_schedule_kv(&mut connection, key, previous.as_deref(), Some(claim)).unwrap()
+                    compare_and_swap_schedule_kv(
+                        &mut connection,
+                        key,
+                        previous.as_deref(),
+                        Some(claim),
+                    )
+                    .unwrap()
                 })
             });
             workers.map(|worker| worker.join().unwrap())
         });
         assert_ne!(results[0], results[1]);
         let winner = if results[0] { "first" } else { "second" };
-        assert_eq!(read_structured_app_value(&connection, key).unwrap().as_deref(), Some(winner));
+        assert_eq!(
+            read_structured_app_value(&connection, key)
+                .unwrap()
+                .as_deref(),
+            Some(winner)
+        );
         drop(connection);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn due_slot_claim_is_idempotent_and_advances_only_to_a_newer_slot() {
+        let (path, mut connection) = schedule_database();
+        let first = claim_schedule_delivery_kv(
+            &mut connection,
+            "task/one",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "task-fp",
+            1_800_000_000_100,
+            "claim-1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            claim_schedule_delivery_kv(
+                &mut connection,
+                "task/one",
+                1_800_000_000_000,
+                "2027-01-15T09:00",
+                "task-fp",
+                1_800_000_000_200,
+                "claim-2",
+            )
+            .unwrap(),
+            Some(first.clone())
+        );
+        let encoded_key = "omni_schedule_delivery_v1:task%2Fone";
+        assert!(read_structured_app_value(&connection, encoded_key)
+            .unwrap()
+            .is_some());
+        let changed_reserved = claim_schedule_delivery_kv(
+            &mut connection,
+            "task/one",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "new-task-fp",
+            1_800_000_000_300,
+            "claim-replaced",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(changed_reserved.contains("claim-replaced"));
+        let settled_claim = serde_json::json!({
+            "version": 1, "taskId": "task/one", "scheduledAt": 1_800_000_000_000_i64,
+            "slotKey": "2027-01-15T09:00", "taskFingerprint": "new-task-fp",
+            "claimId": "claim-replaced", "claimedAt": 1_800_000_000_300_i64, "status": "delivered",
+        });
+        write_structured_app_value(&connection, encoded_key, &settled_claim.to_string()).unwrap();
+        assert_eq!(
+            claim_schedule_delivery_kv(
+                &mut connection,
+                "task/one",
+                1_800_086_400_000,
+                "2027-01-16T09:00",
+                "task-fp",
+                1_800_086_400_100,
+                "claim-3",
+            )
+            .unwrap()
+            .unwrap()
+            .contains("claim-3"),
+            true
+        );
+        assert_eq!(
+            claim_schedule_delivery_kv(
+                &mut connection,
+                "task/one",
+                1_800_000_000_000,
+                "2027-01-15T09:00",
+                "task-fp",
+                1_800_086_400_200,
+                "claim-old",
+            )
+            .unwrap(),
+            None
+        );
+        drop(connection);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn due_slot_claim_rejects_malformed_identity_and_slot() {
+        let (path, mut connection) = schedule_database();
+        assert!(claim_schedule_delivery_kv(
+            &mut connection,
+            "task",
+            1,
+            "2027-01-15",
+            "task-fp",
+            2,
+            "claim",
+        )
+        .is_err());
+        drop(connection);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_host_wakes_resolve_to_one_stable_claim_id() {
+        let (path, _connection) = schedule_database();
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let workers = ["claim-a", "claim-b"].map(|claim_id| {
+                let path = &path;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut connection = Connection::open(path).unwrap();
+                    connection.busy_timeout(Duration::from_secs(5)).unwrap();
+                    barrier.wait();
+                    claim_schedule_delivery_kv(
+                        &mut connection,
+                        "concurrent-task",
+                        1_800_000_000_000,
+                        "2027-01-15T09:00",
+                        "same-fingerprint",
+                        1_800_000_000_100,
+                        claim_id,
+                    )
+                    .unwrap()
+                    .unwrap()
+                })
+            });
+            workers.map(|worker| worker.join().unwrap())
+        });
+        assert_eq!(results[0], results[1]);
+        let claim: serde_json::Value = serde_json::from_str(&results[0]).unwrap();
+        assert!(matches!(
+            claim["claimId"].as_str(),
+            Some("claim-a" | "claim-b")
+        ));
+        drop(_connection);
         fs::remove_file(path).unwrap();
     }
 }
@@ -858,7 +1149,8 @@ pub(crate) fn load_structured_chat_storage(
                 row.get(7)?,
                 row.get(8)?,
                 row.get::<_, String>(9).unwrap_or_default(),
-                row.get::<_, String>(10).unwrap_or_else(|_| "null".to_string()),
+                row.get::<_, String>(10)
+                    .unwrap_or_else(|_| "null".to_string()),
             ))
         })
         .map_err(|err| err.to_string())?
@@ -907,9 +1199,10 @@ pub(crate) fn load_structured_chat_storage(
                     last_used_at: None,
                     has_estimated_usage: false,
                 });
-                let expert_binding = serde_json::from_str::<serde_json::Value>(&expert_binding_json)
-                    .ok()
-                    .filter(|value| !value.is_null());
+                let expert_binding =
+                    serde_json::from_str::<serde_json::Value>(&expert_binding_json)
+                        .ok()
+                        .filter(|value| !value.is_null());
                 Ok(DbChatSession {
                     id,
                     project_id,

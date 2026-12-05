@@ -18,7 +18,7 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -434,7 +434,7 @@ fn spawn_stdout_reader(
         .ok();
 }
 
-fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, message: Value) {
+fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, mut message: Value) {
     match message.get("kind").and_then(Value::as_str) {
         Some("response") => {
             let Some(id) = message.get("id").and_then(Value::as_str) else {
@@ -462,7 +462,51 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, message: Va
             let _ = app.emit(EVENT_NAME, message);
         }
         Some("schedule.due") => {
-            let _ = app.emit(SCHEDULE_DUE_EVENT_NAME, message);
+            let claim = (|| -> Result<Option<Value>, String> {
+                let task_id = message
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "定时唤醒缺少 taskId".to_string())?;
+                let scheduled_at = message
+                    .get("scheduledAt")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "定时唤醒缺少 scheduledAt".to_string())?;
+                let slot_key = message
+                    .get("slotKey")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "定时唤醒缺少 slotKey".to_string())?;
+                let task_fingerprint = message
+                    .get("taskFingerprint")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "定时唤醒缺少任务指纹".to_string())?;
+                let _operation = crate::database::maintenance::operation()?;
+                let mut connection = crate::open_sqlite_connection(app)?;
+                let claim_id = uuid::Uuid::new_v4().to_string();
+                crate::claim_schedule_delivery_kv(
+                    &mut connection,
+                    task_id,
+                    scheduled_at,
+                    slot_key,
+                    task_fingerprint,
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_err(|error| error.to_string())?
+                        .as_millis() as i64,
+                    &claim_id,
+                )?
+                .map(|claim| serde_json::from_str(&claim).map_err(|error| error.to_string()))
+                .transpose()
+            })();
+            match claim {
+                Ok(Some(claim)) => {
+                    message["claim"] = claim;
+                    let _ = app.emit(SCHEDULE_DUE_EVENT_NAME, message);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("[Omni] 定时任务 SQLite 认领失败，将等待 Host 重试：{error}")
+                }
+            }
         }
         Some("native-tool-call") => {
             dispatch_native_call(app.clone(), inner.clone(), message);

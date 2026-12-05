@@ -86,13 +86,38 @@ export async function subscribeAgentHostEvents(
   });
 }
 
+export type AgentHostScheduleWake = Extract<HostNotification, { kind: "schedule.due" }> & {
+  claim: {
+    version: 1;
+    taskId: string;
+    scheduledAt: number;
+    slotKey: string;
+    taskFingerprint: string;
+    claimId: string;
+    claimedAt: number;
+    status: "claimed";
+    hostReserved: true;
+  };
+};
+
 export async function subscribeAgentHostScheduleDue(
-  listener: (wake: { taskId: string; scheduledAt: number; slotKey: string }) => void,
+  listener: (wake: AgentHostScheduleWake) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ taskId: string; scheduledAt: number; slotKey: string }>(AGENT_HOST_SCHEDULE_DUE_EVENT, (event) => {
-    if (event.payload && typeof event.payload.taskId === "string"
-      && Number.isFinite(event.payload.scheduledAt) && typeof event.payload.slotKey === "string") {
-      listener(event.payload);
+  return listen<AgentHostScheduleWake>(AGENT_HOST_SCHEDULE_DUE_EVENT, (event) => {
+    const wake = event.payload;
+    if (wake && typeof wake.taskId === "string"
+      && Number.isFinite(wake.scheduledAt) && typeof wake.slotKey === "string"
+      && typeof wake.taskFingerprint === "string"
+      && wake.claim?.hostReserved === true
+      && wake.claim.version === 1
+      && wake.claim.status === "claimed"
+      && wake.claim.taskId === wake.taskId
+      && wake.claim.scheduledAt === wake.scheduledAt
+      && wake.claim.slotKey === wake.slotKey
+      && wake.claim.taskFingerprint === wake.taskFingerprint
+      && typeof wake.claim.claimId === "string"
+      && Number.isFinite(wake.claim.claimedAt)) {
+      listener(wake);
     }
   });
 }

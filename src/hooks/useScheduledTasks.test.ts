@@ -2,7 +2,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { useScheduledTasks, type ScheduledReminderActions, type UseScheduledTasksArgs } from "./useScheduledTasks";
-import { createScheduleStateStore, SCHEDULE_HISTORY_STORAGE_KEY, type ScheduleKvStorage } from "./scheduledTaskState";
+import { createScheduleStateStore, SCHEDULE_HISTORY_STORAGE_KEY, SCHEDULE_STATE_PREFIX, type ScheduleKvStorage } from "./scheduledTaskState";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 import { StrictMode, createElement } from "react";
 
 const native = vi.hoisted(() => ({ label: "main" }));
@@ -10,7 +11,11 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: nat
 const host = vi.hoisted(() => ({
   start: vi.fn(async () => ({ running: true })),
   sync: vi.fn(async (_tasks: unknown[]) => undefined),
-  listenDue: vi.fn(async (_listener: (wake: { taskId: string; scheduledAt: number; slotKey: string }) => void) => () => {}),
+  listenDue: vi.fn(async (_listener: (wake: {
+    taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
+    claim: { version: 1; taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
+      claimId: string; claimedAt: number; status: "claimed"; hostReserved: true };
+  }) => void) => () => {}),
   listenStatus: vi.fn(async (_listener: (status: { running: boolean }) => void) => () => {}),
 }));
 vi.mock("../app/agentHostClient", () => ({
@@ -460,7 +465,19 @@ describe("scheduled reminder lifecycle", () => {
     vi.setSystemTime(dueAt);
     await act(async () => {
       notifyStatus({ running: true });
-      const notice = { taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01" };
+      const taskFingerprint = scheduledTaskFingerprint(scheduled);
+      const notice = {
+        taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01", taskFingerprint,
+        claim: {
+          version: 1 as const, taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01",
+          taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed" as const, hostReserved: true as const,
+        },
+      };
+      localStorage.setItem(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(task.id)}`, JSON.stringify({
+        version: 1, taskId: task.id, scheduledAt: dueAt, slotKey: notice.slotKey,
+        taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed",
+        hostReserved: true,
+      }));
       notifyDue(notice);
       notifyDue(notice);
     });

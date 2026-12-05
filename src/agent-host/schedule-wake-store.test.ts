@@ -21,7 +21,7 @@ describe("FileScheduleWakeStore", () => {
   it("persists and reloads pending wakes as a snapshot", async () => {
     const { store, path } = await createStore();
     const records = [{
-      wake: { taskId: "task-1", scheduledAt: 1_800_000_000_000, slotKey: "2027-01-15T09:00" },
+      wake: { taskId: "task-1", scheduledAt: 1_800_000_000_000, slotKey: "2027-01-15T09:00", taskFingerprint: "task-fingerprint" },
       fingerprint: "task-fingerprint",
     }];
 
@@ -39,8 +39,8 @@ describe("FileScheduleWakeStore", () => {
 
   it("fails closed on a malformed snapshot or wake record", async () => {
     const { store } = await createStore();
-    await store.save([{ wake: { taskId: "task", scheduledAt: 1, slotKey: "2027-01-15T09:00" }, fingerprint: "fp" }]);
-    await store.save([{ wake: { taskId: "task", scheduledAt: Number.NaN, slotKey: "bad" }, fingerprint: "fp" }]);
+    await store.save([{ wake: { taskId: "task", scheduledAt: 1, slotKey: "2027-01-15T09:00", taskFingerprint: "task-fp" }, fingerprint: "fp" }]);
+    await store.save([{ wake: { taskId: "task", scheduledAt: Number.NaN, slotKey: "bad", taskFingerprint: "task-fp" }, fingerprint: "fp" }]);
     await expect(store.load()).rejects.toThrow("定时唤醒记录损坏");
   });
 });

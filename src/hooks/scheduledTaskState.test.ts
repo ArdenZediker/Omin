@@ -73,6 +73,29 @@ describe("durable schedule claim", () => {
     expect((await store.load("one"))?.claimId).toBe(first.claimId);
   });
 
+  it("accepts a Rust-reserved claim exactly once without changing its run identity", async () => {
+    const { data, store } = fixture();
+    const key = SCHEDULE_STATE_PREFIX + encodeURIComponent("one");
+    const reservation = {
+      version: 1 as const,
+      taskId: "one",
+      ...slot,
+      claimId: "host-reserved-run",
+      claimedAt: 2_000,
+      status: "claimed" as const,
+      hostReserved: true as const,
+      taskFingerprint: "fingerprint",
+    };
+    data.set(key, JSON.stringify(reservation));
+
+    const accepted = await store.acceptHostReservation(reservation);
+
+    expect(accepted).toMatchObject({ claimId: "host-reserved-run", status: "claimed" });
+    expect(accepted).not.toHaveProperty("hostReserved");
+    expect(accepted).not.toHaveProperty("taskFingerprint");
+    expect(await store.acceptHostReservation(reservation)).toBeNull();
+  });
+
   it("a successful reminder cannot be manually retried by mistake", async () => {
     const { store } = fixture();
     const first = (await store.claim("one", slot, 2_000)).record!;

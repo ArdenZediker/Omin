@@ -80,12 +80,12 @@ pub(crate) use knowledge_schema::ensure_knowledge_schema;
 #[cfg(test)]
 pub(crate) use knowledge_schema::table_has_column;
 pub(crate) use storage::{
-    delete_chat_session_by_id, delete_project_by_id, has_structured_chat_storage,
-    load_automation_storage, load_manifest_storage, load_memory_storage,
-    load_structured_chat_storage, read_kv, read_structured_app_value, remove_structured_app_value,
-    resolve_session_dir_for_id, save_automation_storage, save_manifest_storage,
-    save_memory_storage, save_structured_chat_storage, upsert_chat_sessions, write_kv,
-    write_structured_app_value, AutomationStoragePayload, ChatStoragePayload,
+    claim_schedule_delivery_kv, delete_chat_session_by_id, delete_project_by_id,
+    has_structured_chat_storage, load_automation_storage, load_manifest_storage,
+    load_memory_storage, load_structured_chat_storage, read_kv, read_structured_app_value,
+    remove_structured_app_value, resolve_session_dir_for_id, save_automation_storage,
+    save_manifest_storage, save_memory_storage, save_structured_chat_storage, upsert_chat_sessions,
+    write_kv, write_structured_app_value, AutomationStoragePayload, ChatStoragePayload,
     ManifestStoragePayload, MemoryStoragePayload, KNOWLEDGE_EMBEDDING_CONFIG_KEY,
     KNOWLEDGE_MULTIMODAL_CONFIG_KEY,
 };

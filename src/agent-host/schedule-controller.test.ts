@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { ScheduledTaskHostController } from "./schedule-controller";
 import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 const base = new Date(2026, 9, 25, 9, 0).getTime();
 function task(extra: Partial<ScheduledTaskRecord> = {}): ScheduledTaskRecord {
@@ -22,12 +23,18 @@ describe("ScheduledTaskHostController", () => {
     await controller.sync([task()]);
     expect(wakes).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(wakes).toEqual([{ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" }]);
+    expect(wakes).toEqual([{
+      taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()),
+    }]);
     vi.setSystemTime(base + 1);
     await controller.sync([task({ lastRunAt: base })]);
     await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 - 1);
     expect(wakes).toHaveLength(2);
-    expect(wakes[1]).toEqual({ taskId: "task", scheduledAt: new Date(2026, 9, 26, 9).getTime(), slotKey: "2026-10-26T09:00" });
+    expect(wakes[1]).toMatchObject({
+      taskId: "task", scheduledAt: new Date(2026, 9, 26, 9).getTime(), slotKey: "2026-10-26T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()),
+    });
     controller.dispose();
   });
 
@@ -54,7 +61,10 @@ describe("ScheduledTaskHostController", () => {
     await controller.sync([task()]);
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(publish).toHaveBeenCalledExactlyOnceWith({ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" });
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()),
+    });
     await controller.sync([task()]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(publish).toHaveBeenCalledTimes(2);
@@ -85,7 +95,10 @@ describe("ScheduledTaskHostController", () => {
     const resumed = new ScheduledTaskHostController((wake) => resumedWakes.push(wake), undefined, store);
     await resumed.sync([task()]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(resumedWakes).toEqual([{ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" }]);
+    expect(resumedWakes).toEqual([{
+      taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()),
+    }]);
     expect(persisted).toHaveLength(1);
 
     await resumed.sync([task({ lastRunAt: base })]);
@@ -95,9 +108,10 @@ describe("ScheduledTaskHostController", () => {
 
   it("discards the persisted wake when the task was edited or disabled", async () => {
     const wake = { taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" };
-    let persisted: PendingScheduleWake[] = [{ wake, fingerprint: JSON.stringify([
-      true, "0 9 * * *", "执行", "desktop", null, null, base - 60_000,
-    ]) }];
+    let persisted: PendingScheduleWake[] = [{
+      wake: { ...wake, taskFingerprint: scheduledTaskFingerprint(task()) },
+      fingerprint: scheduledTaskFingerprint(task()),
+    }];
     const store: ScheduleWakeStore = {
       async load() { return persisted; },
       async save(records) { persisted = [...records]; },

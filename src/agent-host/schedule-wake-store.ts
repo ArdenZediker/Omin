@@ -63,6 +63,7 @@ function decodePendingWake(value: unknown): PendingScheduleWake {
   if (!wake || typeof wake.taskId !== "string" || !wake.taskId
     || typeof wake.scheduledAt !== "number" || !Number.isFinite(wake.scheduledAt)
     || typeof wake.slotKey !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(wake.slotKey)
+    || typeof wake.taskFingerprint !== "string" || !wake.taskFingerprint
     || typeof record.fingerprint !== "string" || !record.fingerprint) {
     throw new Error("Agent Host 定时唤醒记录损坏");
   }

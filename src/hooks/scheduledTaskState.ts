@@ -17,6 +17,9 @@ export type ScheduleDeliveryRecord = ScheduleOccurrence & {
   retryOfClaimId?: string;
   /** Run chat created for this delivery, persisted before model execution starts. */
   sessionId?: string;
+  /** Rust SQLite CAS created this claim; the UI has not yet accepted dispatch ownership. */
+  hostReserved?: boolean;
+  taskFingerprint?: string;
 };
 export type ScheduleKvStorage = {
   read(key: string): Promise<string | null>;
@@ -48,7 +51,9 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
     || (value.settledAt !== undefined && !Number.isFinite(value.settledAt))
     || (value.retryToken !== undefined && typeof value.retryToken !== "string")
     || (value.retryOfClaimId !== undefined && typeof value.retryOfClaimId !== "string")
-    || (value.sessionId !== undefined && typeof value.sessionId !== "string")) {
+    || (value.sessionId !== undefined && typeof value.sessionId !== "string")
+    || (value.hostReserved !== undefined && typeof value.hostReserved !== "boolean")
+    || (value.taskFingerprint !== undefined && typeof value.taskFingerprint !== "string")) {
     throw new Error("提醒投递记录损坏，已停止自动投递以避免重复提醒");
   }
   return value as ScheduleDeliveryRecord;
@@ -57,7 +62,7 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
 export function createScheduleStateStore(storage: ScheduleKvStorage) {
   const keyOf = (taskId: string) => SCHEDULE_STATE_PREFIX + encodeURIComponent(taskId);
   const read = async (taskId: string) => decode(await storage.read(keyOf(taskId)), taskId);
-  const updateActiveClaim = (record: ScheduleDeliveryRecord, update: (current: ScheduleDeliveryRecord) => ScheduleDeliveryRecord) => {
+  const updateActiveClaim = (record: ScheduleDeliveryRecord, update: (current: ScheduleDeliveryRecord) => ScheduleDeliveryRecord | null) => {
     const key = keyOf(record.taskId);
     return serialize(key, async () => {
       const raw = await storage.read(key);
@@ -65,6 +70,7 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
       if (!current || current.status !== "claimed" || current.claimId !== record.claimId
         || current.retryToken !== record.retryToken) return null;
       const next = update(current);
+      if (!next) return null;
       const value = JSON.stringify(next);
       if (storage.compareAndSwap) {
         if (!await storage.compareAndSwap(key, raw, value)) return null;
@@ -115,6 +121,14 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
     },
     attachSession(record: ScheduleDeliveryRecord, sessionId: string) {
       return updateActiveClaim(record, (current) => ({ ...current, sessionId }));
+    },
+    acceptHostReservation(record: ScheduleDeliveryRecord) {
+      if (!record.hostReserved) return Promise.resolve(null);
+      return updateActiveClaim(record, (current) => {
+        if (!current.hostReserved || current.taskFingerprint !== record.taskFingerprint) return null;
+        const { hostReserved: _hostReserved, taskFingerprint: _taskFingerprint, ...accepted } = current;
+        return accepted;
+      });
     },
     remove(taskId: string) {
       return serialize(keyOf(taskId), async () => {

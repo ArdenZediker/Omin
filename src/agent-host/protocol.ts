@@ -185,6 +185,7 @@ export type HostNotification = {
   taskId: string;
   scheduledAt: number;
   slotKey: string;
+  taskFingerprint: string;
 };
 
 export type HostServerMessage = HostResponse | HostNotification;
