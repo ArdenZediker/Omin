@@ -48,7 +48,15 @@ export function isCharacterPointerInHitArea(element: HTMLElement, clientX: numbe
   if (element.dataset.hitMode === "full") {
     return true;
   }
+  if (element.dataset.hitMode === "pet") {
+    // 用实际精灵图视口做命中判断，避免 button 的透明留白成为拖动区域。
+    const petViewport = element.querySelector<HTMLElement>(".desktop-pet__viewport");
+    if (!petViewport) return false;
+    const rect = petViewport.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+  }
   const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
   const relativeX = (clientX - rect.left) / rect.width;
   const relativeY = (clientY - rect.top) / rect.height;
   return relativeX >= 0.38 && relativeX <= 0.66 && relativeY >= 0.04 && relativeY <= 0.98;

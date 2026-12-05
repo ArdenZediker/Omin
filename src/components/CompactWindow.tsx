@@ -546,6 +546,9 @@ export default function CompactWindow({
               onClick={(event) => {
                 if (isPetAppearance) {
                   event.stopPropagation();
+                  if (!onPointerHitTest(event.currentTarget, event.clientX, event.clientY)) {
+                    return;
+                  }
                   // 拖拽收尾触发的 click 不做点击反馈（回弹动画），否则看起来
                   // 像是「拖完还被点了一下」。
                   if (!onIsPetClickSuppressed()) {
@@ -567,7 +570,7 @@ export default function CompactWindow({
                 const rect = event.currentTarget.getBoundingClientRect();
                 void onOpenCompactMenu(rect.left + rect.width / 2, rect.top + rect.height / 2);
               }}
-              data-hit-mode={isPetAppearance ? "full" : undefined}
+              data-hit-mode={isPetAppearance ? "pet" : undefined}
               aria-label={isPetAppearance ? "\u6253\u5f00\u4e3b\u754c\u9762" : "\u6253\u5f00\u83dc\u5355"}
             >
               {isPetAppearance ? (

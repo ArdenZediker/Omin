@@ -564,6 +564,9 @@ export function useCompactCharacterDrag(args: UseCompactCharacterDragArgs) {
   // leaves the (small) pet button, which fixed the earlier "unresponsive drag".
   const handlePetPointerDown = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (!isCharacterPointerInHitArea(event.currentTarget, event.clientX, event.clientY)) {
+        return;
+      }
       event.preventDefault();
       markCompactInteraction();
       void raiseCompactWindow();
