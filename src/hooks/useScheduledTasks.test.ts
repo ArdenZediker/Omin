@@ -18,7 +18,7 @@ const host = vi.hoisted(() => ({
     claim: { version: 1; taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
       taskSnapshot: ScheduledTaskRecord; claimId: string; claimedAt: number; status: "claimed"; hostReserved: true };
   }) => void) => () => {}),
-  listenStatus: vi.fn(async (_listener: (status: { running: boolean }) => void) => () => {}),
+  listenStatus: vi.fn(async (_listener: (status: { running: boolean; reason?: string }) => void) => () => {}),
 }));
 vi.mock("../app/agentHostClient", () => ({
   startAgentHost: host.start,
@@ -599,6 +599,24 @@ describe("scheduled reminder lifecycle", () => {
       expect.objectContaining({ id: previous.claimId, status: "unknown", scheduledAt: previousAt }),
       expect.objectContaining({ status: "delivered", scheduledAt: dueAt, source: "scheduled" }),
     ]));
+  });
+
+  it("starts and rehydrates a new Host after an external exit", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    const { args } = fixture();
+    renderHook(() => useScheduledTasks(args));
+    await flush();
+    const [notifyStatus] = host.listenStatus.mock.calls[0];
+    host.rehydrate.mockClear();
+    host.start.mockClear();
+
+    await act(async () => { notifyStatus({ running: false, reason: "external kill" }); });
+    await flush();
+
+    expect(host.start).toHaveBeenCalledTimes(1);
+    expect(host.rehydrate).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(host.rehydrate).toHaveBeenCalledWith({ running: true });
   });
 
   it("waits for hydration readiness", async () => {

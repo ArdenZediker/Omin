@@ -620,6 +620,12 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         if (cancelled) return;
         register(await subscribeAgentHostStatus((status) => {
           hostRunning = status.running;
+          if (!status.running) {
+            // Rehydrating immediately makes the next explicit Host call ready
+            // for prompts; schedule sync follows once the restart status event
+            // reports running. Provider secrets never enter persisted state.
+            void startAgentHost().then((status) => rehydrateAgentHostProviders(status)).catch(() => undefined);
+          }
           if (status.running) syncHost();
         }));
         if (cancelled) return;
