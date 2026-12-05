@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "../adapters/types";
+import type { CompactionTrace } from "../chat/compactionTrace";
 import { requestConfirmation } from "../chat/confirmationGate";
 import {
   getInitialProjectMemories,
@@ -656,7 +657,11 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     });
   }, []);
 
-  const updateChatSessionMessages = useCallback((sessionId: string, nextMessages: Message[] | ((current: Message[]) => Message[])) => {
+  const updateChatSessionMessages = useCallback((
+    sessionId: string,
+    nextMessages: Message[] | ((current: Message[]) => Message[]),
+    options?: { compactionTrace?: CompactionTrace },
+  ) => {
     const now = Date.now();
     const isActiveTarget = activeChatIdRef.current === sessionId;
 
@@ -670,10 +675,14 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       }
 
       const messagesForSession = typeof nextMessages === "function" ? nextMessages(current.messages) : nextMessages;
+      const compactionTraces = options?.compactionTrace
+        ? [...(current.compactionTraces ?? []), options.compactionTrace].slice(-20)
+        : current.compactionTraces;
       const updated: ChatSession = {
         ...current,
         title: getChatSessionTitle(messagesForSession),
         messages: messagesForSession,
+        ...(compactionTraces ? { compactionTraces } : {}),
         updatedAt: now,
       };
 

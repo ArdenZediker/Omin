@@ -15,6 +15,7 @@ import type {
 import { readSqliteBackedJson, readSqliteBackedValue, saveSqliteBackedValue } from "../app/sqliteStorage";
 import { DEFAULT_MODEL_TOOL_IDS } from "../config/manifests/tools";
 import { DEFAULT_WORKDSH_SKILL_IDS } from "../plugins/workdshSkills";
+import type { CompactionTrace } from "./compactionTrace";
 
 export const CHAT_SESSIONS_STORAGE_KEY = "omni_chat_sessions";
 export const CHAT_PROJECTS_STORAGE_KEY = "omni_chat_assistants";
@@ -482,6 +483,9 @@ function normalizeSession(
     createdAt,
     updatedAt,
     usage: normalizeUsageStats(input.usage),
+    ...(normalizeCompactionTraces(input.compactionTraces)
+      ? { compactionTraces: normalizeCompactionTraces(input.compactionTraces) }
+      : {}),
     ...(input.expertBinding && typeof input.expertBinding.id === "string" && typeof input.expertBinding.name === "string"
       ? {
           expertBinding: {
@@ -539,6 +543,25 @@ export function parseChatSessionsSnapshot(raw: string | null | undefined): ChatS
   } catch {
     return [];
   }
+}
+
+const COMPACTION_TRACE_STATES = new Set(["applied", "fallback", "failed", "no-gain"]);
+const COMPACTION_TRACE_METHODS = new Set(["stub", "truncate", "summarize", "token-budget"]);
+const COMPACTION_TRACE_TRIGGERS = new Set(["auto", "manual", "precheck"]);
+
+function normalizeCompactionTraces(value: unknown): CompactionTrace[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const traces = value.filter((trace): trace is CompactionTrace => {
+    if (typeof trace !== "object" || trace === null) return false;
+    const candidate = trace as Partial<CompactionTrace>;
+    return typeof candidate.id === "string"
+      && typeof candidate.at === "number"
+      && COMPACTION_TRACE_TRIGGERS.has(candidate.trigger as never)
+      && COMPACTION_TRACE_METHODS.has(candidate.method as never)
+      && COMPACTION_TRACE_STATES.has(candidate.state as never)
+      && typeof candidate.removedCount === "number";
+  }).slice(-20);
+  return traces.length ? traces : undefined;
 }
 
 export function parseProjectMemoriesSnapshot(raw: string | null | undefined): ProjectMemoryRecord[] {

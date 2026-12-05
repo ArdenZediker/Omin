@@ -38,6 +38,7 @@ import {
   type BuiltinSessionState,
 } from "../chat/builtinCommandState";
 import { compactHistoryNow } from "../chat/engine";
+import type { CompactionTrace } from "../chat/compactionTrace";
 import { modelRegistry } from "../adapters/registry";
 import { clarificationStore } from "../chat/clarification";
 import ChatClarification from "./ChatClarification";
@@ -66,7 +67,7 @@ interface ChatInputProps {
   contextPresetText?: string;
   knowledgeCollections?: KnowledgeCollection[];
   sessionId?: string | null;
-  onReplaceSessionMessages?: (messages: Message[]) => void;
+  onReplaceSessionMessages?: (messages: Message[], compactionTrace?: CompactionTrace) => void;
   /** 可选专家（@专家 = 本轮对话切换为该专家的角色/工具/技能集） */
   experts?: PluginManifest[];
   expertTeams?: readonly ExpertTeam[];
@@ -884,7 +885,7 @@ export default function ChatInput({
         setCommandNotice("可压缩的历史不足，当前对话保持原样");
         return;
       }
-      onReplaceSessionMessages(result.messages);
+      onReplaceSessionMessages(result.messages, result.compaction.trace);
       setCommandNotice(
         result.compaction.fallback
           ? "已丢弃最旧的历史消息，为当前对话释放上下文空间"

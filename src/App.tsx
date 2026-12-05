@@ -1121,9 +1121,9 @@ function MainApp() {
           onDeleteProjectMemory={deleteProjectMemory}
           onUpdateProjectMemory={updateProjectMemory}
           onRegenerateMessage={handleRegenerateMessage}
-          onReplaceSessionMessages={(nextMessages) => {
+          onReplaceSessionMessages={(nextMessages, compactionTrace) => {
             if (activeChatId) {
-              updateChatSessionMessages(activeChatId, nextMessages);
+              updateChatSessionMessages(activeChatId, nextMessages, { compactionTrace });
             }
           }}
           onRenameChat={handleRenameChat}
