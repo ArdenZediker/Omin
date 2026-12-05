@@ -158,4 +158,3 @@ function emptyDetail(record: BackgroundSubAgentRecord, status: BackgroundRunDeta
     usageExact: false,
   };
 }
-

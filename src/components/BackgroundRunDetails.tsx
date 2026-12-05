@@ -155,4 +155,3 @@ export default function BackgroundRunDetails({ runId }: { runId: string }) {
     </div>
   );
 }
-
