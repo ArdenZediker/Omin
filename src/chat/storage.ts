@@ -493,6 +493,19 @@ function normalizeSession(
           },
         }
       : {}),
+    ...(input.forkedFrom
+      && typeof input.forkedFrom.sessionId === "string"
+      && input.forkedFrom.sessionId.trim()
+      && Number.isSafeInteger(input.forkedFrom.throughSeq)
+      && input.forkedFrom.throughSeq > 0
+      && Number.isSafeInteger(input.forkedFrom.turn)
+      && input.forkedFrom.turn > 0
+      ? { forkedFrom: {
+          sessionId: input.forkedFrom.sessionId,
+          throughSeq: input.forkedFrom.throughSeq,
+          turn: input.forkedFrom.turn,
+        } }
+      : {}),
   };
 }
 

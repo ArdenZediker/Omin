@@ -201,6 +201,12 @@ export type ChatSession = {
     instruction?: string;
     defaultSkillIds?: string[];
   };
+  /** 从已完成 Host 轮次复制的分支来源；不承诺回滚共享工作区或重放旧工具。 */
+  forkedFrom?: {
+    sessionId: string;
+    throughSeq: number;
+    turn: number;
+  };
 };
 
 export type ChatExecutionResult = {

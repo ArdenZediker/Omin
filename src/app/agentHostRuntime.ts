@@ -47,6 +47,7 @@ import {
   createAgentModelConfig,
   createAgentSession,
   deleteAgentSession,
+  forkAgentSession,
   ensureAgentHost,
   failAgentHostClientToolCall,
   promptAgentSession,
@@ -137,6 +138,77 @@ export async function getAgentHostTurnStatus(omniSessionId: string): Promise<{ r
   const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
   if (!hostSessionId) return null;
   return agentSessionStatus(hostSessionId);
+}
+
+export interface AgentHostForkResult {
+  sourceSessionId: string;
+  sourceHostSessionId: string;
+  forkedSessionId: string;
+  forkedHostSessionId: string;
+  turn: number;
+  throughSeq: number;
+}
+
+/**
+ * Copies a completed Host turn prefix into a new Omni branch session. The UI
+ * continues from durable chat history; historical tools are never replayed and
+ * a shared workspace is not rolled back.
+ */
+export async function forkAgentHostSessionThroughTurn(
+  omniSessionId: string,
+  turn: number,
+  options: { cwd: string; title?: string; forkedOmniSessionId: string },
+): Promise<AgentHostForkResult | null> {
+  const sourceHostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!sourceHostSessionId) return null;
+  await rehydrateAgentHostProviders(await startAgentHost());
+
+  let throughSeq: number | null = null;
+  let afterSeq = 0;
+  while (throughSeq === null) {
+    const snapshot = await requestAgentHost<{ events: AgentEvent[]; running: boolean }>(
+      "session.inspect",
+      { sessionId: sourceHostSessionId, afterSeq, limit: 2000 },
+    );
+    for (const event of snapshot.events) {
+      if (event.type === "turn/completed" && event.payload.turn === turn) {
+        throughSeq = event.seq;
+        break;
+      }
+    }
+    if (throughSeq !== null) break;
+    const lastSeq = snapshot.events.length
+      ? snapshot.events[snapshot.events.length - 1].seq
+      : afterSeq;
+    if (snapshot.events.length < 2000) {
+      return null;
+    }
+    if (lastSeq <= afterSeq) {
+      return null;
+    }
+    afterSeq = lastSeq;
+  }
+
+  const forkedHostSessionId = await forkAgentSession(sourceHostSessionId, {
+    throughSeq,
+    cwd: options.cwd,
+    ...(options.title ? { title: options.title } : {}),
+  });
+  const map = readSessionMap();
+  if (map[omniSessionId]?.hostSessionId !== sourceHostSessionId) {
+    await deleteAgentSession(forkedHostSessionId);
+    throw new Error("source Agent Host session mapping changed while forking");
+  }
+  map[options.forkedOmniSessionId] = { hostSessionId: forkedHostSessionId };
+  writeSessionMap(map);
+  return {
+    sourceSessionId: omniSessionId,
+    sourceHostSessionId,
+    forkedSessionId: options.forkedOmniSessionId,
+    forkedHostSessionId,
+    turn,
+    throughSeq,
+  };
 }
 
 export async function readAgentHostTurnOutcome(

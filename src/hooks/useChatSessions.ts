@@ -38,7 +38,7 @@ import {
   type ChatStorageSyncRole,
 } from "../chat/crossWindowSync";
 import { clearProjectArtifacts, clearSessionArtifacts } from "../chat/artifacts";
-import { deleteAgentHostSession } from "../app/agentHostRuntime";
+import { deleteAgentHostSession, forkAgentHostSessionThroughTurn } from "../app/agentHostRuntime";
 import type {
   ProjectMemoryRecord,
   Project,
@@ -562,6 +562,70 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         return next;
       });
       return session;
+    },
+    [],
+  );
+
+  /**
+   * Creates a chat session first so its stable ID can own the forked Host
+   * mapping, then copies the completed Host turn prefix. It falls back to a
+   * local transcript-only branch when the source has no durable Host session.
+   */
+  const createForkedSession = useCallback(
+    async (options: {
+      sourceSessionId: string;
+      messages: Message[];
+      turn: number;
+      throughSeq?: number;
+      title?: string;
+    }): Promise<ChatSession> => {
+      const source = chatSessionsRef.current.find((session) => session.id === options.sourceSessionId);
+      if (!source) throw new Error("源会话不存在，无法创建分支");
+      const session = createChatSession(
+        options.messages,
+        source.projectId,
+        source.expertBinding,
+      );
+      session.title = options.title?.trim() || `${source.title || "会话"} · 分支`;
+      if (source.workspacePath) session.workspacePath = source.workspacePath;
+      ownedSessionIdsRef.current.add(session.id);
+      const nextSessions = [session, ...chatSessionsRef.current];
+      chatSessionsRef.current = nextSessions;
+      setChatSessions((current) => {
+        const next = current.some((entry) => entry.id === session.id)
+          ? current
+          : [session, ...current];
+        chatSessionsRef.current = next;
+        return next;
+      });
+
+      try {
+        const hostFork = await forkAgentHostSessionThroughTurn(
+          options.sourceSessionId,
+          options.turn,
+          {
+            cwd: source.workspacePath || "",
+            title: session.title,
+            forkedOmniSessionId: session.id,
+          },
+        );
+        if (!hostFork) {
+          session.forkedFrom = undefined;
+          return session;
+        }
+        session.forkedFrom = {
+          sessionId: options.sourceSessionId,
+          throughSeq: hostFork.throughSeq,
+          turn: hostFork.turn,
+        };
+        return session;
+      } catch (error) {
+        await deleteAgentHostSession(session.id);
+        ownedSessionIdsRef.current.delete(session.id);
+        setChatSessions((sessions) => sessions.filter((entry) => entry.id !== session.id));
+        chatSessionsRef.current = chatSessionsRef.current.filter((entry) => entry.id !== session.id);
+        throw error;
+      }
     },
     [],
   );
@@ -1185,6 +1249,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     commitConversationContext,
     createCustomProjectProfile,
     createSessionFromMessages,
+    createForkedSession,
     createDetachedSession,
     deleteChatSession,
     deleteChatSessions,

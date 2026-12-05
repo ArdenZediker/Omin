@@ -301,6 +301,12 @@ type MainChatViewProps = {
   ) => void | Promise<void>;
   onToggleFavoriteChat: (session: ChatSession) => void;
   onTogglePinChat: (session: ChatSession) => void;
+  /** Copies a completed Host turn into a new branch; historical tools are not replayed. */
+  onForkFromOutline: (
+    sourceSessionId: string,
+    turn: number,
+    messages: Message[],
+  ) => ChatSession | Promise<ChatSession>;
   /** 把一段文本放进输入框草稿（不直接发送）。空态起步卡与专家预设起手句共用。 */
   onUsePromptDraft: (prompt: string) => void;
   /** 召唤专家：新建绑定该专家快照的会话，并保留当前输入草稿。 */
@@ -378,6 +384,7 @@ export default function MainChatView({
   onShareChat,
   onStop,
   onSubmitEditedUserMessage,
+  onForkFromOutline,
   onUsePromptDraft,
   onSummonExpert,
   onUnbindSessionExpert,
@@ -2851,6 +2858,9 @@ export default function MainChatView({
                     const messageIndex = messages.findIndex((message) =>
                       message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
                     );
+                    const forkPoint = messageIndex >= 0
+                      ? messages.slice(0, messageIndex + 1)
+                      : null;
                     const jump = () => {
                       if (messageIndex < 0) return;
                       const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
@@ -2880,6 +2890,19 @@ export default function MainChatView({
                             <span className="chat-topic-panel__item-meta">未结算</span>
                           )}
                         </span>
+                        <button
+                          type="button"
+                          className="chat-topic-panel__inline-action"
+                          disabled={messageIndex < 0 || !forkPoint}
+                          title="复制已完成轮次前缀，开启新分支；不重放历史工具，也不回滚工作区"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!forkPoint) return;
+                            void onForkFromOutline(activeChatId ?? "", entry.turn, forkPoint);
+                          }}
+                        >
+                          开分支
+                        </button>
                       </button>
                     );
                   })}

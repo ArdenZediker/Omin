@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   createAgentModelConfig: vi.fn(),
   createAgentSession: vi.fn(),
   deleteAgentSession: vi.fn(),
+  forkAgentSession: vi.fn(),
   ensureAgentHost: vi.fn(),
   failAgentHostClientToolCall: vi.fn(),
   promptAgentSession: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("./agentHostClient", () => ({
   createAgentModelConfig: mocks.createAgentModelConfig,
   createAgentSession: mocks.createAgentSession,
   deleteAgentSession: mocks.deleteAgentSession,
+  forkAgentSession: mocks.forkAgentSession,
   ensureAgentHost: mocks.ensureAgentHost,
   failAgentHostClientToolCall: mocks.failAgentHostClientToolCall,
   promptAgentSession: mocks.promptAgentSession,
@@ -54,6 +56,7 @@ vi.mock("./agentHostClient", () => ({
 
 import {
   deleteAgentHostSession,
+  forkAgentHostSessionThroughTurn,
   readAgentHostRunOutcome,
   readAgentHostTurnOutlineWindow,
   recoverAgentHostSession,
@@ -123,6 +126,90 @@ describe("readAgentHostTurnOutcome", () => {
 
     await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
       .resolves.toMatchObject({ status: "outcome_unknown" });
+  });
+});
+
+describe("forkAgentHostSessionThroughTurn", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-source": { hostSessionId: "host-source" } });
+  });
+
+  it("locates a completed turn, forks its prefix, and stores the branch mapping", async () => {
+    const events = [
+      { seq: 1, sessionId: "host-source", at: 1, type: "session/created", payload: { cwd: "/workspace" } },
+      { seq: 2, sessionId: "host-source", at: 2, type: "turn/started", payload: { turn: 1 } },
+      { seq: 3, sessionId: "host-source", at: 3, type: "user/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "input", role: "user", createdAt: 3, content: [] },
+      } },
+      { seq: 4, sessionId: "host-source", at: 4, type: "assistant/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "answer", role: "assistant", createdAt: 4, content: [] },
+      } },
+      { seq: 5, sessionId: "host-source", at: 5, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } },
+      { seq: 6, sessionId: "host-source", at: 6, type: "turn/started", payload: { turn: 2 } },
+      { seq: 7, sessionId: "host-source", at: 7, type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } } },
+    ] as AgentEvent[];
+    mocks.requestAgentHost.mockResolvedValue({ events, running: false });
+    mocks.forkAgentSession.mockResolvedValue("host-fork");
+
+    await expect(forkAgentHostSessionThroughTurn("omni-source", 1, {
+      cwd: "/workspace",
+      title: "branch",
+      forkedOmniSessionId: "omni-fork",
+    })).resolves.toEqual({
+      sourceSessionId: "omni-source",
+      sourceHostSessionId: "host-source",
+      forkedSessionId: "omni-fork",
+      forkedHostSessionId: "host-fork",
+      turn: 1,
+      throughSeq: 5,
+    });
+    expect(mocks.forkAgentSession).toHaveBeenCalledWith("host-source", {
+      throughSeq: 5,
+      cwd: "/workspace",
+      title: "branch",
+    });
+    expect(mocks.saveSqliteBackedValue).toHaveBeenCalledWith(
+      "omni_agent_host_sessions_v1",
+      JSON.stringify({
+        "omni-source": { hostSessionId: "host-source" },
+        "omni-fork": { hostSessionId: "host-fork" },
+      }),
+    );
+  });
+
+  it("cleans up a forked Host session when the source mapping changes before commit", async () => {
+    const events = [
+      { seq: 1, sessionId: "host-source", at: 1, type: "turn/started", payload: { turn: 1 } },
+      { seq: 2, sessionId: "host-source", at: 2, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } },
+    ] as AgentEvent[];
+    mocks.requestAgentHost.mockResolvedValue({ events, running: false });
+    mocks.forkAgentSession.mockResolvedValue("host-fork");
+    mocks.readSqliteBackedJson
+      .mockReturnValueOnce({ "omni-source": { hostSessionId: "host-source" } })
+      .mockReturnValue({});
+
+    await expect(forkAgentHostSessionThroughTurn("omni-source", 1, {
+      cwd: "/workspace",
+      forkedOmniSessionId: "omni-fork",
+    })).rejects.toThrow("source Agent Host session mapping changed while forking");
+    expect(mocks.deleteAgentSession).toHaveBeenCalledWith("host-fork");
+  });
+
+  it("returns null when the turn never completes", async () => {
+    const events = [
+      { seq: 1, sessionId: "host-source", at: 1, type: "turn/started", payload: { turn: 1 } },
+    ] as AgentEvent[];
+    mocks.requestAgentHost.mockResolvedValue({ events, running: false });
+    await expect(forkAgentHostSessionThroughTurn("omni-source", 1, {
+      cwd: "/workspace",
+      forkedOmniSessionId: "omni-fork",
+    })).resolves.toBeNull();
+    expect(mocks.forkAgentSession).not.toHaveBeenCalled();
   });
 });
 

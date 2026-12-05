@@ -179,6 +179,7 @@ function MainApp() {
     createCustomProjectProfile,
     createDetachedSession,
     createSessionFromMessages,
+    createForkedSession,
     deleteProjectProfile,
     deleteProjectMemory,
     deleteChatSession,
@@ -843,6 +844,21 @@ function MainApp() {
     togglePinnedChatSession(session.id);
   }, [togglePinnedChatSession]);
 
+  const handleForkChatFromOutline = useCallback(
+    async (sourceSessionId: string, turn: number, messages: Message[]) => {
+      const session = await createForkedSession({
+        sourceSessionId,
+        messages,
+        turn,
+      });
+      selectChatSession(session.id);
+      setError(null);
+      setEditingMessageIndex(null);
+      return session;
+    },
+    [createForkedSession, selectChatSession, setEditingMessageIndex, setError],
+  );
+
   const handleShareChat = useCallback(async (session: ChatSession) => {
     const text = formatSharedChatMarkdown(session);
     await navigator.clipboard.writeText(text);
@@ -1122,6 +1138,7 @@ function MainApp() {
           onSubmitEditedUserMessage={handleSubmitEditedUserMessage}
           onToggleFavoriteChat={handleToggleFavoriteChat}
           onTogglePinChat={handleTogglePinChat}
+          onForkFromOutline={handleForkChatFromOutline}
           onUsePromptDraft={handleUseEmptyPrompt}
           onSummonExpert={handleSummonExpert}
           onDraftChange={handleComposerDraftChange}
