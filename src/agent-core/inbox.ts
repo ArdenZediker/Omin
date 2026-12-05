@@ -16,15 +16,15 @@ type InboxSplice = {
 /**
  * Durable pending input for one agent session.
  *
- * The inbox is reconstructed solely from `agent/inbox/spliced` events. A
- * serialized command tail makes append/claim/clear atomic relative to one
- * another even when several Host RPC calls arrive concurrently.
+ * Queue splices and user-message admissions reconstruct the inbox and claims.
+ * A per-session command tail serializes changes within the Host.
  */
 export class AgentInbox {
   private readonly state: InboxState = {
     "next-turn": [],
     "next-step": [],
   };
+  private readonly claimed = new Map<string, AgentPrompt>();
   private commandTail: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -41,6 +41,12 @@ export class AgentInbox {
     for (const event of events) {
       if (event.type === "agent/inbox/spliced") {
         inbox.apply(event.payload);
+      } else if (event.type === "agent/inbox/cleared") {
+        inbox.applyClear();
+      } else if (event.type === "user/message") {
+        inbox.admit(event.payload.message.id);
+      } else if (event.type === "agent/inbox/recovered") {
+        inbox.applyRecovery(event.payload.promptIds);
       }
     }
     return inbox;
@@ -56,6 +62,22 @@ export class AgentInbox {
 
   get hasPending(): boolean {
     return this.nextTurn.length > 0 || this.nextStep.length > 0;
+  }
+
+  admit(promptId: string): void {
+    this.claimed.delete(promptId);
+  }
+
+  /** Restore pending claims without starting a driver under stale credentials or tools. */
+  recoverInterrupted(): Promise<void> {
+    return this.serialize(async () => {
+      if (this.claimed.size === 0) return;
+      const event = await this.store.append<"agent/inbox/recovered">(this.sessionId, {
+        type: "agent/inbox/recovered",
+        payload: { promptIds: [...this.claimed.keys()] },
+      });
+      this.applyRecovery(event.payload.promptIds);
+    });
   }
 
   append(target: AgentInboxTarget, prompt: AgentPrompt): Promise<void> {
@@ -84,23 +106,34 @@ export class AgentInbox {
     });
   }
 
+  /**
+   * Returns claimed prompts to the head of next-turn when a turn failed
+   * before admitting them. Prompts already pending again are skipped so the
+   * same id can never occupy two queues at once.
+   */
+  restore(prompts: readonly AgentPrompt[]): Promise<void> {
+    if (prompts.length === 0) return Promise.resolve();
+    return this.serialize(async () => {
+      const pending = new Set([
+        ...this.state["next-turn"].map((prompt) => prompt.id),
+        ...this.state["next-step"].map((prompt) => prompt.id),
+      ]);
+      const restore = prompts.filter((prompt) => !pending.has(prompt.id));
+      if (restore.length === 0) return;
+      // Inserting the original batch at the head preserves its claim order.
+      await this.splice("next-turn", 0, 0, restore);
+    });
+  }
+
   clear(): Promise<AgentPrompt[]> {
     return this.serialize(async () => {
-      const removed = await this.splice(
-        "next-step",
-        0,
-        this.state["next-step"].length,
-        [],
-        "cancelled",
-      );
-      removed.push(...await this.splice(
-        "next-turn",
-        0,
-        this.state["next-turn"].length,
-        [],
-        "cancelled",
-      ));
-      return removed;
+      const prompts = [...this.state["next-step"], ...this.state["next-turn"]];
+      await this.store.append<"agent/inbox/cleared">(this.sessionId, {
+        type: "agent/inbox/cleared",
+        payload: {},
+      });
+      this.applyClear();
+      return prompts;
     });
   }
 
@@ -145,11 +178,31 @@ export class AgentInbox {
 
   private apply(splice: InboxSplice): AgentPrompt[] {
     this.validate(splice);
-    return this.state[splice.target].splice(
+    const removed = this.state[splice.target].splice(
       splice.start,
       splice.removedCount ?? 0,
       ...splice.inserted,
     );
+    if (splice.outcome === "claimed") {
+      for (const prompt of removed) this.claimed.set(prompt.id, prompt);
+    }
+    for (const prompt of splice.inserted) this.claimed.delete(prompt.id);
+    return removed;
+  }
+
+  private applyRecovery(promptIds: readonly string[]): void {
+    const recoverable = [...new Set(promptIds)].flatMap((id) => {
+      const prompt = this.claimed.get(id);
+      return prompt ? [prompt] : [];
+    });
+    this.state["next-turn"].unshift(...recoverable);
+    for (const prompt of recoverable) this.claimed.delete(prompt.id);
+  }
+
+  private applyClear(): void {
+    this.state["next-step"] = [];
+    this.state["next-turn"] = [];
+    this.claimed.clear();
   }
 
   private validate(splice: InboxSplice): void {

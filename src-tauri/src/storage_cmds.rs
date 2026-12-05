@@ -221,6 +221,23 @@ pub(crate) fn save_app_kv(app: tauri::AppHandle, key: String, value: String) -> 
 }
 
 #[tauri::command]
+pub(crate) fn compare_and_swap_schedule_storage(
+    app: tauri::AppHandle,
+    key: String,
+    expected: Option<String>,
+    value: Option<String>,
+) -> Result<bool, String> {
+    let _operation = crate::database::maintenance::operation()?;
+    let mut connection = open_sqlite_connection(&app)?;
+    crate::storage::compare_and_swap_schedule_kv(
+        &mut connection,
+        &key,
+        expected.as_deref(),
+        value.as_deref(),
+    )
+}
+
+#[tauri::command]
 pub(crate) fn remove_app_kv(app: tauri::AppHandle, key: String) -> Result<(), String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;

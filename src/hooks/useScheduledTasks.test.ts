@@ -2,11 +2,33 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { useScheduledTasks, type ScheduledReminderActions, type UseScheduledTasksArgs } from "./useScheduledTasks";
-import { createScheduleStateStore, type ScheduleKvStorage } from "./scheduledTaskState";
+import { createScheduleStateStore, SCHEDULE_HISTORY_STORAGE_KEY, type ScheduleKvStorage } from "./scheduledTaskState";
 import { StrictMode, createElement } from "react";
 
 const native = vi.hoisted(() => ({ label: "main" }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: native.label }) }));
+const host = vi.hoisted(() => ({
+  start: vi.fn(async () => ({ running: true })),
+  sync: vi.fn(async (_tasks: unknown[]) => undefined),
+  listenDue: vi.fn(async (_listener: (wake: { taskId: string; scheduledAt: number; slotKey: string }) => void) => () => {}),
+  listenStatus: vi.fn(async (_listener: (status: { running: boolean }) => void) => () => {}),
+}));
+vi.mock("../app/agentHostClient", () => ({
+  startAgentHost: host.start,
+  syncAgentHostSchedules: host.sync,
+  subscribeAgentHostScheduleDue: host.listenDue,
+  subscribeAgentHostStatus: host.listenStatus,
+}));
+vi.mock("../app/sqliteStorage", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../app/sqliteStorage")>(),
+  loadAppKvEntries: async (keys: string[]) => Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)])),
+  compareAndSwapScheduleStorage: async (key: string, expected: string | null, value: string | null) => {
+    if (localStorage.getItem(key) !== expected) return false;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  },
+}));
 
 const now = new Date(2026, 9, 25, 12, 0).getTime();
 const task: ScheduledTaskRecord = {
@@ -82,6 +104,32 @@ describe("scheduled reminder lifecycle", () => {
     expect(actions.setDraft).toHaveBeenCalledTimes(1);
   });
 
+  it("blocks both due and manual runs while the task's chat history is being removed", async () => {
+    const { args, actions } = fixture({ scheduledTasks: [task] });
+    let finishCleanup!: () => void;
+    const cleanupChats = new Promise<void>((resolve) => { finishCleanup = resolve; });
+    const finish = vi.fn(() => cleanupChats);
+    const { result, rerender } = renderHook((props) => useScheduledTasks(props), { initialProps: args });
+    await flush();
+    const deleting = result.current.deleteTaskRecords(task.id, finish);
+    await flush();
+    expect(finish).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date(2026, 9, 26, 9, 0).getTime());
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await result.current.runNow(task.id);
+      await result.current.retryReminder(task.id);
+    });
+    expect(actions.setDraft).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender({ ...args, scheduledTasks: [] });
+      finishCleanup();
+      await deleting;
+    });
+  });
+
   it("restores an unknown crash claim without automatic replay", async () => {
     const { args, actions } = fixture();
     await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now);
@@ -89,6 +137,82 @@ describe("scheduled reminder lifecycle", () => {
     await flush();
     expect(actions.setDraft).not.toHaveBeenCalled();
     expect(result.current.issues[task.id].code).toBe("unknown");
+  });
+
+  it("recovers an interrupted claim as a jumpable, manually retryable run", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    const runScheduledSessionTurn = vi.fn(async () => "重试结果");
+    args.desktopActions = {
+      ...actions,
+      createScheduledRunSession: () => "run-session-retry",
+      runScheduledSessionTurn,
+    };
+    const claim = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(claim, "run-session-crash");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(result.current.issues[task.id].code).toBe("unknown");
+    const entries = Object.values(result.current.history);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ status: "unknown", scheduledAt: now, sessionId: "run-session-crash" });
+    expect(runScheduledSessionTurn).not.toHaveBeenCalled();
+
+    await act(async () => { await result.current.retryReminder(task.id); });
+    expect(actions.setDraft).not.toHaveBeenCalled();
+    expect((await args.stateStore!.load(task.id))?.status).toBe("delivered");
+    expect(Object.values(result.current.history)).toHaveLength(2);
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "unknown", sessionId: "run-session-crash" });
+    expect(Object.values(result.current.history)).toContainEqual(expect.objectContaining({
+      status: "delivered", sessionId: "run-session-retry", summary: "重试结果",
+    }));
+    expect(runScheduledSessionTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs a committed one-off run whose terminal history update was interrupted", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], expiresAt: now };
+    const claim = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(claim, "saved-session");
+    await args.stateStore!.settle(claim, "delivered", undefined, "已落盘的摘要");
+    localStorage.setItem(SCHEDULE_HISTORY_STORAGE_KEY, JSON.stringify([{
+      version: 1, id: claim.claimId, taskId: task.id, scheduledAt: now, occurredAt: now,
+      status: "claimed", source: "scheduled",
+    }]));
+
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(actions.setDraft).not.toHaveBeenCalled();
+    expect(result.current.history[claim.claimId]).toMatchObject({
+      status: "delivered", sessionId: "saved-session", summary: "已落盘的摘要", occurredAt: now,
+    });
+    expect(result.current.runSessionTasks["saved-session"]).toMatchObject({ taskId: task.id });
+    const update = vi.mocked(args.setScheduledTasks).mock.lastCall?.[0];
+    expect(typeof update === "function" && update(args.scheduledTasks)[0].enabled).toBe(false);
+  });
+
+  it("keeps a crashed session attachment in history for reopening", async () => {
+    const { args } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", sessionId: "unused" };
+    const claim = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(claim, "run-session-attached");
+    const previous = JSON.stringify([{
+      version: 1, id: claim.claimId, taskId: task.id, scheduledAt: now, occurredAt: now,
+      status: "unknown", source: "scheduled",
+    }]);
+    localStorage.setItem(SCHEDULE_HISTORY_STORAGE_KEY, previous);
+
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(Object.values(result.current.history)).toHaveLength(1);
+    expect(Object.values(result.current.history)[0]).toMatchObject({
+      id: claim.claimId,
+      status: "unknown",
+      sessionId: "run-session-attached",
+    });
   });
 
   it("failed claims do not deliver and retry on the next tick", async () => {
@@ -201,7 +325,7 @@ describe("scheduled reminder lifecycle", () => {
 
   it("creates an isolated session for each scheduled and manual run", async () => {
     const { args, actions } = fixture();
-    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", connectorIds: ["drive"] };
     let runNumber = 0;
     const createdSessionIds: string[] = [];
     const sessionActions = actions as ScheduledReminderActions;
@@ -221,14 +345,21 @@ describe("scheduled reminder lifecycle", () => {
     await flush();
 
     expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(1);
-    expect(sessionActions.runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-1", task.prompt, { background: true });
+    expect(sessionActions.runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-1", task.prompt, {
+      background: true,
+      scheduledTaskRun: true,
+      connectorIds: ["drive"],
+    });
     expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
       .toEqual(["run-session-1"]);
 
     vi.setSystemTime(now + 1_000);
     await act(async () => { await result.current.runNow(task.id); });
     expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(2);
-    expect(sessionActions.runScheduledSessionTurn).toHaveBeenNthCalledWith(2, "run-session-2", task.prompt);
+    expect(sessionActions.runScheduledSessionTurn).toHaveBeenNthCalledWith(2, "run-session-2", task.prompt, {
+      scheduledTaskRun: true,
+      connectorIds: ["drive"],
+    });
     expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
       .toEqual(["run-session-1", "run-session-2"]);
   });
@@ -239,6 +370,7 @@ describe("scheduled reminder lifecycle", () => {
     let finishDelivery!: () => void;
     actions.setDraft.mockImplementation(() => new Promise<undefined>((resolve) => { finishDelivery = () => resolve(undefined); }));
     const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
 
     let firstRun!: Promise<void>;
     await act(async () => {
@@ -265,6 +397,41 @@ describe("scheduled reminder lifecycle", () => {
     await flush();
     expect(actions.setDraft).not.toHaveBeenCalled();
     expect(storage.read).not.toHaveBeenCalled();
+  });
+
+  it("handles Host wakes as fresh schedule claims, not manual retries of older failures", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    host.listenDue.mockClear();
+    host.sync.mockClear();
+    host.listenStatus.mockClear();
+    const dueAt = now + 60_000;
+    const previousAt = dueAt - 24 * 60 * 60_000;
+    const scheduled = { ...task, createdAt: previousAt - 60_000, lastRunAt: previousAt, cron: "1 12 * * *" };
+    const { args, actions } = fixture({ scheduledTasks: [scheduled] });
+    const previous = (await args.stateStore!.claim(task.id, { scheduledAt: previousAt, slotKey: "2026-10-24T12:01" }, previousAt)).record!;
+    await args.stateStore!.settle(previous, "unknown");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    expect(host.sync).toHaveBeenLastCalledWith([scheduled]);
+    expect(host.listenDue).toHaveBeenCalledTimes(1);
+    expect(actions.setDraft).not.toHaveBeenCalled();
+
+    const [notifyDue] = host.listenDue.mock.calls[0];
+    const [notifyStatus] = host.listenStatus.mock.calls[0];
+    vi.setSystemTime(dueAt);
+    await act(async () => {
+      notifyStatus({ running: true });
+      const notice = { taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01" };
+      notifyDue(notice);
+      notifyDue(notice);
+    });
+    await flush();
+    expect(host.sync).toHaveBeenCalledTimes(2);
+    expect(actions.setDraft).toHaveBeenCalledTimes(1);
+    expect(Object.values(result.current.history)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: previous.claimId, status: "unknown", scheduledAt: previousAt }),
+      expect.objectContaining({ status: "delivered", scheduledAt: dueAt, source: "scheduled" }),
+    ]));
   });
 
   it("waits for hydration readiness", async () => {

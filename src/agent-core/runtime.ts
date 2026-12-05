@@ -1,3 +1,4 @@
+import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "../chat/clarificationProtocol";
 import type {
   AgentEvent,
   AgentEventDraft,
@@ -15,6 +16,7 @@ import {
   emptyAgentUsage,
   reasoningBlocks,
   textBlocks,
+  toolCallBlocks,
   type AgentContentBlock,
   type AgentImage,
   type AgentMessage,
@@ -93,6 +95,8 @@ interface SessionState {
   controller?: AbortController;
   activity: Promise<void>;
   waiters: Map<string, Deferred<AgentTurnResult>>;
+  /** Set when cancel() discards the inbox; an interrupted turn must not restore claimed input. */
+  discardClaimed: boolean;
 }
 
 const DEFAULT_MAX_STEPS_PER_TURN = 60;
@@ -213,6 +217,7 @@ export class AgentRuntime {
   ): Promise<void> {
     const state = await this.requireState(sessionId);
     if (options.keepInbox !== true) {
+      state.discardClaimed = true;
       const removed = await state.inbox.clear();
       this.rejectQueued(state, removed, new DOMException(
         options.reason ?? "agent inbox cleared",
@@ -276,11 +281,22 @@ export class AgentRuntime {
     };
   }
 
-  readEvents(
+  async readEvents(
     sessionId: AgentSessionId,
     options: { afterSeq?: number; limit?: number } = {},
   ): Promise<AgentEvent[]> {
+    if (!this.sessions.has(sessionId) && !this.loading.has(sessionId)) {
+      const [first] = await this.store.read(sessionId, { limit: 1 });
+      if (!first) return [];
+    }
+    await this.requireState(sessionId);
     return this.store.read(sessionId, options);
+  }
+
+  /** Inspect persisted events without loading the session or reconciling its turn. */
+  async inspectEvents(sessionId: AgentSessionId): Promise<{ events: AgentEvent[]; running: boolean }> {
+    const events = await this.store.read(sessionId);
+    return { events, running: this.sessions.get(sessionId)?.running ?? false };
   }
 
   /**
@@ -342,6 +358,7 @@ export class AgentRuntime {
     }
     state.running = true;
     state.wakeRequested = false;
+    state.discardClaimed = false;
     state.controller = new AbortController();
     await this.appendEvent(state.sessionId, {
       type: "agent/status",
@@ -354,7 +371,10 @@ export class AgentRuntime {
         type: "agent/status",
         payload: { status: "idle" },
       });
-      const shouldWake = state.wakeRequested || state.inbox.hasPending;
+      // Pending input left by a failed turn waits for the next explicit wake
+      // (followup, steer, or inject-with-wake). Auto-retrying the same failing
+      // turn here would loop indefinitely.
+      const shouldWake = state.wakeRequested;
       state.wakeRequested = false;
       if (shouldWake) {
         void this.wakeDriver(state).catch(() => undefined);
@@ -368,12 +388,13 @@ export class AgentRuntime {
     while (state.inbox.hasPending) {
       const controller = state.controller;
       if (!controller) throw new Error(`Agent session "${state.sessionId}" lost its driver`);
-      await this.runTurn(state, controller.signal);
+      const admitted = await this.runTurn(state, controller.signal);
       if (controller.signal.aborted) break;
+      if (!admitted) break;
     }
   }
 
-  private async runTurn(state: SessionState, signal: AbortSignal): Promise<void> {
+  private async runTurn(state: SessionState, signal: AbortSignal): Promise<boolean> {
     const tools = this.toolsFor(state.sessionId);
     const turn = state.lastTurn + 1;
     state.lastTurn = turn;
@@ -383,6 +404,8 @@ export class AgentRuntime {
     });
 
     const claimed: AgentPrompt[] = [];
+    /** Only the prefix of prompts with committed user/message events was admitted. */
+    let admittedPrompts = 0;
     const usage = emptyAgentUsage();
     let turnReason: AgentTurnEndReason = { kind: "completed" };
     let finalText = "";
@@ -443,6 +466,8 @@ export class AgentRuntime {
               },
             },
           });
+          state.inbox.admit(prompt.id);
+          admittedPrompts += 1;
         }
 
         let stepEnd: AgentStepEndReason = { kind: "completed" };
@@ -495,6 +520,12 @@ export class AgentRuntime {
               kind: "aborted",
               ...(typeof signal.reason === "string" ? { message: signal.reason } : {}),
             };
+          } else {
+            stepEnd = {
+              kind: "failed",
+              code: "RUNTIME_ERROR",
+              message: error instanceof Error ? error.message : String(error),
+            };
           }
           await this.completeStep(state.sessionId, turn, step, stepEnd);
           throw error;
@@ -535,6 +566,15 @@ export class AgentRuntime {
         type: "turn/completed",
         payload: { turn, reason: turnReason },
       });
+      // Match the Harness recovery boundary: return prompts claimed for
+      // steps that never admitted them. A cancel that explicitly clears the
+      // inbox must not resurrect its discarded input.
+      const recoverable = state.discardClaimed
+        ? []
+        : claimed.slice(admittedPrompts);
+      if (recoverable.length > 0) {
+        await this.restoreClaimedPrompts(state, recoverable);
+      }
     }
     // A steer wakes a running driver immediately, then is claimed by this
     // same turn. Once the inbox is empty there is nothing left to wake for;
@@ -559,6 +599,26 @@ export class AgentRuntime {
       state.waiters.delete(prompt.id);
       waiter.resolve(result);
     }
+    return true;
+  }
+
+  private async restoreClaimedPrompts(
+    state: SessionState,
+    prompts: readonly AgentPrompt[],
+  ): Promise<void> {
+    try {
+      await state.inbox.restore(prompts);
+    } catch (error: unknown) {
+      // A failed restore must not strand callers waiting for prompts that can
+      // no longer be claimed from the durable queue.
+      this.rejectQueued(state, prompts, error);
+      throw error;
+    }
+    this.rejectQueued(
+      state,
+      prompts,
+      new Error("agent turn failed before the prompt was admitted"),
+    );
   }
 
   private async collectModelResponse(options: {
@@ -669,6 +729,16 @@ export class AgentRuntime {
     signal: AbortSignal,
     tools: AgentToolRegistry,
   ): Promise<boolean> {
+    if (isMixedClarificationBatch(calls)) {
+      for (const call of calls) {
+        signal.throwIfAborted();
+        await this.appendToolCall(sessionId, turn, step, call);
+        await this.appendToolResult(sessionId, turn, step, call, {
+          content: MIXED_CLARIFICATION_RESULT,
+        });
+      }
+      return false;
+    }
     let next = 0;
     let concluded = false;
     while (next < calls.length) {
@@ -756,6 +826,7 @@ export class AgentRuntime {
     step: number,
     call: AgentToolCall,
     result: ToolExecutionResult,
+    recovery?: AgentEventOf<"tool/result">["payload"]["recovery"],
   ): Promise<AgentEventOf<"tool/result">> {
     return this.appendEvent(sessionId, {
       type: "tool/result",
@@ -765,6 +836,7 @@ export class AgentRuntime {
         callId: call.id,
         name: call.name,
         isError: result.isError === true,
+        ...(recovery ? { recovery } : {}),
         message: this.message("tool", [{ type: "text", text: result.content }], {
           callId: call.id,
           name: call.name,
@@ -858,19 +930,111 @@ export class AgentRuntime {
     if (!events.some((event) => event.type === "session/created")) {
       throw new Error(`Agent session "${sessionId}" does not exist`);
     }
-    return this.createState(sessionId, events);
+    const inbox = await AgentInbox.load(sessionId, this.store);
+    await inbox.recoverInterrupted();
+    await this.recoverInterruptedExecution(sessionId, events);
+    return this.createState(sessionId, events, inbox);
+  }
+
+  /** Close an interrupted execution without replaying any tool whose side effect may have happened. */
+  private async recoverInterruptedExecution(
+    sessionId: AgentSessionId,
+    originalEvents: readonly AgentEvent[],
+  ): Promise<void> {
+    const openTurns = new Set<number>();
+    const openSteps = new Map<string, { turn: number; step: number; chunks: AgentContentBlock[] }>();
+    const pending = new Map<string, { turn: number; step: number; call: AgentToolCall; dispatched: boolean }>();
+    const stepKey = (turn: number, step: number) => `${turn}/${step}`;
+    const callKey = (turn: number, step: number, id: string) => JSON.stringify([turn, step, id]);
+    let running = false;
+    for (const event of originalEvents) {
+      switch (event.type) {
+        case "agent/status": running = event.payload.status === "running"; break;
+        case "turn/started": openTurns.add(event.payload.turn); break;
+        case "turn/completed": openTurns.delete(event.payload.turn); break;
+        case "step/started": {
+          const { turn, step } = event.payload;
+          openSteps.set(stepKey(turn, step), { turn, step, chunks: [] });
+          break;
+        }
+        case "step/completed": {
+          openSteps.delete(stepKey(event.payload.turn, event.payload.step));
+          break;
+        }
+        case "assistant/chunk": {
+          const { turn, step, chunk } = event.payload;
+          const chunks = openSteps.get(stepKey(turn, step))?.chunks;
+          chunks?.push({ type: chunk.type === "text-delta" ? "text" : "reasoning", text: chunk.text });
+          break;
+        }
+        case "assistant/message": {
+          const { turn, step, message } = event.payload;
+          const current = openSteps.get(stepKey(turn, step));
+          if (current) current.chunks.length = 0;
+          for (const call of toolCallBlocks(message)) {
+            pending.set(callKey(turn, step, call.id), { turn, step, call, dispatched: false });
+          }
+          break;
+        }
+        case "tool/call": {
+          const { turn, step, call } = event.payload;
+          pending.set(callKey(turn, step, call.id), { turn, step, call, dispatched: true });
+          break;
+        }
+        case "tool/result": {
+          const { turn, step, callId } = event.payload;
+          pending.delete(callKey(turn, step, callId));
+          break;
+        }
+      }
+    }
+
+    for (const { turn, step, call, dispatched } of pending.values()) {
+      await this.appendToolResult(sessionId, turn, step, call, {
+        content: dispatched
+          ? `执行中断，无法确认「${call.name}」的结果。Omni 没有自动重放；请核实结果后再继续。`
+          : `执行中断，「${call.name}」尚未派发。`,
+        isError: true,
+      }, dispatched ? "unknown-outcome" : "not-dispatched");
+    }
+
+    const reason = {
+      kind: "failed" as const,
+      code: "HOST_INTERRUPTED",
+      message: "Omni 在运行完成前退出，已保留记录。",
+    };
+    for (const { turn, step, chunks } of openSteps.values()) {
+      if (chunks.length > 0) {
+        await this.appendEvent(sessionId, {
+          type: "assistant/message",
+          payload: { turn, step, message: this.message("assistant", chunks), interrupted: true },
+        });
+      }
+      await this.completeStep(sessionId, turn, step, reason);
+    }
+    for (const turn of openTurns) {
+      await this.appendEvent(sessionId, {
+        type: "turn/completed",
+        payload: { turn, reason },
+      });
+    }
+    if (running) {
+      await this.appendEvent(sessionId, { type: "agent/status", payload: { status: "idle" } });
+    }
   }
 
   private async createState(
     sessionId: AgentSessionId,
     events: readonly AgentEvent[],
+    restoredInbox?: AgentInbox,
   ): Promise<SessionState> {
     return {
       sessionId,
-      inbox: await AgentInbox.load(sessionId, this.store),
+      inbox: restoredInbox ?? await AgentInbox.load(sessionId, this.store),
       lastTurn: latestTurn(events),
       running: false,
       wakeRequested: false,
+      discardClaimed: false,
       activity: Promise.resolve(),
       waiters: new Map(),
     };

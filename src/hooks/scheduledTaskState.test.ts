@@ -58,10 +58,19 @@ describe("durable schedule claim", () => {
     await store.settle(first, "unknown", "interrupted");
     const second = await store.claim("one", slot, 3_000, first.claimId);
     expect(second.claimed).toBe(true);
+    expect(second.record?.claimId).not.toBe(first.claimId);
     expect((await store.claim("one", slot, 3_000, first.claimId)).claimed).toBe(false);
     await store.settle(first, "delivered");
     expect((await store.load("one"))?.claimId).toBe(second.record?.claimId);
     expect((await store.load("one"))?.status).toBe("claimed");
+  });
+
+  it("rejects retries while the current claim is still running", async () => {
+    const { store } = fixture();
+    const first = (await store.claim("one", slot, 2_000)).record!;
+
+    expect((await store.claim("one", slot, 3_000, first.claimId)).claimed).toBe(false);
+    expect((await store.load("one"))?.claimId).toBe(first.claimId);
   });
 
   it("a successful reminder cannot be manually retried by mistake", async () => {
@@ -113,6 +122,78 @@ describe("scheduled run history", () => {
 
     expect(await store.removeTask("task-1")).toHaveLength(2);
     expect((await store.list()).map((item) => item.id)).toEqual(["run-3"]);
+  });
+
+  it("retries task history deletion after a concurrent window update", async () => {
+    const data = new Map<string, string>();
+    let raceOnNextCas = false;
+    const storage: ScheduleKvStorage = {
+      read: vi.fn(async (key) => data.get(key) ?? null),
+      write: vi.fn(async (key, value) => { data.set(key, value); }),
+      compareAndSwap: vi.fn(async (key, expected, value) => {
+        if (raceOnNextCas) {
+          raceOnNextCas = false;
+          const concurrent = JSON.parse(data.get(key) ?? "[]") as ScheduleHistoryEntry[];
+          concurrent.push({
+            version: 1, id: "run-concurrent", taskId: "task-2", scheduledAt: 2_000,
+            occurredAt: 2_000, status: "delivered", source: "manual",
+          });
+          data.set(key, JSON.stringify(concurrent));
+          return false;
+        }
+        if ((data.get(key) ?? null) !== expected) return false;
+        if (value === null) data.delete(key);
+        else data.set(key, value);
+        return true;
+      }),
+    };
+    const store = createScheduleHistoryStore(storage);
+    const entry: ScheduleHistoryEntry = {
+      version: 1, id: "run-1", taskId: "task-1", scheduledAt: 1_000,
+      occurredAt: 1_000, status: "delivered", source: "manual",
+    };
+    await store.append(entry);
+    raceOnNextCas = true;
+
+    expect(await store.removeTask("task-1")).toEqual([entry]);
+    expect(await store.list()).toEqual([expect.objectContaining({ id: "run-concurrent", taskId: "task-2" })]);
+  });
+
+  it("repairs a terminal run history after a crash between state and history writes", async () => {
+    const { storage } = fixture();
+    const store = createScheduleHistoryStore(storage);
+    const first = {
+      version: 1 as const, id: "claim-1", taskId: "task-1", scheduledAt: 1_000,
+      occurredAt: 2_000, status: "claimed" as const, source: "scheduled" as const,
+      sessionId: "session-1",
+    };
+    await store.append(first);
+    await store.append({ ...first, status: "delivered", summary: "完成" });
+
+    expect(await store.list()).toEqual([{ ...first, status: "delivered", summary: "完成" }]);
+  });
+
+  it("recovers only existing interrupted manual runs and preserves terminal history", async () => {
+    const { storage } = fixture();
+    const store = createScheduleHistoryStore(storage);
+    const entry: ScheduleHistoryEntry = {
+      version: 1, id: "manual-run", taskId: "task-1", scheduledAt: 1_000,
+      occurredAt: 1_000, status: "claimed", source: "manual", sessionId: "session-1",
+    };
+    await store.append(entry);
+    expect(await store.recoverManualRun(entry.id, "interrupted", () => true)).toEqual(entry);
+    expect(await store.recoverManualRun(entry.id, "interrupted", () => false)).toEqual({
+      ...entry, status: "unknown", message: "interrupted",
+    });
+
+    const delivered = { ...entry, status: "delivered" as const, summary: "完成" };
+    await store.append(delivered);
+    expect(await store.append(entry)).toEqual(expect.objectContaining(delivered));
+    expect(await store.recoverManualRun(entry.id, "stale", () => false)).toEqual(expect.objectContaining(delivered));
+
+    await store.removeTask(entry.taskId);
+    expect(await store.recoverManualRun(entry.id, "stale", () => false)).toBeUndefined();
+    expect(await store.list()).toEqual([]);
   });
 
   it("removes the deleted task's scheduler claim state", async () => {

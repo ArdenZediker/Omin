@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Search, Settings, Trash2, X,
+  BookOpen, ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plug, Plus, Search, Settings, Sparkles, Trash2, UserRound, X,
 } from "lucide-react";
 import type { ScheduledTaskRecord } from "../chat/types";
-import { parseCron } from "../hooks/scheduledTaskCron";
+import type { KnowledgeCollection } from "../chat/knowledgeTypes";
+import { parseCron } from "../chat/scheduledTaskCron";
 import type { ScheduleDeliveryRecord, ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
 import type { ScheduleIssue } from "../hooks/useScheduledTasks";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { requestConfirmation } from "../chat/confirmationGate";
 import { omniIconSrc } from "../app/constants";
 import ModelSelector from "./ModelSelector";
-import PermissionModeSelector from "./PermissionModeSelector";
 import { CapabilityIcon, KnowledgeBaseIcon } from "./icons/OmniIcons";
+import { pluginRegistry } from "../plugins/registry";
+import { loadKnowledgeLibrary } from "./knowledge/knowledgeApi";
 
 type Props = {
   tasks: ScheduledTaskRecord[];
@@ -41,8 +43,12 @@ type Props = {
 
 type Filter = "all" | "enabled" | "paused";
 type Section = "tasks" | "history";
-type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron">;
-const EMPTY_DRAFT: Draft = { title: "", prompt: "", cron: "0 9 * * *" };
+type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron" | "skillIds" | "knowledgeCollectionId" | "knowledgeCollectionName" | "expertId" | "expertName" | "connectorIds">;
+const EMPTY_DRAFT: Draft = {
+  title: "", prompt: "", cron: "0 9 * * *", skillIds: [], knowledgeCollectionId: null,
+  knowledgeCollectionName: null, expertId: null, expertName: null, connectorIds: [],
+};
+type ResourceTab = "skill" | "knowledge" | "expert" | "connector";
 type ScheduleInterval = "once" | "hourly" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const DAY_OPTIONS = Array.from({ length: 31 }, (_, index) => index + 1);
@@ -121,6 +127,9 @@ export default function ScheduledTasksView({
   const [editing, setEditing] = useState<ScheduledTaskRecord | null>(null);
   const [creating, setCreating] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [resourcePickerOpen, setResourcePickerOpen] = useState(false);
+  const [resourceTab, setResourceTab] = useState<ResourceTab | null>(null);
+  const [knowledgeCollections, setKnowledgeCollections] = useState<KnowledgeCollection[]>([]);
   const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
@@ -147,7 +156,24 @@ export default function ScheduledTasksView({
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLElement | null>(null);
   const timeFieldRef = useRef<HTMLDivElement | null>(null);
+  pluginRegistry.load();
+  const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe.bind(pluginRegistry), pluginRegistry.getVersion.bind(pluginRegistry));
+  const resourceOptions = useMemo(() => ({
+    skills: pluginRegistry.listEnabledSkills(),
+    experts: pluginRegistry.listExperts(),
+    connectors: pluginRegistry.listEnabledConnectors(),
+  }), [pluginVersion]);
   useDialogFocus(dialogRef, creating);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadKnowledgeLibrary().then((payload) => {
+      if (!cancelled) setKnowledgeCollections(payload.collections);
+    }).catch(() => {
+      if (!cancelled) setKnowledgeCollections([]);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   const filteredTasks = useMemo(() => tasks.filter((task) => {
     if (filter === "enabled" && !task.enabled) return false;
@@ -221,7 +247,18 @@ export default function ScheduledTasksView({
     setInterval(cronMatch ? "daily" : "daily");
     setRunTime(cronMatch ? `${cronMatch[2].padStart(2, "0")}:${cronMatch[1].padStart(2, "0")}` : "09:00");
     setExpiresAt(task.expiresAt ? new Date(task.expiresAt).toISOString().slice(0, 10) : "");
-    setDraft({ title: task.title, prompt: task.prompt, cron: task.cron });
+    setDraft({
+      ...EMPTY_DRAFT,
+      title: task.title,
+      prompt: task.prompt,
+      cron: task.cron,
+      skillIds: task.skillIds ?? [],
+      knowledgeCollectionId: task.knowledgeCollectionId ?? null,
+      knowledgeCollectionName: task.knowledgeCollectionName ?? null,
+      expertId: task.expertId ?? null,
+      expertName: task.expertName ?? null,
+      connectorIds: task.connectorIds ?? [],
+    });
     setError("");
     setCreating(true);
     setMenuTaskId(null);
@@ -229,6 +266,7 @@ export default function ScheduledTasksView({
   const closeEditor = () => {
     setCreating(false);
     setEditing(null);
+    setResourcePickerOpen(false);
     setError("");
     setTemplatePickerOpen(false);
     setInterval("daily");
@@ -285,6 +323,12 @@ export default function ScheduledTasksView({
     const value: ScheduledTaskRecord = {
       id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
       sessionId,
+      skillIds: [...new Set(draft.skillIds ?? [])],
+      knowledgeCollectionId: draft.knowledgeCollectionId ?? null,
+      knowledgeCollectionName: draft.knowledgeCollectionName ?? null,
+      expertId: draft.expertId ?? null,
+      expertName: draft.expertName ?? null,
+      connectorIds: [...new Set(draft.connectorIds ?? [])],
       enabled: editing?.enabled ?? true, expiresAt: taskExpiresAt, lastRunAt: editing?.lastRunAt ?? null,
       createdAt: taskCreatedAt, updatedAt: now,
     };
@@ -521,7 +565,7 @@ export default function ScheduledTasksView({
 
       {creating && (
         <div className="omni-dialog-backdrop scheduled-task-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
-          <section ref={dialogRef} className="omni-dialog scheduled-task-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-dialog-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape") closeEditor(); }}>
+          <section ref={dialogRef} className="omni-dialog scheduled-task-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-dialog-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape" && resourcePickerOpen) { event.stopPropagation(); setResourcePickerOpen(false); } else if (event.key === "Escape") closeEditor(); }}>
             <header className="omni-dialog__header"><div><h2 id="scheduled-task-dialog-title">{editing ? "编辑定时任务" : "新建定时任务"}</h2><p className="omni-dialog__subtitle">设置提醒内容、时间和接收位置</p></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
             <div className="omni-dialog__body scheduled-task-form">
               <label className="omni-dialog__field scheduled-task-field-inline"><span className="omni-dialog__label">任务名称</span><input data-dialog-initial-focus maxLength={80} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="输入任务名称" /></label>
@@ -529,8 +573,73 @@ export default function ScheduledTasksView({
                 <textarea rows={5} value={draft.prompt} onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))} placeholder="添加提示词" />
                 <div className="scheduled-task-chatbox__toolbar">
                   <div className="scheduled-task-chatbox__toolbar-left">
-                    <button type="button" className="scheduled-task-chatbox__hint" title="提醒内容会按计划原文投递"><Plus size={15} /></button>
-                    <PermissionModeSelector />
+                    <div className="scheduled-task-resource-anchor">
+                      <button
+                        type="button"
+                        className="scheduled-task-chatbox__hint"
+                        title="选择技能、知识库、专家或连接器"
+                        aria-label="选择资源"
+                        aria-haspopup="dialog"
+                        aria-expanded={resourcePickerOpen}
+                        onClick={() => setResourcePickerOpen((open) => {
+                          if (open) return false;
+                          setResourceTab(null);
+                          return true;
+                        })}
+                      >
+                        <Plus size={15} />
+                      </button>
+                      {resourcePickerOpen && (
+                        <div className="scheduled-task-resource-picker" role="dialog" aria-label="选择任务资源">
+                          <div className="scheduled-task-resource-picker__tabs" role="tablist" aria-label="资源类别" aria-orientation="vertical">
+                            {([
+                              ["skill", "技能", Sparkles],
+                              ["knowledge", "知识库", BookOpen],
+                              ["expert", "专家", UserRound],
+                              ["connector", "连接器", Plug],
+                            ] as const).map(([id, label, Icon]) => (
+                              <button key={id} type="button" role="tab" aria-selected={resourceTab === id} className={resourceTab === id ? "is-active" : ""} onMouseEnter={() => setResourceTab(id)} onFocus={() => setResourceTab(id)} onClick={() => setResourceTab(id)}>
+                                <Icon size={15} /><span>{label}</span><ChevronRight size={13} strokeWidth={1.8} className="scheduled-task-resource-picker__tab-chevron" />
+                              </button>
+                            ))}
+                          </div>
+                          {resourceTab && <div className="scheduled-task-resource-picker__submenu">
+                            <div className="scheduled-task-resource-picker__content">
+                              <div className="scheduled-task-resource-picker__list" role="tabpanel" aria-label={{ skill: "技能", knowledge: "知识库", expert: "专家", connector: "连接器" }[resourceTab]}>
+                              {resourceTab === "skill" && (resourceOptions.skills.length ? resourceOptions.skills.map((item) => (
+                                <label key={item.id} className="scheduled-task-resource-option">
+                                  <input type="checkbox" checked={draft.skillIds?.includes(item.id) ?? false} onChange={(event) => setDraft((current) => ({ ...current, skillIds: event.target.checked ? [...new Set([...(current.skillIds ?? []), item.id])] : (current.skillIds ?? []).filter((id) => id !== item.id) }))} />
+                                  <span><strong>{item.name}</strong><small>{item.description}</small></span>
+                                </label>
+                              )) : <p className="scheduled-task-resource-empty">没有已启用的技能</p>)}
+                              {resourceTab === "knowledge" && (knowledgeCollections.length ? knowledgeCollections.map((item) => (
+                                <label key={item.id} className="scheduled-task-resource-option">
+                                  <input type="radio" name="scheduled-task-knowledge" checked={draft.knowledgeCollectionId === item.id} onChange={() => setDraft((current) => ({ ...current, knowledgeCollectionId: item.id, knowledgeCollectionName: item.name }))} />
+                                  <span><strong>{item.name}</strong><small>{item.description || "知识库"}</small></span>
+                                </label>
+                              )) : <p className="scheduled-task-resource-empty">没有可用的知识库</p>)}
+                              {resourceTab === "expert" && (resourceOptions.experts.length ? resourceOptions.experts.map((item) => (
+                                <label key={item.id} className="scheduled-task-resource-option">
+                                  <input type="radio" name="scheduled-task-expert" checked={draft.expertId === item.id} onChange={() => setDraft((current) => ({ ...current, expertId: item.id, expertName: item.name }))} />
+                                  <span><strong>{item.name}</strong><small>{item.description}</small></span>
+                                </label>
+                              )) : <p className="scheduled-task-resource-empty">没有已启用的专家</p>)}
+                              {resourceTab === "connector" && (resourceOptions.connectors.length ? resourceOptions.connectors.map((item) => (
+                                <label key={item.id} className="scheduled-task-resource-option">
+                                  <input type="checkbox" checked={draft.connectorIds?.includes(item.id) ?? false} onChange={(event) => setDraft((current) => ({ ...current, connectorIds: event.target.checked ? [...new Set([...(current.connectorIds ?? []), item.id])] : (current.connectorIds ?? []).filter((id) => id !== item.id) }))} />
+                                  <span><strong>{item.name}</strong><small>{item.description}</small></span>
+                                </label>
+                              )) : <p className="scheduled-task-resource-empty">没有已启用的连接器</p>)}
+                              </div>
+                            </div>
+                            <div className="scheduled-task-resource-picker__footer">
+                              <span>{draft.skillIds?.length ?? 0} 项技能 · {draft.knowledgeCollectionId ? 1 : 0} 个知识库 · {draft.expertId ? 1 : 0} 位专家 · {draft.connectorIds?.length ?? 0} 个连接器</span>
+                              <button type="button" onClick={() => setResourcePickerOpen(false)}>完成</button>
+                            </div>
+                          </div>}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <div className="scheduled-task-chatbox__actions">
                     {typeof currentModel === "string" && currentModel && (

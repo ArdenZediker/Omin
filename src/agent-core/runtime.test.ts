@@ -3,8 +3,10 @@ import { InMemorySessionEventStore } from "./event-store";
 import { projectMessages } from "./message-projection";
 import type { ModelProvider, ModelRequest, ModelStreamEvent } from "./model";
 import { AgentRuntime } from "./runtime";
+import { AgentInbox } from "./inbox";
 import { AgentToolRegistry, type AgentToolDefinition } from "./tools";
 import { reasoningBlocks, textBlocks } from "./types";
+import { CLARIFICATION_TOOL, createClarificationHandler, createClarificationStore } from "../chat/clarification";
 
 function scriptedModel(scripts: ModelStreamEvent[][]): ModelProvider {
   const queue = [...scripts];
@@ -35,6 +37,117 @@ function deferred<T = void>() {
 const MODEL = { provider: "test", model: "test-model" };
 
 describe("AgentRuntime", () => {
+  it("recovers a prompt claimed before durable step admission after host restart", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    const inbox = await AgentInbox.load(sessionId, store);
+    const prompt = {
+      id: "claimed-before-admission",
+      content: "resume this request",
+      config: MODEL,
+    };
+    await inbox.append("next-turn", prompt);
+    await inbox.claim("next-turn");
+
+    const resumed = new AgentRuntime({
+      store,
+      model: scriptedModel([
+        [{ type: "text-delta", text: "recovered answer" }, { type: "finish", reason: { kind: "stop" } }],
+        [{ type: "text-delta", text: "new answer" }, { type: "finish", reason: { kind: "stop" } }],
+      ]),
+      tools: new AgentToolRegistry(),
+    });
+    await resumed.readEvents(sessionId);
+    expect(await resumed.isRunning(sessionId)).toBe(false);
+    expect((await store.read(sessionId)).some((event) => event.type === "user/message")).toBe(false);
+    await resumed.prompt(sessionId, "continue", { model: MODEL });
+    await resumed.whenIdle(sessionId);
+
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "user/message")
+      .map((event) => event.payload.message.id).filter((id) => id === prompt.id)).toHaveLength(1);
+    expect(events.some((event) => event.type === "assistant/message"
+      && textBlocks(event.payload.message) === "recovered answer")).toBe(true);
+    expect(events.filter((event) => event.type === "agent/inbox/recovered")).toHaveLength(1);
+  });
+
+  it("closes an interrupted tool call as unknown and never replays its side effect", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    await store.append(sessionId, { type: "turn/started", payload: { turn: 1 } });
+    await store.append(sessionId, { type: "step/started", payload: { turn: 1, step: 1 } });
+    await store.append(sessionId, {
+      type: "tool/call",
+      payload: { turn: 1, step: 1, call: { id: "write-1", name: "write_file", arguments: "{}" } },
+    });
+    let writes = 0;
+    const tools = new AgentToolRegistry();
+    tools.register({ name: "write_file", description: "write", parameters: {}, async execute() {
+      writes += 1;
+      return { content: "written" };
+    } });
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools });
+
+    const recovered = await resumed.readEvents(sessionId);
+    const unresolved = recovered.find((event) => event.type === "tool/result");
+    expect(unresolved).toMatchObject({
+      payload: {
+        callId: "write-1",
+        isError: true,
+        recovery: "unknown-outcome",
+        message: { content: [expect.objectContaining({ text: expect.stringContaining("没有自动重放") })] },
+      },
+    });
+    expect(recovered.find((event) => event.type === "step/completed")).toMatchObject({
+      payload: { reason: { kind: "failed", code: "HOST_INTERRUPTED" } },
+    });
+    expect(recovered.find((event) => event.type === "turn/completed")).toMatchObject({
+      payload: { reason: { kind: "failed", code: "HOST_INTERRUPTED" } },
+    });
+    expect(writes).toBe(0);
+  });
+
+  it("waits for the client answer in the same turn and dispatches no mixed batch tools", async () => {
+    const store = new InMemorySessionEventStore();
+    const questions = createClarificationStore();
+    const ready = deferred();
+    const unsubscribe = questions.subscribe(() => ready.resolve());
+    const tools = new AgentToolRegistry();
+    let writes = 0;
+    tools.register({ name: "write_file", description: "write", parameters: {}, async execute() {
+      writes++;
+      return { content: "written" };
+    } });
+    tools.register({ name: CLARIFICATION_TOOL.name, description: "ask", parameters: {}, async execute({ sessionId, turn, call, signal }) {
+      const ask = createClarificationHandler(() => ({ sessionId, runId: turn, signal }), questions);
+      return { content: await ask(call) };
+    } });
+    const call = { id: "ask", name: CLARIFICATION_TOOL.name, arguments: JSON.stringify({
+      questions: [{ id: "target", question: "哪个对象？", options: [{ label: "方案甲" }] }],
+    }) };
+    const runtime = new AgentRuntime({ store, tools, model: scriptedModel([
+      [{ type: "finish", reason: { kind: "tool-calls", calls: [{ id: "write", name: "write_file", arguments: "{}" }, { ...call, id: "mixed" }] } }],
+      [{ type: "finish", reason: { kind: "tool-calls", calls: [call] } }],
+      [{ type: "text-delta", text: "收到" }, { type: "finish", reason: { kind: "stop" } }],
+    ]) });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const result = runtime.prompt(sessionId, "继续", { model: MODEL });
+    await ready.promise;
+    unsubscribe();
+    expect(writes).toBe(0);
+    const request = questions.get(sessionId)!;
+    expect(request.callId).toBe("ask");
+    questions.answer(request, [{ id: "target", selected: ["方案甲"] }]);
+    await expect(result).resolves.toMatchObject({ content: "收到" });
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "turn/started")).toHaveLength(1);
+    expect(events).toContainEqual(expect.objectContaining({ type: "tool/result", payload: expect.objectContaining({
+      callId: "ask", message: expect.objectContaining({ content: [{ type: "text", text: expect.stringContaining("方案甲") }] }),
+    }) }));
+  });
+
   it("persists one turn and derives model-visible messages", async () => {
     const store = new InMemorySessionEventStore();
     const runtime = new AgentRuntime({
@@ -416,6 +529,57 @@ describe("AgentRuntime", () => {
       .toHaveLength(1);
   });
 
+  it("restores claimed prompts to the front after a model failure", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({
+      store,
+      model: {
+        async *stream() {
+          throw new Error("provider unavailable");
+        },
+      },
+      tools: new AgentToolRegistry(),
+      idFactory: fixedIds("id"),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const first = runtime.prompt(sessionId, "first", { model: MODEL });
+    const second = runtime.prompt(sessionId, "second", { model: MODEL });
+
+    await expect(first).resolves.toMatchObject({
+      promptIds: [expect.any(String)],
+      reason: { kind: "failed", code: "RUNTIME_ERROR", message: "provider unavailable" },
+    });
+    await expect(second).resolves.toMatchObject({
+      promptIds: [expect.any(String)],
+      reason: { kind: "failed", code: "RUNTIME_ERROR", message: "provider unavailable" },
+    });
+    await runtime.whenIdle(sessionId);
+
+    const runtimeRetry = new AgentRuntime({
+      store,
+      model: scriptedModel([[
+        { type: "text-delta", text: "recovered" },
+        { type: "finish", reason: { kind: "stop" } },
+      ]]),
+      tools: new AgentToolRegistry(),
+      idFactory: fixedIds("retry"),
+    });
+    const retry = await runtimeRetry.prompt(sessionId, "wake", { model: MODEL });
+    expect(retry.content).toBe("recovered");
+    expect(projectMessages(await store.read(sessionId))
+      .filter((message) => message.role === "user")
+      .map(textBlocks)).toEqual(["first", "second", "wake"]);
+
+    const failedStep = (await store.read(sessionId)).find((event) =>
+      event.type === "step/completed"
+    );
+    expect(failedStep).toMatchObject({
+      payload: {
+        reason: { kind: "failed", code: "RUNTIME_ERROR", message: "provider unavailable" },
+      },
+    });
+  });
+
   it("streams durable events to subscribers and resumes session state from the store", async () => {
     const store = new InMemorySessionEventStore();
     const firstRuntime = new AgentRuntime({
@@ -451,5 +615,17 @@ describe("AgentRuntime", () => {
     expect(projectMessages(await store.read(sessionId))
       .filter((message) => message.role === "user")
       .map(textBlocks)).toEqual(["one", "two"]);
+  });
+
+  it("deleting an unknown session does not reconcile it into existence", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([]),
+      tools: new AgentToolRegistry(),
+    });
+
+    await expect(runtime.deleteSession("missing-session")).resolves.toBe(false);
+    expect((await store.read("missing-session"))).toHaveLength(0);
   });
 });

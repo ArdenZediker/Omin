@@ -11,6 +11,7 @@ import type {
   AgentProviderStatus,
 } from "./provider-settings";
 import type { NativeToolDescriptor } from "./native-bridge";
+import type { ScheduledTaskRecord } from "../chat/types";
 
 export type HostRequest =
   | {
@@ -22,6 +23,12 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "host.shutdown";
+    }
+  | {
+      kind: "request";
+      id: string;
+      command: "schedule.sync";
+      params: { tasks: ScheduledTaskRecord[] };
     }
   | {
       kind: "request";
@@ -106,6 +113,12 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.inspect";
+      params: { sessionId: AgentSessionId };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "tools.list";
       params?: { sessionId?: AgentSessionId };
     }
@@ -142,6 +155,7 @@ export type HostResult =
   | { removed: boolean }
   | { running: boolean }
   | { events: AgentEvent[] }
+  | { events: AgentEvent[]; running: boolean }
   | { tools: AgentToolSchema[] }
   | AgentProviderStatus
   | { providers: AgentProviderStatus[] }
@@ -164,6 +178,11 @@ export type HostResponse =
 export type HostNotification = {
   kind: "event";
   event: AgentEvent;
+} | {
+  kind: "schedule.due";
+  taskId: string;
+  scheduledAt: number;
+  slotKey: string;
 };
 
 export type HostServerMessage = HostResponse | HostNotification;

@@ -27,6 +27,7 @@ import type {
 } from "../chat/types";
 import type { ToolCallOutcome } from "../chat/engine";
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
+import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
 import {
   projectAgentHostTurns,
   reconcileAgentHostTurns,
@@ -44,6 +45,7 @@ import {
   promptAgentSession,
   readAgentEvents,
   respondAgentHostClientToolCall,
+  requestAgentHost,
   startAgentHost,
   steerAgentSession,
   subscribeAgentHostClientToolCalls,
@@ -52,6 +54,71 @@ import {
 } from "./agentHostClient";
 
 export const AGENT_HOST_SESSION_MAP_KEY = "omni_agent_host_sessions_v1";
+
+export async function inspectAgentHostRun(omniSessionId: string): Promise<{ hostSessionId: string; events: AgentEvent[]; running: boolean }> {
+  const sessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!sessionId) return { hostSessionId: "", events: [], running: false };
+  await startAgentHost();
+  const snapshot = await requestAgentHost<{ events: AgentEvent[]; running: boolean }>("session.inspect", { sessionId });
+  return readSessionMap()[omniSessionId]?.hostSessionId === sessionId
+    ? { ...snapshot, hostSessionId: sessionId }
+    : { hostSessionId: "", events: [], running: false };
+}
+
+export async function cancelAgentHostTurn(omniSessionId: string, reason = "cancelled by user"): Promise<boolean> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return false;
+  await cancelAgentSession(hostSessionId, reason);
+  return true;
+}
+
+export async function getAgentHostTurnStatus(omniSessionId: string): Promise<{ running: boolean } | null> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return null;
+  return agentSessionStatus(hostSessionId);
+}
+
+export async function readAgentHostTurnOutcome(
+  omniSessionId: string,
+  expectedInput?: { sessionId: string; promptId: string },
+): Promise<{
+  status: "completed" | "failed" | "interrupted" | "outcome_unknown";
+  report?: string;
+  error?: string;
+} | null> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return null;
+  if (expectedInput && expectedInput.sessionId !== hostSessionId) {
+    return { status: "outcome_unknown", error: "后台任务已不在当前 Host 会话映射中" };
+  }
+  await startAgentHost();
+  const allEvents = await readAgentEvents(hostSessionId);
+  if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
+  const events = allEvents.filter((event) => event.sessionId === hostSessionId);
+  const turn = findBackgroundDispatchTurn(events, expectedInput);
+  if (turn === undefined) {
+    return { status: "outcome_unknown", error: "没有找到后台任务对应的持久输入" };
+  }
+  const ending = [...events].reverse().find((event) => event.type === "turn/completed" && event.payload.turn === turn);
+  if (!ending || ending.type !== "turn/completed") {
+    return { status: "outcome_unknown", error: "没有持久化的 turn 终态" };
+  }
+  const assistant = [...events].reverse().find((event) =>
+    event.type === "assistant/message" && event.payload.turn === turn,
+  );
+  const report = assistant?.type === "assistant/message"
+    ? textBlocks(assistant.payload.message).trim()
+    : "";
+  if (ending.payload.reason.kind === "completed" || ending.payload.reason.kind === "max-tokens") {
+    return report
+      ? { status: "completed", report }
+      : { status: "failed", error: "turn 已结束但没有有效报告" };
+  }
+  if (ending.payload.reason.kind === "aborted") {
+    return { status: "interrupted", error: ending.payload.reason.message ?? "任务已中断" };
+  }
+  return { status: "failed", error: ending.payload.reason.message };
+}
 
 interface HostSessionRecord {
   hostSessionId: string;
@@ -77,6 +144,7 @@ export interface AgentHostTurnOptions {
   onChunk?: (chunk: string) => void;
   onReasoning?: (reasoning: string) => void;
   onToolStep?: (step: ChatStep) => void;
+  onPromptQueued?: (sessionId: string, promptId: string) => void;
 }
 
 export interface AgentHostSteerOptions {
@@ -479,13 +547,14 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     return resultPromise;
   }
   try {
-    await promptAgentSession(
+    const promptId = await promptAgentSession(
       hostSessionId,
       options.prompt,
       createAgentModelConfig(options.modelId),
       options.system,
       options.images,
     );
+    options.onPromptQueued?.(hostSessionId, promptId);
   } catch (error: unknown) {
     settleRejected(error instanceof Error ? error : new Error(String(error)));
   }

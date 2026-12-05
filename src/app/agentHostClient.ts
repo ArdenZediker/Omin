@@ -19,6 +19,7 @@ import type { ChatToolParam } from "../adapters/types";
 export const AGENT_HOST_EVENT = "omni-agent-event";
 export const AGENT_HOST_STATUS_EVENT = "omni-agent-host-status";
 export const AGENT_HOST_CLIENT_TOOL_EVENT = "omni-agent-client-tool-call";
+export const AGENT_HOST_SCHEDULE_DUE_EVENT = "omni-agent-schedule-due";
 
 export interface AgentHostStatus {
   running: boolean;
@@ -82,6 +83,21 @@ export async function subscribeAgentHostEvents(
   return listen<HostNotification>(AGENT_HOST_EVENT, (event) => {
     listener(event.payload);
   });
+}
+
+export async function subscribeAgentHostScheduleDue(
+  listener: (wake: { taskId: string; scheduledAt: number; slotKey: string }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ taskId: string; scheduledAt: number; slotKey: string }>(AGENT_HOST_SCHEDULE_DUE_EVENT, (event) => {
+    if (event.payload && typeof event.payload.taskId === "string"
+      && Number.isFinite(event.payload.scheduledAt) && typeof event.payload.slotKey === "string") {
+      listener(event.payload);
+    }
+  });
+}
+
+export async function syncAgentHostSchedules(tasks: import("../chat/types").ScheduledTaskRecord[]): Promise<void> {
+  await requestAgentHost("schedule.sync", { tasks });
 }
 
 export async function subscribeAgentHostStatus(

@@ -229,6 +229,21 @@ export async function saveAppKvEntry(key: string, value: string) {
   await persistStorageOperation(key, () => invoke("save_app_kv", { key, value }));
 }
 
+export async function compareAndSwapScheduleStorage(
+  key: string,
+  expected: string | null,
+  value: string | null,
+): Promise<boolean> {
+  if (!canUseTauriInvoke()) return false;
+  // The caller must observe the result before delivery. A generic background
+  // write retry could otherwise create a claim nobody is executing.
+  return invoke<boolean>("compare_and_swap_schedule_storage", {
+    key,
+    expected,
+    value,
+  });
+}
+
 export async function removeAppKvEntry(key: string) {
   if (!canUseTauriInvoke()) return;
   await persistStorageOperation(key, () => invoke("remove_app_kv", { key }));

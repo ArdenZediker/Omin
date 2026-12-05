@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::HashMap;
@@ -402,6 +402,65 @@ fn remove_kv(connection: &Connection, key: &str) -> Result<(), String> {
         .execute("DELETE FROM app_kv WHERE key = ?1", params![key])
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+pub(crate) fn compare_and_swap_schedule_kv(
+    connection: &mut Connection,
+    key: &str,
+    expected: Option<&str>,
+    value: Option<&str>,
+) -> Result<bool, String> {
+    if key != "omni_schedule_history_v1" && !key.starts_with("omni_schedule_delivery_v1:") {
+        return Err("Not a schedule storage key".into());
+    }
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    if read_structured_app_value(&transaction, key)?.as_deref() != expected {
+        return Ok(false);
+    }
+    match value {
+        Some(value) => write_structured_app_value(&transaction, key, value)?,
+        None => remove_structured_app_value(&transaction, key)?,
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod schedule_storage_tests {
+    use super::*;
+
+    #[test]
+    fn schedule_claim_cas_has_one_winner_across_connections() {
+        let path = std::env::temp_dir().join(format!("omni-schedule-{}.sqlite", uuid::Uuid::new_v4()));
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+        ).unwrap();
+        let key = "omni_schedule_delivery_v1:example";
+        write_structured_app_value(&connection, key, "previous").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let workers = ["first", "second"].map(|claim| {
+                let path = &path;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut connection = Connection::open(path).unwrap();
+                    connection.busy_timeout(Duration::from_secs(5)).unwrap();
+                    let previous = read_structured_app_value(&connection, key).unwrap();
+                    barrier.wait();
+                    compare_and_swap_schedule_kv(&mut connection, key, previous.as_deref(), Some(claim)).unwrap()
+                })
+            });
+            workers.map(|worker| worker.join().unwrap())
+        });
+        assert_ne!(results[0], results[1]);
+        let winner = if results[0] { "first" } else { "second" };
+        assert_eq!(read_structured_app_value(&connection, key).unwrap().as_deref(), Some(winner));
+        drop(connection);
+        fs::remove_file(path).unwrap();
+    }
 }
 
 fn is_window_state_key(key: &str) -> bool {

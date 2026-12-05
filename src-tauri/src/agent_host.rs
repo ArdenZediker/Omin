@@ -25,6 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub(crate) const EVENT_NAME: &str = "omni-agent-event";
 pub(crate) const STATUS_EVENT_NAME: &str = "omni-agent-host-status";
 pub(crate) const CLIENT_TOOL_EVENT_NAME: &str = "omni-agent-client-tool-call";
+pub(crate) const SCHEDULE_DUE_EVENT_NAME: &str = "omni-agent-schedule-due";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -459,6 +460,9 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, message: Va
         }
         Some("event") => {
             let _ = app.emit(EVENT_NAME, message);
+        }
+        Some("schedule.due") => {
+            let _ = app.emit(SCHEDULE_DUE_EVENT_NAME, message);
         }
         Some("native-tool-call") => {
             dispatch_native_call(app.clone(), inner.clone(), message);

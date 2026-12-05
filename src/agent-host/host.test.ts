@@ -88,7 +88,7 @@ describe("AgentHost", () => {
     }));
     expect(idle).toMatchObject({ ok: true, result: {} });
     expect(notifications.some((notification) =>
-      notification.event.type === "turn/completed"
+      notification.kind === "event" && notification.event.type === "turn/completed"
     )).toBe(true);
 
     const eventResult = await host.handle(request("5", {

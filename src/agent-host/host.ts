@@ -12,6 +12,7 @@ import type {
 } from "./protocol";
 import type { AgentProviderRegistry } from "./provider-settings";
 import type { NativeToolDescriptor } from "./native-bridge";
+import type { ScheduledTaskHostController, ScheduledTaskWake } from "./schedule-controller";
 
 export type HostNotificationListener = (message: HostNotification) => void;
 
@@ -35,6 +36,7 @@ export class AgentHost {
     private readonly runtime: AgentRuntime,
     private readonly providers?: AgentProviderRegistry,
     private readonly toolConfigurator?: HostToolConfigurator,
+    private readonly scheduleController?: ScheduledTaskHostController,
   ) {}
 
   subscribe(listener: HostNotificationListener): () => void {
@@ -42,6 +44,13 @@ export class AgentHost {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  publishScheduleWake(wake: ScheduledTaskWake): void {
+    const message: HostNotification = { kind: "schedule.due", ...wake };
+    for (const listener of this.listeners) {
+      try { listener(message); } catch { /* Isolate disconnected clients. */ }
+    }
   }
 
   async handle(request: HostRequest): Promise<HostResponse> {
@@ -70,14 +79,15 @@ export class AgentHost {
       case "host.ping":
         return { pong: true, protocolVersion: 1 };
       case "host.shutdown": {
+        this.scheduleController?.dispose();
         const sessions = [...this.subscribedSessions.keys()];
         await Promise.all(sessions.map(async (sessionId) => {
-          const events = await this.runtime.readEvents(sessionId, { limit: 1 });
-          if (events.length === 0) {
-            this.untrackSession(sessionId);
-            return;
-          }
           try {
+            const events = await this.runtime.readEvents(sessionId, { limit: 1 });
+            if (events.length === 0) {
+              this.untrackSession(sessionId);
+              return;
+            }
             await this.runtime.cancel(sessionId, { reason: "Host shutting down" });
             await this.runtime.whenIdle(sessionId);
           } catch {
@@ -88,6 +98,9 @@ export class AgentHost {
         }));
         return {};
       }
+      case "schedule.sync":
+        this.scheduleController?.sync(request.params.tasks);
+        return {};
       case "session.create": {
         const sessionId = await this.runtime.createSession(request.params);
         this.trackSession(sessionId);
@@ -172,6 +185,8 @@ export class AgentHost {
       case "session.status":
         this.trackSession(request.params.sessionId);
         return { running: await this.runtime.isRunning(request.params.sessionId) };
+      case "session.inspect":
+        return this.runtime.inspectEvents(request.params.sessionId);
       case "session.events": {
         this.trackSession(request.params.sessionId);
         const events = await this.runtime.readEvents(request.params.sessionId, {

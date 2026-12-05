@@ -38,7 +38,6 @@ describe("ScheduledTasksView yearly plan menu", () => {
     expect(dayCells[30]).toBe("31 日");
   });
 });
-
 describe("ScheduledTasksView time picker", () => {
   it("opens the custom hour and minute menu from the whole field", () => {
     renderScheduledTasks();
@@ -47,5 +46,20 @@ describe("ScheduledTasksView time picker", () => {
     fireEvent.pointerDown(screen.getByText("时间："));
 
     expect(document.querySelectorAll(".scheduled-task-time-menu__item")).toHaveLength(84);
+  });
+});
+
+describe("ScheduledTasksView resource picker", () => {
+  it("opens resource selection with skills, knowledge, experts, and connectors", () => {
+    renderScheduledTasks();
+
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择资源" }));
+
+    expect(screen.getByRole("dialog", { name: "选择任务资源" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "技能" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "知识库" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "专家" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "连接器" })).toBeInTheDocument();
   });
 });

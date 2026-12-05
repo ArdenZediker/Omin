@@ -49,9 +49,55 @@ vi.mock("./agentHostClient", () => ({
 import {
   deleteAgentHostSession,
   recoverAgentHostSession,
+  readAgentHostTurnOutcome,
   runAgentHostTurn,
   steerAgentHostTurn,
 } from "./agentHostRuntime";
+
+describe("readAgentHostTurnOutcome", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
+  });
+
+  it("reads the bound dispatch turn instead of a later child-session conversation", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
+      { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
+        turn: 1, step: 1, message: { id: "dispatch", role: "user", createdAt: 2, content: [] },
+      } },
+      { seq: 3, sessionId: "host-1", at: 3, type: "assistant/message", payload: {
+        turn: 1, step: 1, message: { id: "report", role: "assistant", createdAt: 3, content: [{ type: "text", text: "original report" }] },
+      } },
+      { seq: 4, sessionId: "host-1", at: 4, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } },
+      { seq: 5, sessionId: "host-1", at: 5, type: "turn/started", payload: { turn: 2 } },
+      { seq: 6, sessionId: "host-1", at: 6, type: "assistant/message", payload: {
+        turn: 2, step: 1, message: { id: "followup", role: "assistant", createdAt: 6, content: [{ type: "text", text: "unrelated follow-up" }] },
+      } },
+      { seq: 7, sessionId: "host-1", at: 7, type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
+      .resolves.toEqual({ status: "completed", report: "original report" });
+  });
+
+  it("keeps a missing or unfinished dispatch turn unknown even when later turns completed", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
+      { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
+        turn: 1, step: 1, message: { id: "different", role: "user", createdAt: 2, content: [] },
+      } },
+      { seq: 3, sessionId: "host-1", at: 3, type: "turn/started", payload: { turn: 2 } },
+      { seq: 4, sessionId: "host-1", at: 4, type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "missing" }))
+      .resolves.toMatchObject({ status: "outcome_unknown" });
+    await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "different" }))
+      .resolves.toMatchObject({ status: "outcome_unknown" });
+  });
+});
 
 function completedTurnEvents(): AgentEvent[] {
   return [

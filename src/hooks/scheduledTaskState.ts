@@ -1,5 +1,5 @@
-import { loadAppKvEntries, removeAppKvEntry, saveAppKvEntry } from "../app/sqliteStorage";
-import type { ScheduleOccurrence } from "./scheduledTaskCron";
+import { compareAndSwapScheduleStorage, loadAppKvEntries, removeAppKvEntry, saveAppKvEntry } from "../app/sqliteStorage";
+import type { ScheduleOccurrence } from "../chat/scheduledTaskCron";
 
 export type ScheduleDeliveryStatus = "claimed" | "delivered" | "failed" | "unknown";
 export type ScheduleDeliveryRecord = ScheduleOccurrence & {
@@ -9,18 +9,25 @@ export type ScheduleDeliveryRecord = ScheduleOccurrence & {
   claimedAt: number;
   status: ScheduleDeliveryStatus;
   message?: string;
+  summary?: string;
+  settledAt?: number;
+  /** Legacy records used the same claim ID across attempts. */
+  retryToken?: string;
+  /** Previous claim when this occurrence was explicitly retried. */
+  retryOfClaimId?: string;
+  /** Run chat created for this delivery, persisted before model execution starts. */
+  sessionId?: string;
 };
 export type ScheduleKvStorage = {
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
   remove?(key: string): Promise<void>;
+  compareAndSwap?(key: string, expected: string | null, value: string | null): Promise<boolean>;
 };
 export const SCHEDULE_STATE_PREFIX = "omni_schedule_delivery_v1:";
 const queues = new Map<string, Promise<unknown>>();
 
-/** All stores in this JS context serialize by task. NOT a cross-process CAS:
- * scheduling must have one main-webview owner. Multiple application processes
- * sharing a database need a backend atomic claim or single-instance guard. */
+/** Local serialization; the desktop adapter also uses a native SQLite CAS. */
 function serialize<T>(key: string, action: () => Promise<T>): Promise<T> {
   const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(action);
   queues.set(key, next);
@@ -36,7 +43,12 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
     || typeof value.scheduledAt !== "number" || !Number.isFinite(value.scheduledAt)
     || typeof value.claimedAt !== "number" || !Number.isFinite(value.claimedAt)
     || !["claimed", "delivered", "failed", "unknown"].includes(value.status ?? "")
-    || (value.message !== undefined && typeof value.message !== "string")) {
+    || (value.message !== undefined && typeof value.message !== "string")
+    || (value.summary !== undefined && typeof value.summary !== "string")
+    || (value.settledAt !== undefined && !Number.isFinite(value.settledAt))
+    || (value.retryToken !== undefined && typeof value.retryToken !== "string")
+    || (value.retryOfClaimId !== undefined && typeof value.retryOfClaimId !== "string")
+    || (value.sessionId !== undefined && typeof value.sessionId !== "string")) {
     throw new Error("提醒投递记录损坏，已停止自动投递以避免重复提醒");
   }
   return value as ScheduleDeliveryRecord;
@@ -45,14 +57,32 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
 export function createScheduleStateStore(storage: ScheduleKvStorage) {
   const keyOf = (taskId: string) => SCHEDULE_STATE_PREFIX + encodeURIComponent(taskId);
   const read = async (taskId: string) => decode(await storage.read(keyOf(taskId)), taskId);
+  const updateActiveClaim = (record: ScheduleDeliveryRecord, update: (current: ScheduleDeliveryRecord) => ScheduleDeliveryRecord) => {
+    const key = keyOf(record.taskId);
+    return serialize(key, async () => {
+      const raw = await storage.read(key);
+      const current = decode(raw, record.taskId);
+      if (!current || current.status !== "claimed" || current.claimId !== record.claimId
+        || current.retryToken !== record.retryToken) return null;
+      const next = update(current);
+      const value = JSON.stringify(next);
+      if (storage.compareAndSwap) {
+        if (!await storage.compareAndSwap(key, raw, value)) return null;
+      } else {
+        await storage.write(key, value);
+      }
+      return next;
+    });
+  };
   return {
     load(taskId: string) { return serialize(keyOf(taskId), () => read(taskId)); },
     claim(taskId: string, occurrence: ScheduleOccurrence, now: number, retryClaimId?: string) {
       return serialize(keyOf(taskId), async () => {
-        const previous = await read(taskId);
+        const previousRaw = await storage.read(keyOf(taskId));
+        const previous = decode(previousRaw, taskId);
         if (retryClaimId !== undefined) {
           // Explicit user retry uses the displayed failed/unknown claim ID.
-          if (!previous || previous.claimId !== retryClaimId || previous.status === "delivered") {
+          if (!previous || previous.claimId !== retryClaimId || !["failed", "unknown"].includes(previous.status)) {
             return { claimed: false, record: previous };
           }
           occurrence = { scheduledAt: previous.scheduledAt, slotKey: previous.slotKey };
@@ -61,20 +91,30 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
           return { claimed: false, record: previous };
         }
         const record: ScheduleDeliveryRecord = {
-          version: 1, taskId, ...occurrence, claimId: crypto.randomUUID(), claimedAt: now, status: "claimed",
+          version: 1,
+          taskId,
+          ...occurrence,
+          claimId: crypto.randomUUID(),
+          claimedAt: now,
+          status: "claimed",
+          ...(retryClaimId ? { retryOfClaimId: retryClaimId } : {}),
         };
-        await storage.write(keyOf(taskId), JSON.stringify(record));
+        const encoded = JSON.stringify(record);
+        if (storage.compareAndSwap) {
+          if (!await storage.compareAndSwap(keyOf(taskId), previousRaw, encoded)) {
+            return { claimed: false, record: await read(taskId) };
+          }
+        } else {
+          await storage.write(keyOf(taskId), encoded);
+        }
         return { claimed: true, record };
       });
     },
-    settle(record: ScheduleDeliveryRecord, status: Exclude<ScheduleDeliveryStatus, "claimed">, message?: string) {
-      return serialize(keyOf(record.taskId), async () => {
-        const current = await read(record.taskId);
-        if (!current || current.claimId !== record.claimId) return current;
-        const next = { ...current, status, message };
-        await storage.write(keyOf(record.taskId), JSON.stringify(next));
-        return next;
-      });
+    settle(record: ScheduleDeliveryRecord, status: Exclude<ScheduleDeliveryStatus, "claimed">, message?: string, summary?: string) {
+      return updateActiveClaim(record, (current) => ({ ...current, status, message, summary, settledAt: Date.now() }));
+    },
+    attachSession(record: ScheduleDeliveryRecord, sessionId: string) {
+      return updateActiveClaim(record, (current) => ({ ...current, sessionId }));
     },
     remove(taskId: string) {
       return serialize(keyOf(taskId), async () => {
@@ -101,6 +141,14 @@ export const scheduleStateStore = createScheduleStateStore({
     if (typeof window === "undefined") throw new Error("提醒存储不可用");
     if ("__TAURI_INTERNALS__" in window) await removeAppKvEntry(key);
     else localStorage.removeItem(key);
+  },
+  async compareAndSwap(key, expected, value) {
+    if (typeof window === "undefined") throw new Error("提醒存储不可用");
+    if ("__TAURI_INTERNALS__" in window) return compareAndSwapScheduleStorage(key, expected, value);
+    if (localStorage.getItem(key) !== expected) return false;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
   },
 });
 
@@ -140,32 +188,63 @@ function decodeHistory(raw: string | null): ScheduleHistoryEntry[] {
 }
 
 export function createScheduleHistoryStore(storage: ScheduleKvStorage) {
+  const update = <T>(mutate: (previous: ScheduleHistoryEntry[]) => { next: ScheduleHistoryEntry[]; result: T }) =>
+    serialize(SCHEDULE_HISTORY_STORAGE_KEY, async () => {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const previousRaw = await storage.read(SCHEDULE_HISTORY_STORAGE_KEY);
+        const previous = decodeHistory(previousRaw);
+        const { next, result } = mutate(previous);
+        if (next === previous) return result;
+        const value = JSON.stringify(next);
+        if (storage.compareAndSwap) {
+          if (await storage.compareAndSwap(SCHEDULE_HISTORY_STORAGE_KEY, previousRaw, value)) return result;
+        } else {
+          await storage.write(SCHEDULE_HISTORY_STORAGE_KEY, value);
+          return result;
+        }
+      }
+      throw new Error("运行历史正在被其他窗口更新，请重试");
+    });
+
   return {
     list() {
       return serialize(SCHEDULE_HISTORY_STORAGE_KEY, async () =>
         decodeHistory(await storage.read(SCHEDULE_HISTORY_STORAGE_KEY)));
     },
-    async append(entry: ScheduleHistoryEntry) {
-      await serialize(SCHEDULE_HISTORY_STORAGE_KEY, async () => {
-        const previous = decodeHistory(await storage.read(SCHEDULE_HISTORY_STORAGE_KEY));
-        await storage.write(SCHEDULE_HISTORY_STORAGE_KEY,
-          JSON.stringify([...previous, entry].slice(-MAX_HISTORY_ENTRIES)));
+    append(entry: ScheduleHistoryEntry) {
+      return update((previous) => {
+        const index = previous.findIndex((item) => item.id === entry.id);
+        if (index < 0) return { next: [...previous, entry].slice(-MAX_HISTORY_ENTRIES), result: entry };
+        const existing = previous[index];
+        if ((entry.status === "claimed" && existing.status !== "claimed")
+          || (existing.status === entry.status && existing.message === entry.message
+            && existing.summary === entry.summary && existing.sessionId === entry.sessionId)) {
+          return { next: previous, result: existing };
+        }
+        const result = { ...existing, ...entry, occurredAt: existing.occurredAt };
+        return { next: previous.map((item, i) => i === index ? result : item), result };
+      });
+    },
+    recoverManualRun(id: string, message: string, isActive: () => boolean) {
+      return update<ScheduleHistoryEntry | undefined>((previous) => {
+        const existing = previous.find((item) => item.id === id);
+        if (existing?.source !== "manual" || existing.status !== "claimed" || isActive()) {
+          return { next: previous, result: existing };
+        }
+        const result = { ...existing, status: "unknown" as const, message };
+        return { next: previous.map((item) => item === existing ? result : item), result };
       });
     },
     async remove(entryId: string) {
-      await serialize(SCHEDULE_HISTORY_STORAGE_KEY, async () => {
-        const previous = decodeHistory(await storage.read(SCHEDULE_HISTORY_STORAGE_KEY));
-        await storage.write(SCHEDULE_HISTORY_STORAGE_KEY,
-          JSON.stringify(previous.filter((item) => item.id !== entryId)));
-      });
+      return update((previous) => ({
+        next: previous.filter((item) => item.id !== entryId),
+        result: undefined,
+      }));
     },
     async removeTask(taskId: string) {
-      return serialize(SCHEDULE_HISTORY_STORAGE_KEY, async () => {
-        const previous = decodeHistory(await storage.read(SCHEDULE_HISTORY_STORAGE_KEY));
+      return update((previous) => {
         const removed = previous.filter((item) => item.taskId === taskId);
-        await storage.write(SCHEDULE_HISTORY_STORAGE_KEY,
-          JSON.stringify(previous.filter((item) => item.taskId !== taskId)));
-        return removed;
+        return { next: previous.filter((item) => item.taskId !== taskId), result: removed };
       });
     },
   };
@@ -182,5 +261,13 @@ export const scheduleHistoryStore = createScheduleHistoryStore({
     if (typeof window === "undefined") throw new Error("提醒存储不可用");
     if ("__TAURI_INTERNALS__" in window) await saveAppKvEntry(key, value);
     else localStorage.setItem(key, value);
+  },
+  async compareAndSwap(key, expected, value) {
+    if (typeof window === "undefined") throw new Error("提醒存储不可用");
+    if ("__TAURI_INTERNALS__" in window) return compareAndSwapScheduleStorage(key, expected, value);
+    if (localStorage.getItem(key) !== expected) return false;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
   },
 });

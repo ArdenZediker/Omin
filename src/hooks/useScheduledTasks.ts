@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  startAgentHost,
+  subscribeAgentHostScheduleDue,
+  subscribeAgentHostStatus,
+  syncAgentHostSchedules,
+} from "../app/agentHostClient";
 import type { ScheduledTaskRecord } from "../chat/types";
 import type { ChatImage } from "../adapters/types";
-import { findLatestScheduleOccurrence } from "./scheduledTaskCron";
+import { findLatestScheduleOccurrence } from "../chat/scheduledTaskCron";
 import { scheduleHistoryStore, scheduleStateStore,
   type ScheduleDeliveryRecord, type ScheduleDeliveryStatus, type ScheduleHistoryEntry, type ScheduleStateStore } from "./scheduledTaskState";
 
@@ -21,7 +27,16 @@ export type ScheduledReminderActions = {
    * Reject a deleted session; never fall back to whichever session happens to be active. */
   openSessionReminder?: (sessionId: string, draft: string) => Promise<void>;
   /** 指定会话投递时直接在该会话执行一轮模型回复；未传时退回 openSessionReminder。 */
-  runScheduledSessionTurn?: (sessionId: string, prompt: string, options?: { background?: boolean; scheduledTaskRun?: boolean }) => Promise<string | void>;
+  runScheduledSessionTurn?: (sessionId: string, prompt: string, options?: {
+    background?: boolean;
+    scheduledTaskRun?: boolean;
+    skillIds?: string[];
+    knowledgeCollectionId?: string | null;
+    knowledgeCollectionName?: string | null;
+    expertId?: string | null;
+    expertName?: string | null;
+    connectorIds?: string[];
+  }) => Promise<string | void>;
   /** 为一次任务运行创建独立聊天会话；返回 null 表示创建失败。 */
   createScheduledRunSession?: (input: {
     taskId: string;
@@ -44,8 +59,15 @@ export type UseScheduledTasksArgs = {
   stateStore?: ScheduleStateStore;
 };
 
+type DeleteTaskRecords = (
+  taskId: string,
+  finish?: (records: ScheduleHistoryEntry[]) => void | Promise<void>,
+) => Promise<ScheduleHistoryEntry[]>;
+
 let activeOwner: symbol | null = null;
 const inFlightTasks = new Set<string>();
+const inFlightManualRuns = new Set<string>();
+const deletingTasks = new Set<string>();
 
 function mayOwnScheduling(explicit?: boolean): boolean {
   if (explicit === false || typeof window === "undefined") return false;
@@ -69,7 +91,14 @@ function deliveryFor(task: ScheduledTaskRecord, actions: ScheduledReminderAction
         throw new Error("提醒未指定会话，不能投递到当前会话");
       }
       if (actions.runScheduledSessionTurn) {
-        return () => actions.runScheduledSessionTurn!(task.sessionId!, task.prompt);
+        return () => actions.runScheduledSessionTurn!(task.sessionId!, task.prompt, {
+          ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
+          ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
+          ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
+          ...(task.expertId !== undefined ? { expertId: task.expertId } : {}),
+          ...(task.expertName !== undefined ? { expertName: task.expertName } : {}),
+          ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
+        });
       }
       if (!actions.openSessionReminder) throw new Error("会话提醒尚未接通，提醒未投递");
       return () => actions.openSessionReminder!(task.sessionId!, task.prompt);
@@ -100,17 +129,19 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
   const [deliveries, setDeliveries] = useState<Record<string, ScheduleDeliveryRecord>>({});
   const [runningTaskIds, setRunningTaskIds] = useState<string[]>([]);
   const [history, setHistory] = useState<Record<string, ScheduleHistoryEntry>>({});
+  const [historyHydrated, setHistoryHydrated] = useState(false);
   const [runSessionIds, setRunSessionIds] = useState<string[]>([]);
   const [runSessionTasks, setRunSessionTasks] = useState<Record<string, { taskId: string; source: "scheduled" | "manual"; scheduledAt: number }>>({});
   const retryRef = useRef<(taskId: string) => Promise<void>>(async () => undefined);
   const runNowRef = useRef<(taskId: string) => Promise<void>>(async () => undefined);
-  const deleteTaskRecordsRef = useRef<(taskId: string) => Promise<ScheduleHistoryEntry[]>>(async () => []);
+  const deleteTaskRecordsRef = useRef<DeleteTaskRecords>(async () => []);
+  const syncHostRef = useRef<(() => void) | null>(null);
   const isOwner = mayOwnScheduling(args.isOwner);
   const ready = args.ready ?? true;
   const store = args.stateStore ?? scheduleStateStore;
 
   useEffect(() => {
-    if (!isOwner || !ready) return;
+    if (!isOwner || !ready || !historyHydrated) return;
     const token = Symbol("schedule-owner");
     let cancelled = false;
     let ticking = false;
@@ -137,8 +168,13 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       setDeliveries((old) => ({ ...old, [record.taskId]: record }));
       current.current.setScheduledTasks((old) => {
         const item = old.find((task) => task.id === record.taskId);
-        if (!item || (item.lastRunAt ?? -Infinity) >= record.scheduledAt) return old;
-        return old.map((task) => task.id === record.taskId ? { ...task, lastRunAt: record.scheduledAt } : task);
+        if (!item) return old;
+        const lastRunAt = Math.max(item.lastRunAt ?? -Infinity, record.scheduledAt);
+        const shouldDisable = record.status === "delivered" && typeof item.expiresAt === "number"
+          && item.expiresAt >= record.scheduledAt && item.expiresAt - record.scheduledAt < 60_000;
+        const enabled = item.enabled && !shouldDisable;
+        if (item.lastRunAt === lastRunAt && item.enabled === enabled) return old;
+        return old.map((task) => task.id === item.id ? { ...task, lastRunAt, enabled } : task);
       });
       if (record.status === "claimed" || record.status === "unknown") {
         report({ taskId: record.taskId, code: "unknown", slotKey: record.slotKey,
@@ -150,27 +186,52 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
     };
 
     const recordHistory = async (input: {
-      taskId: string; scheduledAt: number; status: ScheduleDeliveryStatus; message?: string; summary?: string; source: "scheduled" | "manual"; sessionId?: string;
+      id?: string; taskId: string; scheduledAt: number; occurredAt?: number; status: ScheduleDeliveryStatus; message?: string; summary?: string; source: "scheduled" | "manual"; sessionId?: string;
     }) => {
       const entry: ScheduleHistoryEntry = {
         version: 1,
-        id: crypto.randomUUID(),
+        id: input.id ?? crypto.randomUUID(),
         taskId: input.taskId,
         scheduledAt: input.scheduledAt,
-        occurredAt: Date.now(),
+        occurredAt: input.occurredAt ?? Date.now(),
         status: input.status,
         message: input.message,
         summary: input.summary,
         source: input.source,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       };
-      try { await scheduleHistoryStore.append(entry); } catch { return; }
-      if (!owns()) return;
-      setHistory((old) => ({ ...old, [entry.id]: entry }));
+      let saved;
+      try { saved = await scheduleHistoryStore.append(entry); }
+      catch (error) {
+        report({ taskId: entry.taskId, code: "storage", message: `运行历史保存失败：${errorText(error)}` });
+        return false;
+      }
+      if (!owns()) return true;
+      setHistory((old) => JSON.stringify(old[saved.id]) === JSON.stringify(saved) ? old : { ...old, [saved.id]: saved });
+      if (saved.sessionId) {
+        const sessionId = saved.sessionId;
+        setRunSessionIds((ids) => ids.includes(sessionId) ? ids : [...ids, sessionId]);
+        setRunSessionTasks((items) => items[sessionId] ? items : { ...items, [sessionId]: {
+          taskId: saved.taskId, source: saved.source, scheduledAt: saved.scheduledAt,
+        } });
+      }
+      return true;
     };
 
+    const projectDelivery = (record: ScheduleDeliveryRecord) => recordHistory({
+      id: record.claimId,
+      taskId: record.taskId,
+      scheduledAt: record.scheduledAt,
+      occurredAt: record.claimedAt,
+      status: record.status,
+      message: record.message,
+      summary: record.summary,
+      source: "scheduled",
+      sessionId: record.sessionId,
+    });
+
     const attempt = async (task: ScheduledTaskRecord, retryClaimId?: string) => {
-      if (!owns() || inFlightTasks.has(task.id)) return;
+      if (!owns() || inFlightTasks.has(task.id) || deletingTasks.has(task.id)) return;
       inFlightTasks.add(task.id);
       setRunningTaskIds((ids) => ids.includes(task.id) ? ids : [...ids, task.id]);
       try {
@@ -178,7 +239,31 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         try { previous = await store.load(task.id); }
         catch (error) { report({ taskId: task.id, code: "storage", message: `无法读取提醒状态：${errorText(error)}` }); return; }
         if (!owns()) return;
+        if (previous?.status === "claimed") {
+          try {
+            const recovered = await store.settle(
+              previous,
+              "unknown",
+              "应用在投递完成前退出，结果未知；为避免重复执行，未自动重跑。",
+            );
+            // A different writer won the transition. Recheck on the next tick.
+            if (!recovered) return;
+            previous = recovered;
+          } catch (error) {
+            report({ taskId: task.id, code: "storage", message: `无法恢复上次运行记录：${errorText(error)}` });
+            return;
+          }
+        }
         showRecord(previous);
+        if (previous && (previous.status === "unknown" || previous.settledAt !== undefined)) {
+          // Do not replace the only durable receipt before its history is saved.
+          if (!await projectDelivery(previous)) return;
+        }
+        if (!task.enabled) {
+          clearIssue(task.id);
+          return;
+        }
+        if (!owns() || !task.enabled) return;
         let occurrence;
         try { occurrence = retryClaimId && previous ? previous : findLatestScheduleOccurrence(task, Date.now()); }
         catch (error) { report({ taskId: task.id, code: "invalid", message: errorText(error) }); return; }
@@ -195,12 +280,12 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         catch (error) { report({ taskId: task.id, code: "storage", message: `提醒认领保存失败，未投递：${errorText(error)}` }); return; }
         if (!result.claimed || !result.record) { showRecord(result.record); return; }
         const record = result.record;
+        await projectDelivery(record);
         setDeliveries((old) => ({ ...old, [record.taskId]: record }));
         current.current.setScheduledTasks((old) => old.map((item) => item.id === record.taskId
           && (item.lastRunAt ?? -Infinity) < record.scheduledAt
           ? { ...item, lastRunAt: record.scheduledAt } : item));
         const stillCurrent = current.current.scheduledTasks.find((item) => item.id === task.id);
-        let runSessionId: string | null = null;
         let summary: string | undefined;
         let status: "delivered" | "unknown" = "unknown";
         let message: string | undefined;
@@ -210,16 +295,27 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         } else {
           try {
             if (task.target === "session" && current.current.desktopActions.createScheduledRunSession) {
-              runSessionId = await current.current.desktopActions.createScheduledRunSession({
+              const runSessionId = await current.current.desktopActions.createScheduledRunSession({
                 taskId: task.id,
                 taskTitle: task.title,
                 scheduledAt: record.scheduledAt,
                 source: "scheduled",
               });
               if (!runSessionId) throw new Error("运行会话创建失败");
-              setRunSessionIds((ids) => ids.includes(runSessionId!) ? ids : [...ids, runSessionId!]);
-              setRunSessionTasks((items) => ({ ...items, [runSessionId!]: { taskId: task.id, source: "scheduled", scheduledAt: record.scheduledAt } }));
-              deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId!, task.prompt, { background: true });
+              const attached = await store.attachSession(record, runSessionId);
+              if (!attached) throw new Error("运行会话关联失败，任务未启动");
+              await projectDelivery(attached);
+              if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
+              deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId, task.prompt, {
+                background: true,
+                scheduledTaskRun: true,
+                ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
+                ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
+                ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
+                ...(task.expertId !== undefined ? { expertId: task.expertId } : {}),
+                ...(task.expertName !== undefined ? { expertName: task.expertName } : {}),
+                ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
+              });
             }
             summary = compactRunSummary(await deliver());
             status = "delivered";
@@ -227,24 +323,11 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           catch (error) { message = `提醒投递未确认：${errorText(error)}；不会自动重复，可手动再提醒。`; }
         }
         try {
-          const settled = await store.settle(record, status, message);
+          const settled = await store.settle(record, status, message, summary);
+          if (!settled) return;
           if (status === "delivered") clearIssue(task.id);
-        // 单次任务投递成功后自动停用，避免 expiresAt 槽位被反复扫描。
-        if (status === "delivered" && typeof task.expiresAt === "number"
-          && Math.abs(record.scheduledAt - task.expiresAt) < 60_000) {
-          current.current.setScheduledTasks((old) => old.map((item) => item.id === task.id
-            ? { ...item, enabled: false } : item));
-        }
-          void recordHistory({
-            taskId: task.id,
-            scheduledAt: record.scheduledAt,
-            status: status === "delivered" ? "delivered" : "unknown",
-            message,
-            summary,
-            source: "scheduled",
-            sessionId: runSessionId ?? undefined,
-          });
           showRecord(settled);
+          await projectDelivery(settled);
         } catch (error) {
           showRecord({ ...record, status: "unknown", message: `提醒结果保存失败：${errorText(error)}；不会自动重复。` });
         }
@@ -262,13 +345,12 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       try {
         for (const task of current.current.scheduledTasks) {
           if (!owns()) break;
-          if (task.enabled) await attempt(task);
-          else clearIssue(task.id);
+          await attempt(task);
         }
       } finally { ticking = false; }
     };
     retryRef.current = async (taskId) => {
-      if (!owns() || inFlightTasks.has(taskId)) return;
+      if (!owns() || inFlightTasks.has(taskId) || deletingTasks.has(taskId)) return;
       const task = current.current.scheduledTasks.find((item) => item.id === taskId && item.enabled);
       if (!task) return;
       try {
@@ -277,7 +359,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       } catch (error) { report({ taskId, code: "storage", message: errorText(error) }); }
     };
     runNowRef.current = async (taskId) => {
-      if (!owns() || inFlightTasks.has(taskId)) return;
+      if (!owns() || inFlightTasks.has(taskId) || deletingTasks.has(taskId)) return;
       const task = current.current.scheduledTasks.find((item) => item.id === taskId && item.enabled);
       if (!task) return;
       let deliver: () => Promise<string | void>;
@@ -286,11 +368,17 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       try { deliver = deliveryFor(task, current.current.desktopActions); }
       catch (error) { report({ taskId, code: "unavailable", message: errorText(error) }); return; }
       const startedAt = Date.now();
+      const manualRunId = crypto.randomUUID();
+      inFlightManualRuns.add(manualRunId);
       inFlightTasks.add(taskId);
       setRunningTaskIds((ids) => ids.includes(taskId) ? ids : [...ids, taskId]);
       try {
         clearIssue(taskId);
-        if (task.target === "session" && current.current.desktopActions.createScheduledRunSession) {
+        if (!await recordHistory({ id: manualRunId, taskId, scheduledAt: startedAt, status: "claimed", source: "manual" })) {
+          throw new Error("运行历史无法保存，任务未启动");
+        }
+        if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
+        if (task.target === "session" && current.current.desktopActions.createScheduledRunSession && current.current.desktopActions.runScheduledSessionTurn) {
           runSessionId = await current.current.desktopActions.createScheduledRunSession({
             taskId,
             taskTitle: task.title,
@@ -298,47 +386,99 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             source: "manual",
           });
           if (!runSessionId) throw new Error("运行会话创建失败");
-          setRunSessionIds((ids) => ids.includes(runSessionId!) ? ids : [...ids, runSessionId!]);
-          setRunSessionTasks((items) => ({ ...items, [runSessionId!]: { taskId: task.id, source: "manual", scheduledAt: startedAt } }));
-          deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId!, task.prompt);
+          if (!await recordHistory({ id: manualRunId, taskId, scheduledAt: startedAt, status: "claimed", source: "manual", sessionId: runSessionId })) {
+            throw new Error("运行会话关联未能保存，任务未启动");
+          }
+          if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
+          deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId!, task.prompt, {
+            scheduledTaskRun: true,
+              ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
+              ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
+              ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
+              ...(task.expertId !== undefined ? { expertId: task.expertId } : {}),
+              ...(task.expertName !== undefined ? { expertName: task.expertName } : {}),
+              ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
+          });
         }
         summary = compactRunSummary(await deliver());
-        void recordHistory({
-          taskId, scheduledAt: startedAt, status: "delivered", summary, source: "manual", sessionId: runSessionId ?? undefined,
+        await recordHistory({
+          id: manualRunId, taskId, scheduledAt: startedAt, status: "delivered", summary, source: "manual", sessionId: runSessionId ?? undefined,
         });
       } catch (error) {
         const message = `立即运行失败：${errorText(error)}`;
-        void recordHistory({ taskId, scheduledAt: startedAt, status: "failed", message, source: "manual", sessionId: runSessionId ?? undefined });
+        await recordHistory({ id: manualRunId, taskId, scheduledAt: startedAt, status: "failed", message, source: "manual", sessionId: runSessionId ?? undefined });
         report({ taskId, code: "failed", message });
       } finally {
+        inFlightManualRuns.delete(manualRunId);
         inFlightTasks.delete(taskId);
         setRunningTaskIds((ids) => ids.filter((id) => id !== taskId));
       }
     };
-    deleteTaskRecordsRef.current = async (taskId) => {
-      const removed = await scheduleHistoryStore.removeTask(taskId);
-      await store.remove(taskId);
-      const removedSessionIds = new Set(removed.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []));
-      if (owns()) {
-        setHistory((entries) => Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.taskId !== taskId)));
-        setDeliveries((items) => {
-          const next = { ...items };
-          delete next[taskId];
-          return next;
-        });
-        setIssues((items) => {
-          const next = { ...items };
-          delete next[taskId];
-          return next;
-        });
-        setRunSessionIds((ids) => ids.filter((id) => !removedSessionIds.has(id)));
-        setRunSessionTasks((items) => Object.fromEntries(Object.entries(items).filter(([, item]) => item.taskId !== taskId)));
+    deleteTaskRecordsRef.current = async (taskId, finish) => {
+      if (inFlightTasks.has(taskId) || deletingTasks.has(taskId)) throw new Error("请等待任务运行结束后再删除");
+      deletingTasks.add(taskId);
+      try {
+        const removed = await scheduleHistoryStore.removeTask(taskId);
+        await store.remove(taskId);
+        const removedSessionIds = new Set(removed.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []));
+        if (owns()) {
+          setHistory((entries) => Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.taskId !== taskId)));
+          setDeliveries((items) => {
+            const next = { ...items };
+            delete next[taskId];
+            return next;
+          });
+          setIssues((items) => {
+            const next = { ...items };
+            delete next[taskId];
+            return next;
+          });
+          setRunSessionIds((ids) => ids.filter((id) => !removedSessionIds.has(id)));
+          setRunSessionTasks((items) => Object.fromEntries(Object.entries(items).filter(([, item]) => item.taskId !== taskId)));
+        }
+        await finish?.(removed);
+        return removed;
+      } finally {
+        deletingTasks.delete(taskId);
       }
-      return removed;
     };
     const wake = () => { void tick(); };
     wake();
     const timer = window.setInterval(wake, 30_000);
+    const unlisten: Array<() => void> = [];
+    if ("__TAURI_INTERNALS__" in window) {
+      let hostRunning = false;
+      const register = (cleanup: () => void) => {
+        if (cancelled) cleanup();
+        else unlisten.push(cleanup);
+      };
+      let pending: Promise<void> = Promise.resolve();
+      const syncHost = () => {
+        pending = pending.then(async () => {
+          if (!owns()) return;
+          if (!hostRunning && current.current.scheduledTasks.some((task) => task.enabled)) {
+            const status = await startAgentHost();
+            hostRunning = status.running;
+          }
+          if (owns()) await syncAgentHostSchedules(current.current.scheduledTasks);
+        }).catch(() => { /* The polling path remains available if Host setup fails. */ });
+      };
+      void (async () => {
+        register(await subscribeAgentHostScheduleDue(({ taskId }) => {
+          if (!owns()) return;
+          const task = current.current.scheduledTasks.find((item) => item.id === taskId && item.enabled);
+          if (task) void attempt(task);
+        }));
+        if (cancelled) return;
+        register(await subscribeAgentHostStatus((status) => {
+          hostRunning = status.running;
+          if (status.running) syncHost();
+        }));
+        if (cancelled) return;
+        syncHostRef.current = syncHost;
+        syncHost();
+      })().catch(() => { /* The polling path remains available if subscriptions fail. */ });
+    }
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     return () => {
@@ -347,26 +487,51 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       retryRef.current = async () => undefined;
       runNowRef.current = async () => undefined;
       deleteTaskRecordsRef.current = async () => [];
+      syncHostRef.current = null;
+      for (const cleanup of unlisten) cleanup();
       window.clearInterval(timer);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [isOwner, ready, store]);
+  }, [isOwner, ready, store, historyHydrated]);
+
+  useEffect(() => {
+    syncHostRef.current?.();
+  }, [args.scheduledTasks]);
 
   const retryReminder = useCallback((taskId: string) => retryRef.current(taskId), []);
   const runNow = useCallback((taskId: string) => runNowRef.current(taskId), []);
-  const deleteTaskRecords = useCallback((taskId: string) => deleteTaskRecordsRef.current(taskId), []);
+  const deleteTaskRecords = useCallback<DeleteTaskRecords>((taskId, finish) => deleteTaskRecordsRef.current(taskId, finish), []);
   useEffect(() => {
+    let active = true;
     void (async () => {
       try {
-        const entries = await scheduleHistoryStore.list();
-        setRunSessionIds(entries.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []));
-        setRunSessionTasks(Object.fromEntries(entries.flatMap((entry) => entry.sessionId
+        const originalEntries = await scheduleHistoryStore.list();
+        if (!active) return;
+        const entries: ScheduleHistoryEntry[] = [];
+        for (const entry of originalEntries) {
+          if (!active) return;
+          if (isOwner && ready && entry.source === "manual" && entry.status === "claimed") {
+            const recovered = await scheduleHistoryStore.recoverManualRun(
+              entry.id,
+              "应用在任务完成前退出，结果未知；为避免重复执行，未自动重跑。",
+              () => !active || inFlightManualRuns.has(entry.id) || deletingTasks.has(entry.taskId),
+            );
+            if (recovered) entries.push(recovered);
+          } else {
+            entries.push(entry);
+          }
+        }
+        if (!active) return;
+        setRunSessionIds((ids) => [...new Set([...entries.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []), ...ids])]);
+        setRunSessionTasks((items) => ({ ...Object.fromEntries(entries.flatMap((entry) => entry.sessionId
           ? [[entry.sessionId, { taskId: entry.taskId, source: entry.source, scheduledAt: entry.scheduledAt }]]
-          : [])));
-        setHistory((old) => Object.keys(old).length ? old : Object.fromEntries(entries.map((entry) => [entry.id, entry])));
+          : [])), ...items }));
+        setHistory((old) => ({ ...Object.fromEntries(entries.map((entry) => [entry.id, entry])), ...old }));
       } catch { /* 运行记录损坏时不阻断任务调度 */ }
+      finally { if (active) setHistoryHydrated(true); }
     })();
-  }, []);
+    return () => { active = false; };
+  }, [isOwner, ready]);
   return { issues, deliveries, history, runningTaskIds, runSessionIds, runSessionTasks, retryReminder, runNow, deleteTaskRecords };
 }

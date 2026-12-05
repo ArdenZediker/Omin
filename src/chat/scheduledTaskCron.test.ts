@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ScheduledTaskRecord } from "../chat/types";
-import { findLatestScheduleOccurrence, localScheduleSlotKey, matchesCron, parseCron, SCHEDULE_CATCHUP_MS } from "./scheduledTaskCron";
+import type { ScheduledTaskRecord } from "./types";
+import { findLatestScheduleOccurrence, findNextScheduleAt, localScheduleSlotKey, matchesCron, parseCron, SCHEDULE_CATCHUP_MS } from "./scheduledTaskCron";
 
 const time = (day: number, hour = 12, minute = 0, second = 0) => new Date(2026, 9, day, hour, minute, second).getTime();
 const task = (cron: string, extra: Partial<ScheduledTaskRecord> = {}): ScheduledTaskRecord => ({
@@ -59,5 +59,28 @@ describe("five-field local cron", () => {
 
   it("impossible calendar dates never fire", () => {
     expect(findLatestScheduleOccurrence(task("0 0 31 2 *"), new Date(2026, 2, 1).getTime())).toBeNull();
+  });
+
+  it("finds the next local minute for Host timer registration", () => {
+    expect(findNextScheduleAt(task("0 9 * * *"), time(25, 12))).toBe(time(26, 9));
+    expect(findNextScheduleAt(task("*/15 * * * *"), time(25, 12, 44))).toBe(time(25, 12, 45));
+  });
+
+  it("finds leap-day occurrences and respects one-shot expiry", () => {
+    const start = new Date(2027, 0, 1).getTime();
+    expect(findNextScheduleAt(task("0 9 29 2 *", { createdAt: start }), start))
+      .toBe(new Date(2028, 1, 29, 9).getTime());
+    expect(findNextScheduleAt(task("0 9 * * *", { expiresAt: time(25, 10) }), time(25, 12))).toBeNull();
+  });
+
+  it("delivers a one-shot task at its stored timestamp, even if the wake is late", () => {
+    const runAt = time(25, 9);
+    const once = task("0 0 1 1 *", { expiresAt: runAt });
+    expect(findLatestScheduleOccurrence(once, runAt - 1)).toBeNull();
+    expect(findLatestScheduleOccurrence(once, runAt + 12_000)).toEqual({
+      scheduledAt: runAt,
+      slotKey: localScheduleSlotKey(new Date(runAt)),
+    });
+    expect(findLatestScheduleOccurrence({ ...once, lastRunAt: runAt }, runAt + 12_000)).toBeNull();
   });
 });

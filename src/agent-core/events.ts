@@ -17,7 +17,8 @@ export type AgentStepEndReason =
   | { kind: "completed" }
   | { kind: "tools"; count: number }
   | { kind: "max-tokens" }
-  | { kind: "aborted"; message?: string };
+  | { kind: "aborted"; message?: string }
+  | { kind: "failed"; code: string; message: string };
 
 export type AgentStreamChunk =
   | { type: "reasoning-delta"; text: string }
@@ -47,6 +48,11 @@ export type AgentEvent =
       removedCount?: number;
       inserted: AgentPrompt[];
       outcome?: "claimed" | "cancelled";
+    }>
+  | AgentEventBase<"agent/inbox/cleared", Record<string, never>>
+  | AgentEventBase<"agent/inbox/recovered", {
+      /** Reinsert these unadmitted claims in their original order. */
+      promptIds: string[];
     }>
   | AgentEventBase<"request/header", {
       turn: number;
@@ -90,6 +96,7 @@ export type AgentEvent =
       callId: string;
       name: string;
       isError: boolean;
+      recovery?: "unknown-outcome" | "not-dispatched";
     }>
   | AgentEventBase<"step/completed", {
       turn: number;
