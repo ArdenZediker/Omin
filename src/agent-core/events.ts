@@ -6,6 +6,7 @@ import type {
   AgentSessionId,
   AgentTokenUsage,
   AgentToolCall,
+  AgentToolSchema,
 } from "./types";
 
 export type AgentTurnEndReason =
@@ -39,6 +40,9 @@ export type AgentEvent =
       title?: string;
       /** Existing conversation imported from the Omni store when the Host session was created. */
       history?: AgentMessage[];
+    }>
+  | AgentEventBase<"session/tools-configured", {
+      tools: AgentToolSchema[];
     }>
   | AgentEventBase<"agent/status", {
       status: "idle" | "running";

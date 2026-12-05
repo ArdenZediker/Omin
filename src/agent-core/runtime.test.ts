@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { InMemorySessionEventStore } from "./event-store";
 import { projectMessages } from "./message-projection";
 import type { ModelProvider, ModelRequest, ModelStreamEvent } from "./model";
-import { AgentRuntime } from "./runtime";
+import { AgentRuntime, fingerprintAgentToolSchemas } from "./runtime";
 import { AgentInbox } from "./inbox";
 import { AgentToolRegistry, type AgentToolDefinition } from "./tools";
 import { reasoningBlocks, textBlocks } from "./types";
@@ -41,6 +41,7 @@ describe("AgentRuntime", () => {
     const store = new InMemorySessionEventStore();
     const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
     const sessionId = await first.createSession({ cwd: "/workspace" });
+    await first.configureTools(sessionId, new AgentToolRegistry());
     const inbox = await AgentInbox.load(sessionId, store);
     const prompt = {
       id: "claimed-before-admission",
@@ -59,6 +60,7 @@ describe("AgentRuntime", () => {
       tools: new AgentToolRegistry(),
     });
     await resumed.readEvents(sessionId);
+    await resumed.configureTools(sessionId, new AgentToolRegistry());
     expect(await resumed.isRunning(sessionId)).toBe(false);
     expect((await store.read(sessionId)).some((event) => event.type === "user/message")).toBe(false);
     await resumed.prompt(sessionId, "continue", { model: MODEL });
@@ -70,6 +72,92 @@ describe("AgentRuntime", () => {
     expect(events.some((event) => event.type === "assistant/message"
       && textBlocks(event.payload.message) === "recovered answer")).toBe(true);
     expect(events.filter((event) => event.type === "agent/inbox/recovered")).toHaveLength(1);
+  });
+
+  it("resumes only the exact queued run after recovering an unadmitted claim", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    const inbox = await AgentInbox.load(sessionId, store);
+    const prompt = {
+      id: "queued-prompt",
+      content: "resume this request",
+      config: MODEL,
+      toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+      run: { runId: "queued-run", source: "scheduled" as const },
+    };
+    await inbox.append("next-turn", prompt);
+    await inbox.claim("next-turn");
+
+    const resumed = new AgentRuntime({
+      store,
+      model: scriptedModel([[{ type: "text-delta", text: "recovered answer" }, { type: "finish", reason: { kind: "stop" } }]]),
+      tools: new AgentToolRegistry(),
+    });
+    await resumed.readEvents(sessionId);
+    await resumed.configureTools(sessionId, new AgentToolRegistry());
+
+    await expect(resumed.resumeQueuedRun(sessionId, "wrong-prompt", "queued-run"))
+      .rejects.toThrow("queued run does not match");
+    await expect(resumed.resumeQueuedRun(sessionId, prompt.id, "wrong-run"))
+      .rejects.toThrow("queued run does not match");
+    await resumed.resumeQueuedRun(sessionId, prompt.id, "queued-run");
+    await resumed.whenIdle(sessionId);
+
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "user/message" && event.payload.message.id === prompt.id)).toHaveLength(1);
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { runId: "queued-run", promptId: "queued-prompt", status: "completed" },
+    });
+  });
+
+  it("refuses to resume a run after its prompt has been admitted", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    await first.configureTools(sessionId, new AgentToolRegistry());
+    const inbox = await AgentInbox.load(sessionId, store);
+    await inbox.append("next-turn", {
+      id: "admitted-prompt", content: "already started", config: MODEL,
+      toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+      run: { runId: "admitted-run", source: "scheduled" },
+    });
+    await inbox.claim("next-turn");
+    await store.append(sessionId, { type: "turn/started", payload: { turn: 1 } });
+    await store.append(sessionId, { type: "user/message", payload: {
+      turn: 1, step: 1, message: { id: "admitted-prompt", role: "user", content: [], createdAt: 1 },
+    } });
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    await resumed.readEvents(sessionId);
+    await resumed.configureTools(sessionId, new AgentToolRegistry());
+
+    await expect(resumed.resumeQueuedRun(sessionId, "admitted-prompt", "admitted-run"))
+      .rejects.toThrow("queued run does not match");
+  });
+
+  it("refuses queued-run recovery when the accepted prompt tool fingerprint changed", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    const tools = new AgentToolRegistry();
+    tools.register({ name: "read_file", description: "Read", parameters: {}, async execute() {
+      return { content: "" };
+    } });
+    await first.configureTools(sessionId, tools);
+    const inbox = await AgentInbox.load(sessionId, store);
+    await inbox.append("next-turn", {
+      id: "queued-prompt", content: "resume", config: MODEL,
+      toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+      run: { runId: "queued-run", source: "scheduled" },
+    });
+    await inbox.claim("next-turn");
+
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools });
+    await resumed.readEvents(sessionId);
+    await resumed.configureTools(sessionId, tools);
+
+    await expect(resumed.resumeQueuedRun(sessionId, "queued-prompt", "queued-run"))
+      .rejects.toThrow("accepted execution context");
   });
 
   it("closes an interrupted tool call as unknown and never replays its side effect", async () => {

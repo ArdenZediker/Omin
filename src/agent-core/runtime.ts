@@ -25,9 +25,20 @@ import {
   type AgentRunIdentity,
   type AgentSessionId,
   type AgentToolCall,
+  type AgentToolSchema,
   type AgentUsage,
 } from "./types";
 import { AgentToolRegistry, type ToolExecutionResult } from "./tools";
+
+export function fingerprintAgentToolSchemas(schemas: readonly AgentToolSchema[]): string {
+  const source = JSON.stringify([...schemas].sort((left, right) => left.name.localeCompare(right.name)));
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(source)) {
+    hash ^= BigInt(byte);
+    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, "0");
+}
 
 export interface AgentRuntimeOptions {
   store: SessionEventStore;
@@ -180,8 +191,8 @@ export class AgentRuntime {
     options: PromptOptions,
   ): Promise<EnqueuedAgentPrompt> {
     const deferred = this.deferred<AgentTurnResult>();
-    const prompt = this.createPrompt(content, options, true);
     const state = await this.requireState(sessionId);
+    const prompt = this.createPrompt(content, options, true, this.toolsFor(sessionId));
     state.waiters.set(prompt.id, deferred);
     try {
       await state.inbox.append("next-turn", prompt);
@@ -271,8 +282,43 @@ export class AgentRuntime {
     if (state.running) {
       throw new Error(`Agent session "${sessionId}" is running`);
     }
+    const schemas = tools.schemas();
+    await this.appendEvent(sessionId, {
+      type: "session/tools-configured",
+      payload: { tools: schemas },
+    });
     this.sessionTools.set(sessionId, tools);
     return tools;
+  }
+
+  /** Resume only a durably accepted prompt that is still pending admission. */
+  async resumeQueuedRun(
+    sessionId: AgentSessionId,
+    promptId: string,
+    runId: string,
+  ): Promise<void> {
+    const state = await this.requireState(sessionId);
+    if (state.running) {
+      throw new Error(`Agent session "${sessionId}" is already running`);
+    }
+    const prompt = state.inbox.findPrompt(promptId);
+    if (state.inbox.nextStep.length > 0
+      || state.inbox.nextTurn.length !== 1
+      || state.inbox.nextTurn[0]?.id !== promptId
+      || !prompt
+      || prompt.run?.runId !== runId) {
+      throw new Error("queued run does not match a pending prompt");
+    }
+    const events = await this.store.read(sessionId);
+    const latestToolConfiguration = [...events].reverse().find((event) => event.type === "session/tools-configured");
+    if (!latestToolConfiguration
+      || JSON.stringify(latestToolConfiguration.payload.tools) !== JSON.stringify(this.toolsFor(sessionId).schemas())) {
+      throw new Error("queued run tool catalog differs from the persisted execution context");
+    }
+    if (prompt.toolSchemaFingerprint !== fingerprintAgentToolSchemas(this.toolsFor(sessionId).schemas())) {
+      throw new Error("queued run tool catalog differs from its accepted execution context");
+    }
+    await this.wakeDriver(state);
   }
 
   subscribe(sessionId: AgentSessionId, listener: AgentEventListener): () => void {
@@ -336,14 +382,19 @@ export class AgentRuntime {
     options: PromptOptions,
     wake: boolean,
   ): Promise<string> {
-    const prompt = this.createPrompt(content, options);
     const state = await this.requireState(sessionId);
+    const prompt = this.createPrompt(content, options, false, this.toolsFor(sessionId));
     await state.inbox.append(target, prompt);
     if (wake) await this.wakeDriver(state);
     return prompt.id;
   }
 
-  private createPrompt(content: string, options: PromptOptions, startsRun = false): AgentPrompt {
+  private createPrompt(
+    content: string,
+    options: PromptOptions,
+    startsRun = false,
+    tools = this.tools,
+  ): AgentPrompt {
     const normalized = content.trim();
     if (!normalized) throw new Error("Agent prompt cannot be empty");
     const id = this.idFactory();
@@ -353,6 +404,7 @@ export class AgentRuntime {
       ...(options.images?.length ? { images: options.images } : {}),
       config: options.model,
       ...(options.system ? { system: options.system } : {}),
+      ...(startsRun ? { toolSchemaFingerprint: fingerprintAgentToolSchemas(tools.schemas()) } : {}),
       ...(startsRun ? { run: {
         runId: options.run?.runId ?? id,
         source: options.run?.source ?? "chat",

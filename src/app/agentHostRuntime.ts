@@ -47,6 +47,7 @@ import {
   promptAgentSession,
   readAgentEvents,
   respondAgentHostClientToolCall,
+  resumeQueuedAgentRun,
   requestAgentHost,
   startAgentHost,
   steerAgentSession,
@@ -149,6 +150,8 @@ export async function readAgentHostRunOutcome(
   runId: string,
 ): Promise<{
   status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
+  promptId?: string;
+  source?: AgentRunIdentity["source"];
   report?: string;
   error?: string;
 } | null> {
@@ -182,8 +185,8 @@ export async function readAgentHostRunOutcome(
           : { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对" };
       case "queued":
         return running.running
-          ? { status: "queued" }
-          : { status: "outcome_unknown", error: "运行已接收但尚未留下开始记录；为避免重复执行，状态待核对" };
+          ? { status: "running", promptId: run.promptId, source: run.source }
+          : { status: "queued", promptId: run.promptId, source: run.source };
   }
 }
 
@@ -209,6 +212,7 @@ export interface AgentHostTurnOptions {
   ) => Promise<string | ToolCallOutcome>;
   signal?: AbortSignal;
   runIdentity?: AgentRunIdentity;
+  resumeQueuedRun?: { promptId: string; runId: string };
   onChunk?: (chunk: string) => void;
   onReasoning?: (reasoning: string) => void;
   onToolStep?: (step: ChatStep) => void;
@@ -375,13 +379,19 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   }
 
   await ensureAgentHost();
+  if (options.resumeQueuedRun && (
+    options.tools === undefined
+    || options.runIdentity?.runId !== options.resumeQueuedRun.runId
+  )) {
+    throw new Error("resuming a queued run requires its original run identity and restored tool catalog");
+  }
   const hostSessionId = await getOrCreateHostSession({
     omniSessionId: options.omniSessionId,
     cwd: options.cwd,
     title: options.title,
     history: options.history,
   });
-  if (options.tools !== undefined) {
+  if (options.tools !== undefined && !options.resumeQueuedRun) {
     await configureAgentSessionTools(hostSessionId, options.tools);
   }
 
@@ -615,14 +625,20 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     return resultPromise;
   }
   try {
-    const promptId = await promptAgentSession(
-      hostSessionId,
-      options.prompt,
-      createAgentModelConfig(options.modelId),
-      options.system,
-      options.images,
-      options.runIdentity,
-    );
+    const promptId = options.resumeQueuedRun
+      ? options.resumeQueuedRun.promptId
+      : await promptAgentSession(
+        hostSessionId,
+        options.prompt,
+        createAgentModelConfig(options.modelId),
+        options.system,
+        options.images,
+        options.runIdentity,
+      );
+    if (options.resumeQueuedRun) {
+      if (!options.tools) throw new Error("queued-run recovery requires the original tool catalog");
+      await resumeQueuedAgentRun(hostSessionId, promptId, options.resumeQueuedRun.runId, options.tools);
+    }
     options.onPromptQueued?.(hostSessionId, promptId);
   } catch (error: unknown) {
     settleRejected(error instanceof Error ? error : new Error(String(error)));

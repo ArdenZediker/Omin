@@ -257,6 +257,24 @@ export async function configureAgentSessionTools(
   return result.tools;
 }
 
+export async function resumeQueuedAgentRun(
+  sessionId: AgentSessionId,
+  promptId: string,
+  runId: string,
+  tools: ChatToolParam[],
+): Promise<void> {
+  await requestAgentHost("session.resume-queued-run", {
+    sessionId,
+    promptId,
+    runId,
+    tools: tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? "",
+      parameters: tool.parameters ?? { type: "object", properties: {} },
+    })),
+  });
+}
+
 export async function promptAgentSession(
   sessionId: AgentSessionId,
   content: string,

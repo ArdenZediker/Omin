@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   readSqliteBackedJson: vi.fn(),
   readAgentEvents: vi.fn(),
   respondAgentHostClientToolCall: vi.fn(),
+  resumeQueuedAgentRun: vi.fn(),
   saveSqliteBackedValue: vi.fn(),
   startAgentHost: vi.fn(),
   steerAgentSession: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("./agentHostClient", () => ({
   promptAgentSession: mocks.promptAgentSession,
   readAgentEvents: mocks.readAgentEvents,
   respondAgentHostClientToolCall: mocks.respondAgentHostClientToolCall,
+  resumeQueuedAgentRun: mocks.resumeQueuedAgentRun,
   startAgentHost: mocks.startAgentHost,
   steerAgentSession: mocks.steerAgentSession,
   subscribeAgentHostClientToolCalls: mocks.subscribeAgentHostClientToolCalls,
@@ -155,6 +157,20 @@ describe("readAgentHostRunOutcome", () => {
 
     await expect(readAgentHostRunOutcome("omni-1", "run-1"))
       .resolves.toMatchObject({ status: "outcome_unknown" });
+  });
+
+  it("keeps an accepted unadmitted run queued and exposes its exact resume identity", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "agent/inbox/spliced", payload: {
+        target: "next-turn", start: 0, inserted: [{
+          id: "pending-prompt", content: "daily", config: { provider: "mock", model: "mock-model" },
+          run: { runId: "run-queued", source: "scheduled" },
+        }],
+      } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostRunOutcome("omni-1", "run-queued"))
+      .resolves.toEqual({ status: "queued", promptId: "pending-prompt", source: "scheduled" });
   });
 });
 
@@ -429,6 +445,54 @@ describe("runAgentHostTurn", () => {
         completedSeq: 4,
       },
     });
+  });
+
+  it("subscribes and restores tools before resuming without enqueuing a duplicate prompt", async () => {
+    let eventListener: ((message: unknown) => void) | undefined;
+    let clientToolListener: ((call: unknown) => void) | undefined;
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-session": { hostSessionId: "host-existing" } });
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.subscribeAgentHostClientToolCalls.mockImplementation(async (listener) => {
+      clientToolListener = listener;
+      return () => undefined;
+    });
+    mocks.resumeQueuedAgentRun.mockImplementation(async () => {
+      queueMicrotask(() => {
+        eventListener?.({ kind: "event", event: {
+          seq: 10, sessionId: "host-existing", at: 10, type: "assistant/message",
+          payload: { turn: 1, step: 1, message: {
+            id: "assistant-1", role: "assistant", createdAt: 10,
+            content: [{ type: "text", text: "resumed answer" }],
+          } },
+        } });
+        eventListener?.({ kind: "event", event: {
+          seq: 11, sessionId: "host-existing", at: 11, type: "turn/completed",
+          payload: { turn: 1, reason: { kind: "completed" } },
+        } });
+      });
+    });
+
+    const result = await runAgentHostTurn({
+      omniSessionId: "omni-session",
+      cwd: "D:/workspace",
+      history: [],
+      prompt: "already persisted",
+      modelId: "mock-model",
+      tools: [{ name: "read_file", description: "Read a file", parameters: {} }],
+      executeClientToolCall: vi.fn(async () => "ok"),
+      runIdentity: { runId: "run-1", source: "scheduled" },
+      resumeQueuedRun: { promptId: "prompt-1", runId: "run-1" },
+    });
+
+    expect(mocks.resumeQueuedAgentRun).toHaveBeenCalledWith("host-existing", "prompt-1", "run-1", [
+      expect.objectContaining({ name: "read_file" }),
+    ]);
+    expect(mocks.promptAgentSession).not.toHaveBeenCalled();
+    expect(result.content).toBe("resumed answer");
+    expect(clientToolListener).toBeTypeOf("function");
   });
 
   it("waits for idle and keeps a late steered turn in the same result", async () => {

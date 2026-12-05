@@ -46,6 +46,12 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.resume-queued-run";
+      params: { sessionId: AgentSessionId; promptId: string; runId: string; tools: NativeToolDescriptor[] };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "session.prompt" | "session.followup";
       params: {
         sessionId: AgentSessionId;

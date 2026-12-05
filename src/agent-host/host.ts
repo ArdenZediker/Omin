@@ -117,6 +117,26 @@ export class AgentHost {
         );
         return { tools: tools.schemas() };
       }
+      case "session.resume-queued-run": {
+        if (!this.toolConfigurator) {
+          throw new Error("tool configurator is not available in this Host");
+        }
+        this.trackSession(request.params.sessionId);
+        const events = await this.runtime.readEvents(request.params.sessionId);
+        const persistedTools = [...events].reverse().find((event) => event.type === "session/tools-configured");
+        const requestedTools = this.toolConfigurator.createTools(request.params.tools);
+        if (!persistedTools
+          || JSON.stringify(persistedTools.payload.tools) !== JSON.stringify(requestedTools.schemas())) {
+          throw new Error("queued run tool catalog differs from its persisted execution context");
+        }
+        await this.runtime.configureTools(request.params.sessionId, requestedTools);
+        await this.runtime.resumeQueuedRun(
+          request.params.sessionId,
+          request.params.promptId,
+          request.params.runId,
+        );
+        return {};
+      }
       case "session.prompt":
       case "session.followup": {
         this.trackSession(request.params.sessionId);

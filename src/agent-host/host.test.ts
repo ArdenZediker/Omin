@@ -3,8 +3,10 @@ import {
   AgentRuntime,
   AgentToolRegistry,
   InMemorySessionEventStore,
+  fingerprintAgentToolSchemas,
   type ModelProvider,
 } from "../agent-core";
+import { AgentInbox } from "../agent-core/inbox";
 import { AgentHost } from "./host";
 import { NativeToolController } from "./native-bridge";
 import type {
@@ -357,6 +359,43 @@ describe("AgentHost", () => {
       result: { tools: [] },
     });
   });
+
+  it("requires restored session tools before resuming an exact queued run", async () => {
+    const store = new InMemorySessionEventStore();
+    const initialRuntime = new AgentRuntime({ store, model: oneTurnModel("unused"), tools: new AgentToolRegistry() });
+    const sessionId = await initialRuntime.createSession({ cwd: "/workspace" });
+    await initialRuntime.configureTools(sessionId, new AgentToolRegistry());
+    const inbox = await AgentInbox.load(sessionId, store);
+    await inbox.append("next-turn", {
+      id: "queued-prompt", content: "resume me", config: { provider: "test", model: "test-model" },
+      toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+      run: { runId: "queued-run", source: "scheduled" },
+    });
+    await inbox.claim("next-turn");
+
+    const agentRuntime = new AgentRuntime({ store, model: oneTurnModel("resumed"), tools: new AgentToolRegistry() });
+    const configurator = new NativeToolController(new AgentToolRegistry());
+    const host = new AgentHost(agentRuntime, undefined, configurator);
+
+    await expect(host.handle(request("resume-before-config", {
+      command: "session.resume-queued-run",
+      params: { sessionId, promptId: "queued-prompt", runId: "queued-run", tools: [{
+        name: "read_file", description: "Read a file", parameters: {},
+      }] },
+    }))).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining("tool catalog") } });
+
+    await expect(host.handle(request("resume", {
+      command: "session.resume-queued-run",
+      params: { sessionId, promptId: "queued-prompt", runId: "queued-run", tools: [] },
+    }))).resolves.toMatchObject({ ok: true, result: {} });
+    await agentRuntime.whenIdle(sessionId);
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "user/message" && event.payload.message.id === "queued-prompt")).toHaveLength(1);
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { runId: "queued-run", status: "completed" },
+    });
+  });
+
 });
 
 describe("HostStdioServer", () => {
