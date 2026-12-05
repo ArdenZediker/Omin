@@ -591,6 +591,7 @@ pub fn run() {
             save_memory_storage_command,
             load_automation_storage_command,
             save_automation_storage_command,
+            compare_and_swap_schedule_storage,
             load_app_kv,
             save_app_kv,
             remove_app_kv,

@@ -545,6 +545,27 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     []
   );
 
+  const createDetachedSession = useCallback(
+    (projectId: string, title: string) => {
+      const session: ChatSession = {
+        ...createChatSession([], projectId),
+        title,
+      };
+      ownedSessionIdsRef.current.add(session.id);
+      const nextSessions = [session, ...chatSessionsRef.current];
+      chatSessionsRef.current = nextSessions;
+      setChatSessions((current) => {
+        const next = current.some((entry) => entry.id === session.id)
+          ? current
+          : [session, ...current];
+        chatSessionsRef.current = next;
+        return next;
+      });
+      return session;
+    },
+    [],
+  );
+
   const bindChatSessionExpert = useCallback((sessionId: string, expertBinding: NonNullable<ChatSession["expertBinding"]>) => {
     const now = Date.now();
     setChatSessions((sessions) => {
@@ -1164,6 +1185,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     commitConversationContext,
     createCustomProjectProfile,
     createSessionFromMessages,
+    createDetachedSession,
     deleteChatSession,
     deleteChatSessions,
     getChatSessionById,
