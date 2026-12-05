@@ -224,12 +224,14 @@ export class AgentRuntime {
         options.reason ?? "agent inbox cleared",
         "AbortError",
       ));
+      await this.settleCancelledRuns(sessionId, removed, options.reason ?? "agent inbox cleared");
     }
     state.controller?.abort(options.reason ?? "cancelled by caller");
   }
 
   async removePending(sessionId: AgentSessionId, promptId: string): Promise<boolean> {
     const state = await this.requireState(sessionId);
+    const prompt = state.inbox.findPrompt(promptId);
     const removed = await state.inbox.remove("next-step", promptId)
       || await state.inbox.remove("next-turn", promptId);
     if (removed) {
@@ -238,6 +240,7 @@ export class AgentRuntime {
         state.waiters.delete(promptId);
         waiter.reject(new DOMException("agent prompt removed", "AbortError"));
       }
+      if (prompt) await this.settleCancelledRuns(sessionId, [prompt], "agent prompt removed before execution");
     }
     return removed;
   }
@@ -428,6 +431,7 @@ export class AgentRuntime {
         signal.throwIfAborted();
         const stepPrompts = await state.inbox.claim(target);
         claimed.push(...stepPrompts);
+        signal.throwIfAborted();
         // A step after a tool call has no new inbox input: its next model
         // request is driven by the durable tool/result messages. Only an
         // empty *opening* batch means there is no turn work to start.
@@ -606,7 +610,13 @@ export class AgentRuntime {
       const recoverable = state.discardClaimed
         ? []
         : claimed.slice(admittedPrompts);
-      if (recoverable.length > 0) {
+      if (state.discardClaimed && claimed.length > admittedPrompts) {
+        await this.settleCancelledRuns(
+          state.sessionId,
+          claimed.slice(admittedPrompts),
+          turnReason.kind === "aborted" ? turnReason.message ?? "cancelled before execution" : "cancelled before execution",
+        );
+      } else if (recoverable.length > 0) {
         await this.restoreClaimedPrompts(state, recoverable);
       }
     }
@@ -653,6 +663,25 @@ export class AgentRuntime {
       prompts,
       new Error("agent turn failed before the prompt was admitted"),
     );
+  }
+
+  private async settleCancelledRuns(
+    sessionId: AgentSessionId,
+    prompts: readonly AgentPrompt[],
+    message: string,
+  ): Promise<void> {
+    for (const prompt of prompts) {
+      if (!prompt.run) continue;
+      await this.appendEvent(sessionId, {
+        type: "run/settled",
+        payload: {
+          runId: prompt.run.runId,
+          promptId: prompt.id,
+          status: "cancelled",
+          reason: { kind: "aborted", message },
+        },
+      });
+    }
   }
 
   private async collectModelResponse(options: {
@@ -979,6 +1008,7 @@ export class AgentRuntime {
     const acceptedRuns = new Map<string, AgentRunIdentity>();
     const startedRunInputs = new Set<string>();
     const settledRunIds = new Set<string>();
+    const cancelledPromptIds = new Set<string>();
     const admittedPromptTurns = new Map<string, number>();
     const completedTurnReasons = new Map<number, AgentTurnEndReason>();
     const unknownSideEffectTurns = new Set<number>();
@@ -999,6 +1029,12 @@ export class AgentRuntime {
           for (const prompt of event.payload.inserted) {
             if (prompt.run) acceptedRuns.set(prompt.id, prompt.run);
           }
+          if (event.payload.outcome === "cancelled") {
+            for (const promptId of event.payload.removedPromptIds ?? []) cancelledPromptIds.add(promptId);
+          }
+          break;
+        case "agent/inbox/cleared":
+          for (const promptId of event.payload.promptIds ?? []) cancelledPromptIds.add(promptId);
           break;
         case "run/started":
           startedRunInputs.add(event.payload.promptId);
@@ -1073,6 +1109,22 @@ export class AgentRuntime {
         payload: { turn, reason },
       });
       completedTurnReasons.set(turn, reason);
+    }
+    for (const promptId of cancelledPromptIds) {
+      if (settledRunIds.has(promptId)) continue;
+      if (admittedPromptTurns.has(promptId)) continue;
+      const accepted = acceptedRuns.get(promptId);
+      if (!accepted) continue;
+      await this.appendEvent(sessionId, {
+        type: "run/settled",
+        payload: {
+          runId: accepted.runId,
+          promptId,
+          status: "cancelled",
+          reason: { kind: "aborted", message: "输入在执行前被取消" },
+        },
+      });
+      settledRunIds.add(promptId);
     }
     for (const [promptId, turn] of admittedPromptTurns) {
       if (settledRunIds.has(promptId)) continue;

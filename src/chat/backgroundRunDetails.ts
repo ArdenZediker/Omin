@@ -88,6 +88,18 @@ export function projectBackgroundRunDetail(
   const sessionEvents = record.hostInput ? events.filter((event) => event.sessionId === record.hostInput?.sessionId) : events;
   const turn = findBackgroundDispatchTurn(sessionEvents, record.hostInput);
   if (turn === undefined) {
+    const run = findAgentRun(sessionEvents, record.runId);
+    if (run) {
+      const status = eventStatus(record, sessionEvents);
+      return {
+        ...emptyDetail(record, status),
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt,
+        durationMs: run.startedAt === null || run.finishedAt === null
+          ? null
+          : Math.max(0, run.finishedAt - run.startedAt),
+      };
+    }
     const status = TERMINAL_STATUSES.has(record.status) ? record.status : hostRunning ? "queued" : record.hostInput ? "outcome_unknown" : record.status;
     return emptyDetail(record, status);
   }

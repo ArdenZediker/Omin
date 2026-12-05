@@ -72,6 +72,24 @@ describe("projectBackgroundRunDetail", () => {
       .toMatchObject({ status: "outcome_unknown", finishedAt: 2_100 });
   });
 
+  it("projects a pre-turn cancellation without inventing a turn", () => {
+    const events: AgentEvent[] = [
+      event("agent/inbox/spliced", 1_000, {
+        target: "next-turn", start: 0, inserted: [{
+          id: "dispatch", content: "secret", config: { provider: "mock", model: "mock" },
+          run: { runId: "run-1", source: "subagent", parentRunId: "parent-run" },
+        }],
+      }),
+      event("agent/inbox/cleared", 1_100, { promptIds: ["dispatch"] }),
+      event("run/settled", 1_200, {
+        runId: "run-1", promptId: "dispatch", status: "cancelled",
+        reason: { kind: "aborted", message: "cancelled before turn" },
+      }),
+    ];
+    const detail = projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "dispatch" } }, events, false);
+    expect(detail).toMatchObject({ status: "interrupted", startedAt: null, finishedAt: 1_200, turns: 0 });
+  });
+
   it("only includes the dispatch turn and marks a dead running Host outcome unknown", () => {
     const events: AgentEvent[] = [
       event("turn/started", 1_000, { turn: 1 }),

@@ -145,6 +145,27 @@ describe("AgentRuntime", () => {
     expect(recovered.filter((event) => event.type === "tool/call")).toHaveLength(1);
   });
 
+  it("settles a queued run as cancelled when its inbox is cleared before admission", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    await store.append(sessionId, { type: "agent/inbox/spliced", payload: {
+      target: "next-turn", start: 0, inserted: [{ id: "queued-prompt", content: "run", config: MODEL,
+        run: { runId: "queued-run", source: "scheduled" } }],
+    } });
+    await store.append(sessionId, { type: "agent/inbox/cleared", payload: { promptIds: ["queued-prompt"] } });
+
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const recovered = await resumed.readEvents(sessionId);
+    expect(recovered.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: {
+        runId: "queued-run", promptId: "queued-prompt", status: "cancelled",
+        reason: { kind: "aborted", message: "输入在执行前被取消" },
+      },
+    });
+    expect(recovered.some((event) => event.type === "turn/started")).toBe(false);
+  });
+
   it("waits for the client answer in the same turn and dispatches no mixed batch tools", async () => {
     const store = new InMemorySessionEventStore();
     const questions = createClarificationStore();
@@ -585,7 +606,10 @@ describe("AgentRuntime", () => {
     const sessionId = await runtime.createSession({ cwd: "/workspace" });
     const active = runtime.prompt(sessionId, "long task", { model: MODEL });
     await started.promise;
-    const queued = runtime.prompt(sessionId, "later", { model: MODEL });
+    const queued = runtime.prompt(sessionId, "later", {
+      model: MODEL,
+      run: { runId: "queued-run", source: "scheduled" },
+    });
 
     await runtime.cancel(sessionId, { reason: "stop requested" });
 
@@ -596,6 +620,8 @@ describe("AgentRuntime", () => {
     await runtime.whenIdle(sessionId);
     expect((await store.read(sessionId)).filter((event) => event.type === "turn/started"))
       .toHaveLength(1);
+    expect((await store.read(sessionId)).find((event) => event.type === "run/settled"))
+      .toMatchObject({ payload: { runId: "queued-run", status: "cancelled" } });
   });
 
   it("restores claimed prompts to the front after a model failure", async () => {

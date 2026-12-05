@@ -53,7 +53,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
       };
       run.promptId = event.payload.promptId;
       run.startedAt ??= event.at;
-      run.turn = event.payload.turn;
+      run.turn = event.payload.turn ?? null;
       run.status = "running";
       runs.set(run.runId, run);
       continue;
@@ -82,7 +82,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
         status: "queued" as const,
       };
       run.promptId = event.payload.promptId;
-      run.turn = event.payload.turn;
+      run.turn = event.payload.turn ?? null;
       run.finishedAt = event.at;
       run.reason = event.payload.reason;
       run.status = event.payload.status;

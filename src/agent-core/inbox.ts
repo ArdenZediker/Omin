@@ -9,6 +9,7 @@ type InboxSplice = {
   target: AgentInboxTarget;
   start: number;
   removedCount?: number;
+  removedPromptIds?: string[];
   inserted: AgentPrompt[];
   outcome?: "claimed" | "cancelled";
 };
@@ -63,6 +64,12 @@ export class AgentInbox {
 
   get hasPending(): boolean {
     return this.nextTurn.length > 0 || this.nextStep.length > 0;
+  }
+
+  findPrompt(promptId: string): AgentPrompt | null {
+    return this.state["next-step"].find((prompt) => prompt.id === promptId)
+      ?? this.state["next-turn"].find((prompt) => prompt.id === promptId)
+      ?? null;
   }
 
   admit(promptId: string): void {
@@ -132,9 +139,10 @@ export class AgentInbox {
   clear(): Promise<AgentPrompt[]> {
     return this.serialize(async () => {
       const prompts = [...this.state["next-step"], ...this.state["next-turn"]];
+      const promptIds = [...new Set([...prompts, ...this.claimed.values()].map((prompt) => prompt.id))];
       await this.store.append<"agent/inbox/cleared">(this.sessionId, {
         type: "agent/inbox/cleared",
-        payload: {},
+        payload: { promptIds },
       });
       this.applyClear();
       return prompts;
@@ -169,6 +177,7 @@ export class AgentInbox {
       target,
       start,
       ...(removedCount === 0 ? {} : { removedCount }),
+      ...(outcome === "cancelled" ? { removedPromptIds: inbox.slice(start, start + removedCount).map((prompt) => prompt.id) } : {}),
       inserted,
       ...(outcome === undefined ? {} : { outcome }),
     };

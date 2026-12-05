@@ -47,10 +47,12 @@ export type AgentEvent =
       target: "next-turn" | "next-step";
       start: number;
       removedCount?: number;
+      /** Prompt identities removed by an explicit cancellation. Older logs omit this receipt. */
+      removedPromptIds?: string[];
       inserted: AgentPrompt[];
       outcome?: "claimed" | "cancelled";
     }>
-  | AgentEventBase<"agent/inbox/cleared", Record<string, never>>
+  | AgentEventBase<"agent/inbox/cleared", { promptIds?: string[] }>
   | AgentEventBase<"agent/inbox/recovered", {
       /** Reinsert these unadmitted claims in their original order. */
       promptIds: string[];
@@ -62,7 +64,7 @@ export type AgentEvent =
   | AgentEventBase<"run/settled", {
       runId: string;
       promptId: string;
-      turn: number;
+      turn?: number;
       status: "completed" | "failed" | "cancelled" | "outcome_unknown";
       reason: AgentTurnEndReason;
     }>
