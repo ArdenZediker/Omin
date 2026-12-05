@@ -16,6 +16,7 @@ import type {
 } from "../agent-host/protocol";
 import { modelRegistry } from "../adapters/registry";
 import type { ChatToolParam } from "../adapters/types";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 export const AGENT_HOST_EVENT = "omni-agent-event";
 export const AGENT_HOST_STATUS_EVENT = "omni-agent-host-status";
@@ -93,6 +94,7 @@ export type AgentHostScheduleWake = Extract<HostNotification, { kind: "schedule.
     scheduledAt: number;
     slotKey: string;
     taskFingerprint: string;
+    taskSnapshot: import("../chat/types").ScheduledTaskRecord;
     claimId: string;
     claimedAt: number;
     status: "claimed";
@@ -108,6 +110,9 @@ export async function subscribeAgentHostScheduleDue(
     if (wake && typeof wake.taskId === "string"
       && Number.isFinite(wake.scheduledAt) && typeof wake.slotKey === "string"
       && typeof wake.taskFingerprint === "string"
+      && wake.taskSnapshot?.id === wake.taskId
+      && wake.taskSnapshot.enabled === true
+      && scheduledTaskFingerprint(wake.taskSnapshot) === wake.taskFingerprint
       && wake.claim?.hostReserved === true
       && wake.claim.version === 1
       && wake.claim.status === "claimed"
@@ -115,6 +120,8 @@ export async function subscribeAgentHostScheduleDue(
       && wake.claim.scheduledAt === wake.scheduledAt
       && wake.claim.slotKey === wake.slotKey
       && wake.claim.taskFingerprint === wake.taskFingerprint
+      && wake.claim.taskSnapshot?.id === wake.taskSnapshot.id
+      && scheduledTaskFingerprint(wake.claim.taskSnapshot) === wake.taskFingerprint
       && typeof wake.claim.claimId === "string"
       && Number.isFinite(wake.claim.claimedAt)) {
       listener(wake);

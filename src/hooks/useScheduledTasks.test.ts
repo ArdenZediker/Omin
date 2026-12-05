@@ -13,8 +13,9 @@ const host = vi.hoisted(() => ({
   sync: vi.fn(async (_tasks: unknown[]) => undefined),
   listenDue: vi.fn(async (_listener: (wake: {
     taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
+    taskSnapshot: ScheduledTaskRecord;
     claim: { version: 1; taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
-      claimId: string; claimedAt: number; status: "claimed"; hostReserved: true };
+      taskSnapshot: ScheduledTaskRecord; claimId: string; claimedAt: number; status: "claimed"; hostReserved: true };
   }) => void) => () => {}),
   listenStatus: vi.fn(async (_listener: (status: { running: boolean }) => void) => () => {}),
 }));
@@ -574,15 +575,17 @@ describe("scheduled reminder lifecycle", () => {
       const taskFingerprint = scheduledTaskFingerprint(scheduled);
       const notice = {
         taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01", taskFingerprint,
+        taskSnapshot: scheduled,
         claim: {
           version: 1 as const, taskId: task.id, scheduledAt: dueAt, slotKey: "2026-10-25T12:01",
-          taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed" as const, hostReserved: true as const,
+          taskFingerprint, taskSnapshot: scheduled, claimId: "host-claim", claimedAt: dueAt,
+          status: "claimed" as const, hostReserved: true as const,
         },
       };
       data.set(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(task.id)}`, JSON.stringify({
         version: 1, taskId: task.id, scheduledAt: dueAt, slotKey: notice.slotKey,
         taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed",
-        hostReserved: true,
+        hostReserved: true, taskSnapshot: scheduled,
       }));
       notifyDue(notice);
       notifyDue(notice);

@@ -8,6 +8,7 @@ export type ScheduledTaskWake = {
   scheduledAt: number;
   slotKey: string;
   taskFingerprint: string;
+  taskSnapshot: ScheduledTaskRecord;
 };
 
 export interface ScheduleHostClock {
@@ -59,12 +60,18 @@ export class ScheduledTaskHostController {
       }
     }
     await this.updatePending((records) => {
-      const retained = records.filter((receipt) => {
+      const retained = records.flatMap((receipt) => {
         const task = incoming.get(receipt.wake.taskId);
-        return !!task && task.enabled && scheduledTaskFingerprint(task) === receipt.fingerprint
-          && (task.lastRunAt ?? -Infinity) < receipt.wake.scheduledAt;
+        if (!task || !task.enabled || scheduledTaskFingerprint(task) !== receipt.fingerprint
+          || (task.lastRunAt ?? -Infinity) >= receipt.wake.scheduledAt) return [];
+        return [{
+          ...receipt,
+          wake: receipt.wake.taskSnapshot
+            ? receipt.wake
+            : { ...receipt.wake, taskSnapshot: snapshotTask(task) },
+        }];
       });
-      return retained.length === records.length ? records : retained;
+      return JSON.stringify(retained) === JSON.stringify(records) ? records : retained;
     });
     for (const receipt of this.pending) {
       const task = incoming.get(receipt.wake.taskId);
@@ -103,7 +110,12 @@ export class ScheduledTaskHostController {
     const entry: ScheduledTimer = {
       fingerprint: scheduledTaskFingerprint(task),
       timer: undefined,
-      wake: { taskId: task.id, ...wake, taskFingerprint: scheduledTaskFingerprint(task) },
+      wake: {
+        taskId: task.id,
+        ...wake,
+        taskFingerprint: scheduledTaskFingerprint(task),
+        taskSnapshot: snapshotTask(task),
+      },
     };
     const delay = Math.max(1, Math.min(MAX_TIMEOUT_MS, wake.scheduledAt - now));
     entry.timer = this.clock.setTimeout(() => this.fire(task.id, entry), delay);
@@ -111,10 +123,13 @@ export class ScheduledTaskHostController {
   }
 
   private armReceipt(receipt: PendingScheduleWake): void {
+    if (!receipt.wake.taskSnapshot) {
+      throw new Error("持久化定时唤醒缺少任务快照");
+    }
     const entry: ScheduledTimer = {
       fingerprint: receipt.fingerprint,
       timer: undefined,
-      wake: receipt.wake,
+      wake: receipt.wake as ScheduledTaskWake,
     };
     entry.timer = this.clock.setTimeout(() => this.fire(entry.wake.taskId, entry), 1);
     this.timers.set(entry.wake.taskId, entry);
@@ -165,4 +180,8 @@ export class ScheduledTaskHostController {
     this.pendingWrites = update;
     return update;
   }
+}
+
+function snapshotTask(task: ScheduledTaskRecord): ScheduledTaskRecord {
+  return JSON.parse(JSON.stringify(task)) as ScheduledTaskRecord;
 }

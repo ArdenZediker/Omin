@@ -399,8 +399,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         try { deliver = deliveryFor(task, current.current.desktopActions); }
         catch (error) { report({ taskId: task.id, code: "unavailable", message: errorText(error) }); return; }
         const latest = current.current.scheduledTasks.find((item) => item.id === task.id);
-        if (!latest?.enabled || latest.cron !== task.cron || latest.target !== task.target
-          || latest.sessionId !== task.sessionId || latest.prompt !== task.prompt) return;
+        if (!latest?.enabled || scheduledTaskFingerprint(latest) !== scheduledTaskFingerprint(task)) return;
         if ("__TAURI_INTERNALS__" in window && !hostReservationRecord && !retryClaimId) return;
         let result;
         try {
@@ -417,8 +416,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         let summary: string | undefined;
         let status: "delivered" | "unknown" = "unknown";
         let message: string | undefined;
-        if (!owns() || !stillCurrent?.enabled || stillCurrent.cron !== task.cron
-          || stillCurrent.target !== task.target || stillCurrent.sessionId !== task.sessionId || stillCurrent.prompt !== task.prompt) {
+        if (!owns() || !stillCurrent?.enabled
+          || scheduledTaskFingerprint(stillCurrent) !== scheduledTaskFingerprint(task)) {
           message = "认领后窗口退出或提醒已修改，未继续投递；可手动再提醒。";
         } else {
           try {
@@ -606,11 +605,15 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       void (async () => {
         register(await subscribeAgentHostScheduleDue((wake: AgentHostScheduleWake) => {
           if (!owns()) return;
-          const task = current.current.scheduledTasks.find((item) => item.id === wake.taskId && item.enabled);
-          if (!task) return;
+          const currentTask = current.current.scheduledTasks.find((item) => item.id === wake.taskId && item.enabled);
+          const task = wake.taskSnapshot;
+          if (!currentTask || !task || !task.enabled
+            || scheduledTaskFingerprint(currentTask) !== wake.taskFingerprint
+            || scheduledTaskFingerprint(task) !== wake.taskFingerprint) return;
           const claim = wake.claim as ScheduleDeliveryRecord;
           if (claim.taskFingerprint !== wake.taskFingerprint || claim.slotKey !== wake.slotKey
-            || claim.scheduledAt !== wake.scheduledAt) return;
+            || claim.scheduledAt !== wake.scheduledAt
+            || !claim.taskSnapshot || scheduledTaskFingerprint(claim.taskSnapshot) !== wake.taskFingerprint) return;
           void attempt(task, undefined, claim);
         }));
         if (cancelled) return;

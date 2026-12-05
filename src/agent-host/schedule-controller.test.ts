@@ -26,6 +26,7 @@ describe("ScheduledTaskHostController", () => {
     expect(wakes).toEqual([{
       taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
       taskFingerprint: scheduledTaskFingerprint(task()),
+      taskSnapshot: task(),
     }]);
     vi.setSystemTime(base + 1);
     await controller.sync([task({ lastRunAt: base })]);
@@ -64,6 +65,7 @@ describe("ScheduledTaskHostController", () => {
     expect(publish).toHaveBeenCalledExactlyOnceWith({
       taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
       taskFingerprint: scheduledTaskFingerprint(task()),
+      taskSnapshot: task(),
     });
     await controller.sync([task()]);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -98,12 +100,35 @@ describe("ScheduledTaskHostController", () => {
     expect(resumedWakes).toEqual([{
       taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
       taskFingerprint: scheduledTaskFingerprint(task()),
+      taskSnapshot: task(),
     }]);
     expect(persisted).toHaveLength(1);
 
     await resumed.sync([task({ lastRunAt: base })]);
     expect(persisted).toHaveLength(0);
     resumed.dispose();
+  });
+
+  it("upgrades legacy wake receipts with the exact matching task snapshot before replay", async () => {
+    vi.setSystemTime(base + 1);
+    const legacyWake = {
+      taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()),
+    };
+    let persisted: PendingScheduleWake[] = [{ wake: legacyWake, fingerprint: legacyWake.taskFingerprint }];
+    const store: ScheduleWakeStore = {
+      async load() { return persisted; },
+      async save(records) { persisted = [...records]; },
+    };
+    const publish = vi.fn();
+    const controller = new ScheduledTaskHostController(publish, undefined, store);
+
+    await controller.sync([task()]);
+    expect(persisted[0]?.wake.taskSnapshot).toEqual(task());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(publish).toHaveBeenCalledWith({ ...legacyWake, taskSnapshot: task() });
+
+    controller.dispose();
   });
 
   it("discards the persisted wake when the task was edited or disabled", async () => {

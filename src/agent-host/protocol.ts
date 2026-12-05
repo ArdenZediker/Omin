@@ -192,6 +192,7 @@ export type HostNotification = {
   scheduledAt: number;
   slotKey: string;
   taskFingerprint: string;
+  taskSnapshot: ScheduledTaskRecord;
 };
 
 export type HostServerMessage = HostResponse | HostNotification;

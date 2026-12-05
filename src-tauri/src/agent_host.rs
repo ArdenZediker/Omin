@@ -479,6 +479,14 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, mut message
                     .get("taskFingerprint")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "定时唤醒缺少任务指纹".to_string())?;
+                let task_snapshot = message
+                    .get("taskSnapshot")
+                    .filter(|snapshot| snapshot.get("id").and_then(Value::as_str) == Some(task_id))
+                    .filter(|snapshot| {
+                        snapshot.get("enabled").and_then(Value::as_bool) == Some(true)
+                    })
+                    .cloned()
+                    .ok_or_else(|| "定时唤醒缺少匹配的冻结任务快照".to_string())?;
                 let _operation = crate::database::maintenance::operation()?;
                 let mut connection = crate::open_sqlite_connection(app)?;
                 let claim_id = uuid::Uuid::new_v4().to_string();
@@ -488,6 +496,7 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, mut message
                     scheduled_at,
                     slot_key,
                     task_fingerprint,
+                    &task_snapshot,
                     SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map_err(|error| error.to_string())?

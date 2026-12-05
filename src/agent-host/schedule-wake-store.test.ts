@@ -43,4 +43,21 @@ describe("FileScheduleWakeStore", () => {
     await store.save([{ wake: { taskId: "task", scheduledAt: Number.NaN, slotKey: "bad", taskFingerprint: "task-fp" }, fingerprint: "fp" }]);
     await expect(store.load()).rejects.toThrow("定时唤醒记录损坏");
   });
+
+  it("rejects a frozen task snapshot that does not match the wake identity", async () => {
+    const { store } = await createStore();
+    const taskSnapshot = {
+      id: "another-task", title: "任务", prompt: "执行", cron: "0 9 * * *",
+      target: "desktop" as const, enabled: true, createdAt: 1, updatedAt: 1,
+    };
+    await store.save([{
+      wake: {
+        taskId: "task", scheduledAt: 1_800_000_000_000, slotKey: "2027-01-15T09:00",
+        taskFingerprint: "task-fingerprint", taskSnapshot,
+      },
+      fingerprint: "task-fingerprint",
+    }]);
+
+    await expect(store.load()).rejects.toThrow("定时任务快照损坏");
+  });
 });

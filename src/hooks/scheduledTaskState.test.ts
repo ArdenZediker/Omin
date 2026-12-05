@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createScheduleHistoryStore, createScheduleStateStore, SCHEDULE_STATE_PREFIX, type ScheduleHistoryEntry, type ScheduleKvStorage } from "./scheduledTaskState";
+import type { ScheduledTaskRecord } from "../chat/types";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 function fixture() {
   const data = new Map<string, string>();
@@ -76,6 +78,10 @@ describe("durable schedule claim", () => {
   it("accepts a Rust-reserved claim exactly once without changing its run identity", async () => {
     const { data, store } = fixture();
     const key = SCHEDULE_STATE_PREFIX + encodeURIComponent("one");
+    const taskSnapshot: ScheduledTaskRecord = {
+      id: "one", title: "任务", prompt: "执行", cron: "0 9 * * *",
+      target: "desktop", enabled: true, createdAt: 0, updatedAt: 0,
+    };
     const reservation = {
       version: 1 as const,
       taskId: "one",
@@ -84,7 +90,8 @@ describe("durable schedule claim", () => {
       claimedAt: 2_000,
       status: "claimed" as const,
       hostReserved: true as const,
-      taskFingerprint: "fingerprint",
+      taskFingerprint: scheduledTaskFingerprint(taskSnapshot),
+      taskSnapshot,
     };
     data.set(key, JSON.stringify(reservation));
 
@@ -93,7 +100,24 @@ describe("durable schedule claim", () => {
     expect(accepted).toMatchObject({ claimId: "host-reserved-run", status: "claimed" });
     expect(accepted).not.toHaveProperty("hostReserved");
     expect(accepted).not.toHaveProperty("taskFingerprint");
+    expect(accepted).not.toHaveProperty("taskSnapshot");
     expect(await store.acceptHostReservation(reservation)).toBeNull();
+  });
+
+  it("fails closed when a persisted Host snapshot does not match its task fingerprint", async () => {
+    const { data, store, storage } = fixture();
+    const key = SCHEDULE_STATE_PREFIX + encodeURIComponent("one");
+    const taskSnapshot: ScheduledTaskRecord = {
+      id: "one", title: "任务", prompt: "执行", cron: "0 9 * * *",
+      target: "desktop", enabled: true, createdAt: 0, updatedAt: 0,
+    };
+    data.set(key, JSON.stringify({
+      version: 1, taskId: "one", ...slot, claimId: "host-claim", claimedAt: 2_000,
+      status: "claimed", hostReserved: true, taskFingerprint: "wrong-fingerprint", taskSnapshot,
+    }));
+
+    await expect(store.load("one")).rejects.toThrow("提醒投递记录损坏");
+    expect(storage.write).not.toHaveBeenCalled();
   });
 
   it("a successful reminder cannot be manually retried by mistake", async () => {

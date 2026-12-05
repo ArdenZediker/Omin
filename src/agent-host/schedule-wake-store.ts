@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ScheduledTaskWake } from "./schedule-controller";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
+import type { ScheduledTaskRecord } from "../chat/types";
 
 export type PendingScheduleWake = {
-  wake: ScheduledTaskWake;
+  wake: Omit<ScheduledTaskWake, "taskSnapshot"> & { taskSnapshot?: ScheduledTaskRecord };
   fingerprint: string;
 };
 
@@ -67,7 +69,34 @@ function decodePendingWake(value: unknown): PendingScheduleWake {
     || typeof record.fingerprint !== "string" || !record.fingerprint) {
     throw new Error("Agent Host 定时唤醒记录损坏");
   }
+  if (wake.taskFingerprint !== record.fingerprint) throw new Error("Agent Host 定时唤醒记录损坏");
+  if (wake.taskSnapshot !== undefined
+    && (!isScheduledTaskSnapshot(wake.taskSnapshot) || wake.taskSnapshot.id !== wake.taskId
+      || wake.taskSnapshot.enabled !== true
+      || scheduledTaskFingerprint(wake.taskSnapshot) !== record.fingerprint)) {
+    throw new Error("Agent Host 定时任务快照损坏");
+  }
   return { wake: wake as ScheduledTaskWake, fingerprint: record.fingerprint };
+}
+
+function isScheduledTaskSnapshot(value: unknown): value is ScheduledTaskRecord {
+  if (!value || typeof value !== "object") return false;
+  const task = value as Partial<ScheduledTaskRecord>;
+  return typeof task.id === "string" && task.id.length > 0
+    && typeof task.title === "string" && typeof task.prompt === "string" && typeof task.cron === "string"
+    && (task.target === "desktop" || task.target === "notification" || task.target === "session")
+    && typeof task.enabled === "boolean"
+    && typeof task.createdAt === "number" && Number.isFinite(task.createdAt)
+    && typeof task.updatedAt === "number" && Number.isFinite(task.updatedAt)
+    && (task.sessionId === undefined || task.sessionId === null || typeof task.sessionId === "string")
+    && (task.skillIds === undefined || (Array.isArray(task.skillIds) && task.skillIds.every((id) => typeof id === "string")))
+    && (task.connectorIds === undefined || (Array.isArray(task.connectorIds) && task.connectorIds.every((id) => typeof id === "string")))
+    && (task.knowledgeCollectionId === undefined || task.knowledgeCollectionId === null || typeof task.knowledgeCollectionId === "string")
+    && (task.knowledgeCollectionName === undefined || task.knowledgeCollectionName === null || typeof task.knowledgeCollectionName === "string")
+    && (task.expertId === undefined || task.expertId === null || typeof task.expertId === "string")
+    && (task.expertName === undefined || task.expertName === null || typeof task.expertName === "string")
+    && (task.expiresAt === undefined || task.expiresAt === null || (typeof task.expiresAt === "number" && Number.isFinite(task.expiresAt)))
+    && (task.lastRunAt === undefined || task.lastRunAt === null || (typeof task.lastRunAt === "number" && Number.isFinite(task.lastRunAt)));
 }
 
 function isMissingFile(error: unknown): boolean {

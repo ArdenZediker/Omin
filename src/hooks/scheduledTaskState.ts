@@ -1,5 +1,7 @@
 import { compareAndSwapScheduleStorage, loadAppKvEntries, removeAppKvEntry, saveAppKvEntry } from "../app/sqliteStorage";
 import type { ScheduleOccurrence } from "../chat/scheduledTaskCron";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
+import type { ScheduledTaskRecord } from "../chat/types";
 
 export type ScheduleDeliveryStatus = "claimed" | "delivered" | "failed" | "unknown";
 export type ScheduleRecoveryAudit = {
@@ -30,6 +32,8 @@ export type ScheduleDeliveryRecord = ScheduleOccurrence & {
   /** Rust SQLite CAS created this claim; the UI has not yet accepted dispatch ownership. */
   hostReserved?: boolean;
   taskFingerprint?: string;
+  /** Frozen configuration used only while the Host reservation is awaiting UI acceptance. */
+  taskSnapshot?: ScheduledTaskRecord;
   recovery?: ScheduleRecoveryAudit;
 };
 export type ScheduleKvStorage = {
@@ -65,6 +69,11 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
     || (value.sessionId !== undefined && typeof value.sessionId !== "string")
     || (value.hostReserved !== undefined && typeof value.hostReserved !== "boolean")
     || (value.taskFingerprint !== undefined && typeof value.taskFingerprint !== "string")
+    || (value.taskSnapshot !== undefined && (!isScheduledTaskSnapshot(value.taskSnapshot)
+      || value.taskSnapshot.id !== taskId
+      || value.taskSnapshot.enabled !== true
+      || !value.taskFingerprint
+      || scheduledTaskFingerprint(value.taskSnapshot) !== value.taskFingerprint))
     || (value.recovery !== undefined && !isValidRecoveryAudit(value.recovery))) {
     throw new Error("提醒投递记录损坏，已停止自动投递以避免重复提醒");
   }
@@ -146,7 +155,12 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
       if (!record.hostReserved) return Promise.resolve(null);
       return updateActiveClaim(record, (current) => {
         if (!current.hostReserved || current.taskFingerprint !== record.taskFingerprint) return null;
-        const { hostReserved: _hostReserved, taskFingerprint: _taskFingerprint, ...accepted } = current;
+        const {
+          hostReserved: _hostReserved,
+          taskFingerprint: _taskFingerprint,
+          taskSnapshot: _taskSnapshot,
+          ...accepted
+        } = current;
         return accepted;
       });
     },
@@ -185,6 +199,26 @@ export const scheduleStateStore = createScheduleStateStore({
     return true;
   },
 });
+
+function isScheduledTaskSnapshot(value: unknown): value is ScheduledTaskRecord {
+  if (!value || typeof value !== "object") return false;
+  const task = value as Partial<ScheduledTaskRecord>;
+  return typeof task.id === "string" && task.id.length > 0
+    && typeof task.title === "string" && typeof task.prompt === "string" && typeof task.cron === "string"
+    && (task.target === "desktop" || task.target === "notification" || task.target === "session")
+    && typeof task.enabled === "boolean"
+    && typeof task.createdAt === "number" && Number.isFinite(task.createdAt)
+    && typeof task.updatedAt === "number" && Number.isFinite(task.updatedAt)
+    && (task.sessionId === undefined || task.sessionId === null || typeof task.sessionId === "string")
+    && (task.skillIds === undefined || (Array.isArray(task.skillIds) && task.skillIds.every((id) => typeof id === "string")))
+    && (task.connectorIds === undefined || (Array.isArray(task.connectorIds) && task.connectorIds.every((id) => typeof id === "string")))
+    && (task.knowledgeCollectionId === undefined || task.knowledgeCollectionId === null || typeof task.knowledgeCollectionId === "string")
+    && (task.knowledgeCollectionName === undefined || task.knowledgeCollectionName === null || typeof task.knowledgeCollectionName === "string")
+    && (task.expertId === undefined || task.expertId === null || typeof task.expertId === "string")
+    && (task.expertName === undefined || task.expertName === null || typeof task.expertName === "string")
+    && (task.expiresAt === undefined || task.expiresAt === null || (typeof task.expiresAt === "number" && Number.isFinite(task.expiresAt)))
+    && (task.lastRunAt === undefined || task.lastRunAt === null || (typeof task.lastRunAt === "number" && Number.isFinite(task.lastRunAt)));
+}
 
 export type ScheduleHistoryEntry = {
   version: 1;

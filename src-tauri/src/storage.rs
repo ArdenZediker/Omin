@@ -433,12 +433,15 @@ pub(crate) fn claim_schedule_delivery_kv(
     scheduled_at: i64,
     slot_key: &str,
     task_fingerprint: &str,
+    task_snapshot: &JsonValue,
     claimed_at: i64,
     claim_id: &str,
 ) -> Result<Option<String>, String> {
     if task_id.trim().is_empty()
         || claim_id.trim().is_empty()
         || task_fingerprint.trim().is_empty()
+        || task_snapshot.get("id").and_then(JsonValue::as_str) != Some(task_id)
+        || task_snapshot.get("enabled").and_then(JsonValue::as_bool) != Some(true)
         || scheduled_at <= 0
         || claimed_at <= 0
         || !is_schedule_slot_key(slot_key)
@@ -468,7 +471,17 @@ pub(crate) fn claim_schedule_delivery_kv(
                 .and_then(serde_json::Value::as_str)
                 == Some(task_fingerprint);
             if previous_slot == slot_key && same_task && is_host_reserved {
-                return Ok(Some(raw.to_string()));
+                if parsed.get("taskSnapshot").is_some() {
+                    return Ok(Some(raw.to_string()));
+                }
+                let mut upgraded = parsed;
+                upgraded["taskSnapshot"] = task_snapshot.clone();
+                let encoded =
+                    serde_json::to_string(&upgraded).map_err(|error| error.to_string())?;
+                if compare_and_swap_schedule_kv(connection, &key, Some(raw), Some(&encoded))? {
+                    return Ok(Some(encoded));
+                }
+                return read_structured_app_value(connection, &key);
             }
             if is_host_reserved && previous_slot == slot_key && !same_task {
                 replace_stale_reservation = true;
@@ -487,6 +500,7 @@ pub(crate) fn claim_schedule_delivery_kv(
         "scheduledAt": scheduled_at,
         "slotKey": slot_key,
         "taskFingerprint": task_fingerprint,
+        "taskSnapshot": task_snapshot,
         "hostReserved": true,
         "claimId": claim_id,
         "claimedAt": claimed_at,
@@ -627,6 +641,7 @@ mod schedule_storage_tests {
             1_800_000_000_000,
             "2027-01-15T09:00",
             "task-fp",
+            &serde_json::json!({"id": "task/one", "enabled": true}),
             1_800_000_000_100,
             "claim-1",
         )
@@ -639,6 +654,7 @@ mod schedule_storage_tests {
                 1_800_000_000_000,
                 "2027-01-15T09:00",
                 "task-fp",
+                &serde_json::json!({"id": "task/one", "enabled": true}),
                 1_800_000_000_200,
                 "claim-2",
             )
@@ -646,15 +662,21 @@ mod schedule_storage_tests {
             Some(first.clone())
         );
         let encoded_key = "omni_schedule_delivery_v1:task%2Fone";
-        assert!(read_structured_app_value(&connection, encoded_key)
-            .unwrap()
-            .is_some());
+        let persisted_claim: JsonValue = serde_json::from_str(
+            read_structured_app_value(&connection, encoded_key)
+                .unwrap()
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted_claim["taskSnapshot"]["id"], "task/one");
         let changed_reserved = claim_schedule_delivery_kv(
             &mut connection,
             "task/one",
             1_800_000_000_000,
             "2027-01-15T09:00",
             "new-task-fp",
+            &serde_json::json!({"id": "task/one", "enabled": true}),
             1_800_000_000_300,
             "claim-replaced",
         )
@@ -674,6 +696,7 @@ mod schedule_storage_tests {
                 1_800_086_400_000,
                 "2027-01-16T09:00",
                 "task-fp",
+                &serde_json::json!({"id": "task/one", "enabled": true}),
                 1_800_086_400_100,
                 "claim-3",
             )
@@ -689,6 +712,7 @@ mod schedule_storage_tests {
                 1_800_000_000_000,
                 "2027-01-15T09:00",
                 "task-fp",
+                &serde_json::json!({"id": "task/one", "enabled": true}),
                 1_800_086_400_200,
                 "claim-old",
             )
@@ -708,6 +732,7 @@ mod schedule_storage_tests {
             1,
             "2027-01-15",
             "task-fp",
+            &serde_json::json!({"id": "task", "enabled": true}),
             2,
             "claim",
         )
@@ -734,6 +759,7 @@ mod schedule_storage_tests {
                         1_800_000_000_000,
                         "2027-01-15T09:00",
                         "same-fingerprint",
+                        &serde_json::json!({"id": "concurrent-task", "enabled": true}),
                         1_800_000_000_100,
                         claim_id,
                     )
