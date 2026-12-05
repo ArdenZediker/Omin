@@ -210,6 +210,7 @@ export interface ChatToolCallResult {
  */
 export type ChatStep =
   | { type: "reasoning"; text: string }
+  | ({ type: "model_retry"; id: string } & import("../agent-core/model").ModelRetry)
   /**
    * 工具调用步骤。status="running" 为执行中的过渡态（engine 仅实时推送、不进持久化 steps，
    * 完成后由运行时原地升级为带结果的最终步骤）；status="interrupted" 为中断定案态（运行被
@@ -363,6 +364,8 @@ export interface ChatRequest {
   tools?: ChatToolParam[];
   /** 取消信号：透传到底层 fetch（立即中断在途请求） */
   signal?: AbortSignal;
+  /** Shared transient retry allowance; used in memory only, never sent to the provider. */
+  retryBudget?: import("./http").ModelRetryBudget;
   /** 本次请求首包超时（毫秒）：覆盖 fetchWithTimeout 默认 60s，主要用于思考模型/非流式请求。
    *  响应头到达后由 iterateStream 的 idle/total 超时接管，不受本字段约束。 */
   timeoutMs?: number;

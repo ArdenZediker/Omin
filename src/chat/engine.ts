@@ -34,7 +34,7 @@ import {
   findLatestContextSample,
   measureContextTokens,
 } from "./tokenEstimator";
-import { isFirstByteTimeoutError, waitForRetry } from "../adapters/http";
+import { createModelRetryBudget, isFirstByteTimeoutError, modelRetryDelayMs, waitForRetry, type ModelRetryBudget } from "../adapters/http";
 import { headTailClip } from "./textClip";
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -58,9 +58,6 @@ const NON_STREAM_FIRST_BYTE_TIMEOUT_MS = 300_000;
 /** 推理模型首包超时：thinking 期间可能不吐任何 chunk，给 5 分钟避免 60s 误杀。 */
 const THINKING_FIRST_BYTE_TIMEOUT_MS = 300_000;
 
-/** 首包超时自动续跑上限：首次请求之外最多再试 2 次（共 3 次），避免无限重试。 */
-const MAX_FIRST_BYTE_RETRIES = 2;
-
 /**
  * 首包超时自动续跑：首包超时（请求发出后到响应头到达前）说明服务端/网络此刻无响应，
  * 但服务端尚未返回任何内容，重新发起一次是安全的——不会重复消费已产出的 token。
@@ -71,21 +68,22 @@ const MAX_FIRST_BYTE_RETRIES = 2;
  */
 async function withFirstByteRetry<T>(
   signal: AbortSignal | undefined,
-  attemptFn: () => Promise<T>
+  attemptFn: (retryBudget: ModelRetryBudget) => Promise<T>,
+  hasOutput?: () => boolean,
 ): Promise<T> {
-  let attempt = 0;
+  const retryBudget = createModelRetryBudget();
   for (;;) {
+    signal?.throwIfAborted();
     try {
-      return await attemptFn();
+      return await attemptFn(retryBudget);
     } catch (err) {
-      if (attempt >= MAX_FIRST_BYTE_RETRIES) throw err;
       // 重试前若用户已取消（首次超时期间点了停止），以 AbortError 退出，不再续跑。
       if (signal?.aborted) throw new DOMException("Request aborted", "AbortError");
-      if (err instanceof DOMException && err.name === "AbortError") throw err;
-      if (!isFirstByteTimeoutError(err)) throw err;
-      attempt += 1;
+      if (!isFirstByteTimeoutError(err) || hasOutput?.()) throw err;
+      const attempt = retryBudget.claim();
+      if (attempt === undefined) throw err;
       // 退避后重试：首包超时多为瞬时（推理模型刚被调度 / 代理缓冲），给一点间隔再试。
-      await waitForRetry(Math.min(2 ** attempt * 1000, 8000) + Math.random() * 500, signal);
+      await waitForRetry(modelRetryDelayMs(attempt), signal);
     }
   }
 }
@@ -352,12 +350,13 @@ async function compactOnce(options: {
   const droppedOldest = pruneToolResultMessages(requestMessages.slice(compactableStart + 2));
 
   try {
-    const response = await withFirstByteRetry(signal, () =>
+    const response = await withFirstByteRetry(signal, (retryBudget) =>
       modelRegistry.chat({
         model,
         messages: [{ role: "system", content: COMPACTION_PROMPT }, ...prunedSlice],
         stream: false,
         signal,
+        retryBudget,
         timeoutMs: resolveFirstByteTimeoutMs(false, modelConfig),
         options: { maxTokens: 600, temperature: 0.2 },
       })
@@ -707,7 +706,7 @@ async function runToolLoop(options: {
      * 等本批工具全部执行完成后再一次性输出，避免用户看到「工具还在转，正文已经出来」的错乱顺序。 */
     let roundContentBuffer = "";
     if (canStream) {
-      response = await withFirstByteRetry(signal, () =>
+      response = await withFirstByteRetry(signal, (retryBudget) =>
         modelRegistry.chatStream(
           {
             messages: workingMessages,
@@ -715,6 +714,7 @@ async function runToolLoop(options: {
             stream: true,
             tools,
             signal,
+            retryBudget,
             timeoutMs,
             options: chatOptions,
           },
@@ -734,16 +734,18 @@ async function runToolLoop(options: {
               roundContentBuffer += chunk.content;
             }
           }
-        )
+        ),
+        () => firstChunkAt !== null,
       );
     } else {
-      response = await withFirstByteRetry(signal, () =>
+      response = await withFirstByteRetry(signal, (retryBudget) =>
         modelRegistry.chat({
           messages: workingMessages,
           model,
           stream: false,
           tools,
           signal,
+          retryBudget,
           timeoutMs,
           options: chatOptions,
         })
@@ -1052,12 +1054,13 @@ async function runToolLoop(options: {
     { role: "user", content: stopNote },
   ];
   const degradeStartedAt = performance.now();
-  const response = await withFirstByteRetry(signal, () =>
+  const response = await withFirstByteRetry(signal, (retryBudget) =>
     modelRegistry.chat({
       messages: degradeMessages,
       model,
       stream: false,
       signal,
+      retryBudget,
       timeoutMs: resolveFirstByteTimeoutMs(false, modelConfig),
       options: chatOptions,
     })
@@ -1319,13 +1322,14 @@ export async function executeChatTurnRaw(options: {
     const generationStartedAt = performance.now();
     let firstChunkAt: number | null = null;
     let lastChunkAt: number | null = null;
-    const response = await withFirstByteRetry(signal, () =>
+    const response = await withFirstByteRetry(signal, (retryBudget) =>
       modelRegistry.chatStream(
         {
           messages: requestMessages,
           model,
           stream: true,
           signal,
+          retryBudget,
           timeoutMs: resolveFirstByteTimeoutMs(true, modelConfig),
           options: chatOptions,
         },
@@ -1348,7 +1352,8 @@ export async function executeChatTurnRaw(options: {
             onChunk?.(chunk.content);
           }
         }
-      )
+      ),
+      () => firstChunkAt !== null,
     );
     const generationFinishedAt = performance.now();
 
@@ -1407,12 +1412,13 @@ export async function executeChatTurnRaw(options: {
   }
 
   const generationStartedAt = performance.now();
-  const response = await withFirstByteRetry(signal, () =>
+  const response = await withFirstByteRetry(signal, (retryBudget) =>
     modelRegistry.chat({
       messages: requestMessages,
       model,
       stream: false,
       signal,
+      retryBudget,
       timeoutMs: resolveFirstByteTimeoutMs(false, modelConfig),
       options: chatOptions,
     })

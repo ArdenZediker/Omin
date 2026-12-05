@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { iterateStream, postJsonStream, postJsonWithRetry, FirstByteTimeoutError, isFirstByteTimeoutError } from "./http";
+import { createModelRetryBudget, iterateStream, postJsonStream, postJsonWithRetry, FirstByteTimeoutError, isFirstByteTimeoutError } from "./http";
 
 type ReaderChunk = { done: boolean; value?: Uint8Array };
 
@@ -122,6 +122,11 @@ describe("iterateStream 超时与取消兜底", () => {
 });
 
 describe("postJsonStream HTTP 状态检查", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("非 2xx 时抛出带状态码与响应体的错误（不再把错误体当 SSE 静默吞掉）", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: false,
@@ -147,6 +152,20 @@ describe("postJsonStream HTTP 状态检查", () => {
     ).resolves.toBe(fakeResponse);
 
     fetchSpy.mockRestore();
+  });
+
+  it("limits stalled error body reads and keeps Retry-After metadata", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+      status: 429,
+      headers: { "Retry-After": "5" },
+    }));
+    const result = expect(postJsonStream("https://example.com/api", {}, {}, undefined))
+      .rejects.toMatchObject({ name: "HttpResponseError", status: 429, retryAfterMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(2_250);
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });
 
@@ -224,6 +243,23 @@ describe("postJsonWithRetry 取消与 Retry-After", () => {
     await expect(postJsonWithRetry("https://example.com/api", {}, {}, undefined)).rejects.toThrow("HTTP 503 - busy");
     expect(fetchSpy).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("多个 HTTP 请求共用一次运行的重试预算", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("limited", { status: 429 }))
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce({ ok: true, status: 200 } as Response)
+      .mockResolvedValueOnce({ ok: false, status: 429, headers: new Headers(), text: async () => "limited" } as unknown as Response);
+    const retryBudget = createModelRetryBudget();
+    const first = postJsonWithRetry("https://example.com/api", {}, {}, undefined, { retryBudget });
+    await vi.runAllTimersAsync();
+    await expect(first).resolves.toMatchObject({ status: 200 });
+    await expect(postJsonWithRetry("https://example.com/api", {}, {}, undefined, { retryBudget }))
+      .rejects.toThrow("HTTP 429 - limited");
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 });
 

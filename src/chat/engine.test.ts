@@ -13,6 +13,7 @@ import type { ChatResponse, ChatToolCall, ChatStep, Message, ModelConfig, Stream
 import { modelRegistry } from "../adapters/registry";
 import { estimatePromptTokens } from "./tokenEstimator";
 import { FirstByteTimeoutError } from "../adapters/http";
+import { OpenAIAdapter } from "../adapters/openai";
 import { CLARIFICATION_TOOL, createClarificationHandler, createClarificationStore } from "./clarification";
 
 vi.mock("./storage", () => ({
@@ -383,6 +384,30 @@ describe("首包超时自动续跑（withFirstByteRetry）", () => {
       executeChatTurn({ model: "gpt-test", messages: [{ role: "user", content: "hi" }], onChunk: () => {} })
     ).rejects.toThrow(/HTTP 401/);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("非流式首包超时和 HTTP 错误共用两次重试预算", async () => {
+    setup();
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const adapter = new OpenAIAdapter({ apiKey: "test", baseUrl: "https://example.com/v1" });
+      vi.spyOn(modelRegistry, "chat").mockImplementation((request) => adapter.chat(request));
+      const fetchSpy = vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("limited", { status: 429 }))
+        .mockRejectedValueOnce(new FirstByteTimeoutError(60_000))
+        .mockResolvedValue(new Response("unavailable", { status: 503 }));
+      const result = expect(executeChatTurn({
+        model: "gpt-test",
+        messages: [{ role: "user", content: "hi" }],
+      })).rejects.toThrow("HTTP 503");
+      await vi.runAllTimersAsync();
+      await result;
+
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("用户取消（超时期间点了停止）不续跑，直接抛出 AbortError", async () => {

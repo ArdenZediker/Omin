@@ -92,7 +92,7 @@ export class GeminiAdapter implements ModelAdapter {
       declared: resolveRequestOptions(request).unsupportedParams,
       buildBody: (skip) => this.buildBody(request, skip),
       send: async (body) => {
-        const response = await postJsonWithRetry(url, body, headers, request.signal, { timeoutMs: request.timeoutMs });
+        const response = await postJsonWithRetry(url, body, headers, request.signal, { timeoutMs: request.timeoutMs, retryBudget: request.retryBudget });
         return (await response.json()) as any;
       },
     });

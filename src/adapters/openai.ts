@@ -103,7 +103,7 @@ export class OpenAIAdapter implements ModelAdapter {
       declared: resolveRequestOptions(request).unsupportedParams,
       buildBody: (skip) => this.buildBody(request, false, skip),
       send: async (body) => {
-        const response = await postJsonWithRetry(url, body, this.getHeaders(), request.signal, { timeoutMs: request.timeoutMs });
+        const response = await postJsonWithRetry(url, body, this.getHeaders(), request.signal, { timeoutMs: request.timeoutMs, retryBudget: request.retryBudget });
         return (await response.json()) as any;
       },
     });
@@ -143,7 +143,7 @@ export class OpenAIAdapter implements ModelAdapter {
       modelId: request.model,
       declared: resolveRequestOptions(request).unsupportedParams,
       buildBody: (skip) => this.buildBody(request, true, skip),
-      send: (body) => postJsonStream(url, body, headers, request.signal),
+      send: (body) => postJsonStream(url, body, headers, request.signal, request.timeoutMs),
     });
 
     const reader = response.body?.getReader();
