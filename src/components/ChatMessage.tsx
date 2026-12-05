@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronDown,
   Copy,
+  FileCode2,
   FileDown,
   Paperclip,
   Pencil,
@@ -445,8 +446,19 @@ export default function ChatMessage({
               })}
             </div>
           )}
-          {(message.selectedKnowledgeCollection || message.selectedExpert || message.selectedExpertTeam || message.selectedMode) && (
+          {(message.workspaceFileMentions?.length || message.selectedKnowledgeCollection || message.selectedExpert || message.selectedExpertTeam || message.selectedMode) && (
             <div className="message-user-context-list">
+              {message.workspaceFileMentions?.map((mention) => (
+                <div
+                  key={`workspace-file-${mention.path}`}
+                  className="message-user-context message-user-context--file"
+                  title={`本轮 @ 的工作区文件（只引用路径）：${mention.path}`}
+                >
+                  <FileCode2 className="message-user-context__icon" size={14} strokeWidth={1.8} />
+                  <span className="message-user-context__label">文件</span>
+                  <span className="message-user-context__name">{mention.name || mention.path.split(/[\\/]/).pop() || mention.path}</span>
+                </div>
+              ))}
               {message.selectedKnowledgeCollection && (
                 <div
                   className="message-user-context message-user-context--knowledge"

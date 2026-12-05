@@ -5653,6 +5653,11 @@
   color: var(--omni-accent);
 }
 
+.message-user-context--file {
+  background: color-mix(in srgb, var(--omni-link) 7%, var(--omni-message-user-bg));
+  border-color: color-mix(in srgb, var(--omni-link) 22%, var(--omni-message-user-border));
+}
+
 .message-user-command-token {
   border-radius: 4px;
   background: color-mix(in srgb, var(--omni-link) 10%, transparent);

@@ -216,6 +216,28 @@ describe("ChatMessage", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("工作区 @文件 显示为路径引用，不进入附件区", () => {
+    const { container } = render(
+      <ChatMessage
+        message={{
+          role: "user",
+          content: "请分析这个文件",
+          workspaceFileMentions: [
+            { path: "D:/repo/src/main.ts", name: "main.ts", size: null },
+          ],
+        }}
+        index={0}
+      />,
+    );
+    const bubble = container.querySelector(".message-user-bubble")!;
+    const fileChip = bubble.querySelector(".message-user-context--file")!;
+
+    expect(bubble.querySelector(".message-user-attachments")).toBeNull();
+    expect(fileChip).toHaveTextContent("文件");
+    expect(fileChip).toHaveTextContent("main.ts");
+    expect(fileChip.getAttribute("title")).toContain("D:/repo/src/main.ts");
+  });
+
   it("assistant 消息把思考与工具调用合并到一条 DSH 式过程记录", () => {
     const message: Message = {
       role: "project",
