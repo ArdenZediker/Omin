@@ -87,6 +87,8 @@ export interface Message {
   turnUsage?: ChatTurnUsage;
   /** 该消息关联的产物（AI 生成的文件/网页/技能等），UI 渲染产物卡片 */
   artifacts?: Artifact[];
+  /** 随本轮回复附带的上下文压缩轨迹；只记元数据，不保存被压缩正文。 */
+  compactionTraces?: import("../chat/compactionTrace").CompactionTrace[];
   /** 本轮技能证据：目录可见与实际加载/显式调用/失败分开，供上下文计量和 UI 追溯。 */
   skillUsage?: SkillUsageRecord[];
   /** 用户随消息附带的本地文件（仅 user 消息有）；内容不内联，只记路径 */
@@ -231,6 +233,8 @@ export type ChatStep =
       title: string;
       /** 参数/详情摘要（可选） */
       detail?: string;
+      /** 上下文压缩轨迹；由压缩执行器/运行层填充。 */
+      compactionTrace?: import("../chat/compactionTrace").CompactionTrace;
       /** lucide 图标名（可选，缺省回退 Terminal） */
       icon?: string;
       /** 若动作产出文件，附路径与状态标签（如「已导出」） */

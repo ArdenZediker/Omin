@@ -15,6 +15,7 @@ import type {
 } from "../adapters/types";
 import { defaultChatOptions, resolveContextWindow } from "../adapters/chatOptions";
 import type { CompactionStrategy } from "../adapters/chatOptions";
+import type { CompactionTrace } from "./compactionTrace";
 import type { FileDiff } from "./fileDiff";
 import { invoke } from "@tauri-apps/api/core";
 import { getUsagePreferencesForModel, loadPersonaConfig } from "./storage";
@@ -22,6 +23,7 @@ import type { ChatExecutionResult } from "./types";
 import { buildKnowledgeContextBlock } from "./knowledgeContext";
 import { buildOmniSystemPrompt } from "./promptModules";
 import { assembleSkillCatalog, buildEnabledSkillPrompts } from "./skillCatalog";
+import { skillContentFingerprint } from "./skillEvidence";
 import { normalizeChatExecutionResult } from "./structuredOutput";
 import { getModelPricing } from "../adapters/modelCatalog";
 import type { ProjectMemoryRecord, Project, SessionSummaryRecord } from "./types";
@@ -328,8 +330,9 @@ async function compactOnce(options: {
   signal?: AbortSignal;
   tools?: ChatToolParam[];
   force?: boolean;
-}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number } }> {
-  const { model, requestMessages, modelConfig, signal, tools, force = false } = options;
+  trigger?: "auto" | "manual" | "precheck";
+}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number; trace?: CompactionTrace } }> {
+  const { model, requestMessages, modelConfig, signal, tools, force = false, trigger } = options;
   const contextWindow = resolveContextWindow(modelConfig);
   const budget = Math.floor(contextWindow * CONTEXT_BUDGET_RATIO);
   const estimated = measureContextTokens(
@@ -383,12 +386,43 @@ async function compactOnce(options: {
       // 无收益守卫（吸 atomcode committed/refused）：摘要几乎与原文等长则放弃摘要压缩，
       // 回退丢最旧一轮而非插入一条等长摘要反而徒增一次 LLM 调用。
       if (isCompactionNoGain(summary, estimatePromptTokens(compactSlice))) {
-        return { messages: [...leading, ...droppedOldest], compaction: { removedCount: 2, fallback: true } };
+        return {
+          messages: [...leading, ...droppedOldest],
+          compaction: {
+            removedCount: 2,
+            fallback: true,
+            trace: {
+              id: `compact_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+              at: Date.now(),
+              trigger: trigger ?? "auto",
+              method: "summarize",
+              state: "no-gain",
+              removedCount: 2,
+              beforeTokens: estimatePromptTokens(compactSlice),
+              afterTokens: estimatePromptTokens([...leading, ...droppedOldest]),
+            },
+          },
+        };
       }
       // 保留前部 system/knowledge 消息 + 摘要 + 近端保留消息（工具结果已剪枝）
       return {
         messages: [...leading, { role: "assistant" as const, content: `【历史对话摘要】${summary}` }, ...prunedRetained],
-        compaction: { removedCount: compactSlice.length, fallback: false },
+        compaction: {
+          removedCount: compactSlice.length,
+          fallback: false,
+          trace: {
+            id: `compact_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+            at: Date.now(),
+            trigger: trigger ?? "auto",
+            method: "summarize",
+            state: "applied",
+            removedCount: compactSlice.length,
+            beforeTokens: estimatePromptTokens(compactSlice),
+            afterTokens: estimatePromptTokens([...leading, ...prunedRetained]),
+            sourceRange: { start: compactableStart, end: compactableStart + compactSlice.length },
+            summaryFingerprint: skillContentFingerprint(summary),
+          },
+        },
       };
     }
   } catch {
@@ -398,7 +432,20 @@ async function compactOnce(options: {
   // 兜底：丢掉最旧一轮对话（保留 system/knowledge 与近端；工具结果已剪枝）
   return {
     messages: [...leading, ...droppedOldest],
-    compaction: { removedCount: 2, fallback: true },
+    compaction: {
+      removedCount: 2,
+      fallback: true,
+      trace: {
+        id: `compact_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+        at: Date.now(),
+        trigger: trigger ?? "auto",
+        method: "summarize",
+        state: "failed",
+        removedCount: 2,
+        beforeTokens: estimated,
+        afterTokens: estimatePromptTokens([...leading, ...droppedOldest]),
+      },
+    },
   };
 }
 
@@ -412,8 +459,8 @@ export async function compactHistoryNow(options: {
   modelConfig?: ModelConfig;
   signal?: AbortSignal;
   tools?: ChatToolParam[];
-}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number } }> {
-  return compactOnce({ ...options, force: true });
+}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number; trace?: CompactionTrace } }> {
+  return compactOnce({ ...options, force: true, trigger: "manual" });
 }
 
 /**
@@ -454,12 +501,14 @@ export async function compactHistoryIfNeeded(options: {
   tools?: ChatToolParam[];
   /** 压缩策略；缺省 summarize（LLM 摘要）。token_budget 走零 LLM 滑动窗口重置。 */
   compactionStrategy?: CompactionStrategy;
-}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number } }> {
+  trigger?: "auto" | "manual" | "precheck";
+}): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number; trace?: CompactionTrace } }> {
   let current = options.requestMessages;
-  let lastCompaction: { removedCount: number; fallback: boolean; cacheEpoch?: number } | undefined;
+  let lastCompaction: { removedCount: number; fallback: boolean; cacheEpoch?: number; trace?: CompactionTrace } | undefined;
   // cache_epoch：历史前缀被改写（stub/truncate/summarize）的次数，标记前缀缓存断点。
   // 提供方支持前缀缓存时，可据此在断点插入 cache breakpoint，避免每次压缩都打断前缀缓存。
   let cacheEpoch = 0;
+  const trigger = options.trigger ?? "auto";
   for (let guard = 0; guard < 16; guard++) {
     const contextWindow = resolveContextWindow(options.modelConfig);
     const budget = Math.floor(contextWindow * CONTEXT_BUDGET_RATIO);
@@ -474,22 +523,38 @@ export async function compactHistoryIfNeeded(options: {
     const stubbed = stubToolResultMessages(current);
     if (stubbed.changed) {
       cacheEpoch++;
+      const trace: CompactionTrace = {
+        ...baseCompactionTrace(trigger),
+        method: "stub",
+        state: "applied",
+        removedCount: stubbed.stubbedCount,
+        beforeTokens: measured(current),
+        cacheEpoch,
+      };
       if (measured(stubbed.messages) <= budget) {
-        return { messages: stubbed.messages, compaction: { removedCount: 0, fallback: false, cacheEpoch } };
+        return { messages: stubbed.messages, compaction: { ...trace, removedCount: 0, fallback: false } };
       }
       current = stubbed.messages;
-      lastCompaction = { removedCount: stubbed.stubbedCount, fallback: false, cacheEpoch };
+      lastCompaction = { ...trace, removedCount: stubbed.stubbedCount, fallback: false, cacheEpoch };
       continue;
     }
     // 第 2 档 truncate：对（仍超长的）工具结果做 model-free 硬截断（吸 DSH toolResultPruner）
     const truncated = pruneToolResultMessages(current);
     if (truncated !== current) {
       cacheEpoch++;
+      const trace: CompactionTrace = {
+        ...baseCompactionTrace(trigger),
+        method: "truncate",
+        state: "applied",
+        removedCount: 0,
+        beforeTokens: measured(current),
+        cacheEpoch,
+      };
       if (measured(truncated) <= budget) {
-        return { messages: truncated, compaction: { removedCount: 0, fallback: false, cacheEpoch } };
+        return { messages: truncated, compaction: { ...trace, removedCount: 0, fallback: false } };
       }
       current = truncated;
-      lastCompaction = { removedCount: 0, fallback: false, cacheEpoch };
+      lastCompaction = { ...trace, removedCount: 0, fallback: false, cacheEpoch };
       continue;
     }
     // 第 3 档：据策略压缩最旧区间。
@@ -502,11 +567,23 @@ export async function compactHistoryIfNeeded(options: {
       }
       cacheEpoch++;
       current = reset.messages;
-      lastCompaction = { removedCount: reset.removedCount, fallback: true, cacheEpoch };
+      lastCompaction = {
+        removedCount: reset.removedCount,
+        fallback: true,
+        cacheEpoch,
+        trace: {
+          ...baseCompactionTrace(trigger),
+          method: "token-budget",
+          state: "fallback",
+          removedCount: reset.removedCount,
+          beforeTokens: measured(current),
+          cacheEpoch,
+        },
+      };
       continue;
     }
     // summarize（默认）：LLM 摘要最旧可压缩区间（含无收益守卫 + 兜底丢最旧一轮）
-    const result = await compactOnce({ ...options, requestMessages: current });
+    const result = await compactOnce({ ...options, requestMessages: current, trigger });
     // 无进展（消息数未减）说明已无可压缩区间，停止避免死循环
     if (result.messages.length >= current.length) {
       return { messages: result.messages, compaction: result.compaction ?? lastCompaction };
@@ -516,6 +593,14 @@ export async function compactHistoryIfNeeded(options: {
     lastCompaction = result.compaction;
   }
   return { messages: current, compaction: lastCompaction };
+}
+
+function baseCompactionTrace(trigger: "auto" | "manual" | "precheck"): Omit<CompactionTrace, "method" | "state" | "removedCount"> {
+  return {
+    id: `compact_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+    at: Date.now(),
+    trigger,
+  };
 }
 
 /** 工具是否声明了并行安全（concurrencySafe 契约）：MCP 与未声明工具一律视为不安全（保守默认）。 */
@@ -927,6 +1012,7 @@ async function runToolLoop(options: {
           signal,
           tools,
           compactionStrategy: chatOptions?.compactionStrategy,
+          trigger: "precheck",
         })
       : { messages: pruned };
     if (precheck.messages.length < workingMessages.length) {
@@ -936,6 +1022,7 @@ async function runToolLoop(options: {
         label: "压缩",
         title: "Context Compaction",
         icon: "Archive",
+      ...(precheck.compaction?.trace ? { compactionTrace: precheck.compaction.trace } : {}),
         detail: precheck.compaction?.fallback
           ? "工具轮次间上下文再次超出预算，已丢弃最旧历史消息"
           : `工具轮次间上下文再次超出预算，已压缩 ${precheck.compaction?.removedCount ?? 0} 条最旧消息`,
@@ -1102,6 +1189,7 @@ export async function executeChatTurnRaw(options: {
 
   // 引擎级动作（知识检索 / 历史压缩等）：实时推送时间线 + 记入最终 steps
   const engineActions: ChatStep[] = [];
+  const compactionTracesRef: { current: CompactionTrace[] } = { current: [] };
   const emitEngineAction = (step: ChatStep) => {
     engineActions.push(step);
     onToolStep?.(step);
@@ -1175,18 +1263,22 @@ export async function executeChatTurnRaw(options: {
     signal,
     tools,
     compactionStrategy: chatOptions?.compactionStrategy,
+    trigger: "auto",
   });
   requestMessages = compacted.messages;
   if (compacted.compaction) {
+    const compactionTraces = compacted.compaction.trace ? [compacted.compaction.trace] : [];
     emitEngineAction({
       type: "action",
       label: "压缩",
       title: "Context Compaction",
       icon: "Archive",
+      ...(compacted.compaction.trace ? { compactionTrace: compacted.compaction.trace } : {}),
       detail: compacted.compaction.fallback
         ? "上下文超出预算且摘要压缩失败，已丢弃最旧的历史消息"
         : `上下文超出预算，已把 ${compacted.compaction.removedCount} 条最旧消息压缩为摘要`,
     });
+    compactionTracesRef.current = compactionTraces;
   }
 
   // 工具循环（function calling）：流式发起，模型可多轮调用工具。
@@ -1230,6 +1322,7 @@ export async function executeChatTurnRaw(options: {
       toolRounds: toolResult.toolRounds,
       toolCallResults: toolResult.toolCallResults.length ? toolResult.toolCallResults : undefined,
       steps: finalSteps.length ? finalSteps : undefined,
+      ...(compactionTracesRef.current.length ? { compactionTraces: compactionTracesRef.current } : {}),
       generationDurationMs: toolResult.generationDurationMs,
       modelDurationMs: toolResult.modelDurationMs,
       ttftDurationMs: toolResult.ttftDurationMs,

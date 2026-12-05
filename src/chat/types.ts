@@ -9,6 +9,7 @@ import type {
   TokenUsage,
 } from "../adapters/types";
 import type { KnowledgeContextResult } from "./knowledgeTypes";
+import type { CompactionTrace } from "./compactionTrace";
 
 export type { ChatAttachment, ChatStep, ChatToolCallResult, SkillUsageRecord };
 
@@ -186,6 +187,8 @@ export type ChatSession = {
   projectId: string;
   title: string;
   messages: Message[];
+  /** 会话压缩轨迹（最多保留最近 20 条）；只记元数据，不保存被压缩正文。 */
+  compactionTraces?: CompactionTrace[];
   pinned?: boolean;
   favorite?: boolean;
   createdAt: number;
@@ -221,6 +224,8 @@ export type ChatExecutionResult = {
   knowledgeContext?: KnowledgeContextResult | null;
   /** 技能证据四态：目录可见与实际加载/显式调用/失败分开记录。 */
   skillUsage?: SkillUsageRecord[];
+  /** 本轮压缩轨迹；供结果层和 UI 审计。 */
+  compactionTraces?: CompactionTrace[];
   suggestedMemories?: SuggestedProjectMemory[];
   suggestedSummary?: SuggestedSessionSummary | null;
   /** 推理模型的思考链全文（如 R1 / Gemini 2.5 thinking） */
