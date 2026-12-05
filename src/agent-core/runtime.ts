@@ -69,6 +69,7 @@ export interface PromptOptions {
   run?: Omit<AgentRunIdentity, "runId"> & { runId?: string };
 }
 
+
 export interface CancelOptions {
   /** Keep pending follow-ups instead of clearing the inbox. */
   keepInbox?: boolean;
@@ -437,6 +438,7 @@ export class AgentRuntime {
         ...(options.run?.parentRunId ? { parentRunId: options.run.parentRunId } : {}),
         ...(options.run?.deliveryId ? { deliveryId: options.run.deliveryId } : {}),
         ...(options.run?.taskFingerprint ? { taskFingerprint: options.run.taskFingerprint } : {}),
+        ...(options.run?.unattended ? { unattended: true } : {}),
       } } : {}),
     };
   }
@@ -504,6 +506,7 @@ export class AgentRuntime {
     let target: AgentInboxTarget = "next-turn";
     let turnConfig: AgentModelConfig | undefined;
     let turnSystem: string | undefined;
+    let turnUnattended = false;
 
     try {
       for (let step = 1; step <= this.maxStepsPerTurn; step += 1) {
@@ -562,6 +565,7 @@ export class AgentRuntime {
           admittedPrompts += 1;
           if (prompt.run) {
             admittedRuns.push(prompt);
+            turnUnattended ||= prompt.run.unattended === true;
             await this.appendEvent(state.sessionId, {
               type: "run/started",
               payload: { ...prompt.run, promptId: prompt.id, turn },
@@ -609,6 +613,7 @@ export class AgentRuntime {
               collected.finish.calls,
               signal,
               tools,
+              turnUnattended,
             );
             stepEnd = { kind: "tools", count: collected.finish.calls.length };
             if (concluded) turnReason = { kind: "completed" };
@@ -870,6 +875,7 @@ export class AgentRuntime {
     calls: AgentToolCall[],
     signal: AbortSignal,
     tools: AgentToolRegistry,
+    unattended?: boolean,
   ): Promise<boolean> {
     if (isMixedClarificationBatch(calls)) {
       for (const call of calls) {
@@ -882,6 +888,7 @@ export class AgentRuntime {
       return false;
     }
     let next = 0;
+    const dispatchUnattended = unattended === true;
     let concluded = false;
     while (next < calls.length) {
       const mode = await tools.executionMode(
@@ -909,6 +916,7 @@ export class AgentRuntime {
         group,
         signal,
         tools,
+        dispatchUnattended,
       );
       concluded ||= groupConcluded;
       next += group.length;
@@ -933,13 +941,14 @@ export class AgentRuntime {
     calls: AgentToolCall[],
     signal: AbortSignal,
     tools: AgentToolRegistry,
+    unattended?: boolean,
   ): Promise<boolean> {
     for (const call of calls) {
       signal.throwIfAborted();
       await this.appendToolCall(sessionId, turn, step, call);
     }
     const results = await Promise.all(calls.map((call) =>
-      this.executeTool({ sessionId, turn, step, call, signal, tools })
+      this.executeTool({ sessionId, turn, step, call, signal, tools, unattended })
     ));
     let concluded = false;
     for (let index = 0; index < calls.length; index += 1) {
@@ -994,6 +1003,7 @@ export class AgentRuntime {
     call: AgentToolCall;
     signal: AbortSignal;
     tools: AgentToolRegistry;
+    unattended?: boolean;
   }): Promise<ToolExecutionResult> {
     const tool = options.tools.get(options.call.name);
     if (!tool) {
@@ -1009,6 +1019,7 @@ export class AgentRuntime {
         step: options.step,
         call: options.call,
         signal: options.signal,
+        ...(options.unattended ? { unattended: true } : {}),
       });
     } catch (error: unknown) {
       return {

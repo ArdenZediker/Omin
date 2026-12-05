@@ -13,6 +13,8 @@ export interface NativeToolExecutionContext {
   turn: number;
   step: number;
   signal: AbortSignal;
+  /** Marks calls that cannot wait for a disconnected interactive client. */
+  unattended?: boolean;
 }
 
 export interface NativeToolBridge {
@@ -34,6 +36,7 @@ export type NativeBridgeRequest =
       sessionId: string;
       turn: number;
       step: number;
+      unattended?: boolean;
     }
   | {
       kind: "native-tool-cancel";
@@ -92,6 +95,13 @@ export class NativeStdioBridge implements NativeToolBridge {
     promise = new Promise<ToolExecutionResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (context.unattended) {
+          resolve({
+            content: `客户端工具「${tool}」等待 Omni 界面响应超时。为避免无人值守运行长时间挂起，本次执行已停止；该工具可能未执行，需要人工核对后再继续。`,
+            isError: true,
+          });
+          return;
+        }
         reject(new Error(`native tool "${tool}" timed out after ${this.timeoutMs}ms`));
       }, this.timeoutMs);
       const onAbort = () => {
@@ -232,16 +242,27 @@ export class NativeToolController {
         description: tool.description,
         parameters: tool.parameters,
         executionMode: tool.parallelSafe === true ? "parallel" : "exclusive",
-        execute: (context) => this.requireBridge().call(
-          tool.name,
-          context.call.arguments,
-          {
-            sessionId: context.sessionId,
-            turn: context.turn,
-            step: context.step,
-            signal: context.signal,
-          },
-        ),
+        execute: async (context) => {
+          try {
+            return await this.requireBridge().call(
+              tool.name,
+              context.call.arguments,
+              {
+                sessionId: context.sessionId,
+                turn: context.turn,
+                step: context.step,
+                signal: context.signal,
+                ...(context.unattended ? { unattended: true } : {}),
+              },
+            );
+          } catch (error) {
+            if (!context.unattended || !isNativeToolTimeout(error)) throw error;
+          }
+          return {
+            content: `客户端工具「${tool.name}」等待 Omni 界面响应超时。为避免无人值守运行长时间挂起，本次执行已停止；该工具可能未执行，需要人工核对后再继续。`,
+            isError: true,
+          };
+        },
       });
     }
     return registry;
@@ -259,4 +280,9 @@ export class NativeToolController {
     if (!this.bridge) throw new Error("native bridge is not connected");
     return this.bridge;
   }
+}
+
+function isNativeToolTimeout(error: unknown): boolean {
+  return error instanceof Error
+    && /^native tool ".*" timed out after \d+ms$/.test(error.message);
 }

@@ -129,6 +129,41 @@ describe("AgentRuntime", () => {
     });
   });
 
+  it("passes the unattended run marker to client tool execution", async () => {
+    const store = new InMemorySessionEventStore();
+    const observedContexts: Array<{ unattended?: boolean }> = [];
+    const tools = new AgentToolRegistry();
+    tools.register({
+      name: "ui_tool",
+      description: "Requires the UI",
+      parameters: {},
+      async execute(context) {
+        observedContexts.push({ unattended: context.unattended });
+        return { content: "tool completed" };
+      },
+    });
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([
+        [{ type: "finish", reason: { kind: "tool-calls", calls: [{
+          id: "call-1", name: "ui_tool", arguments: "{}",
+        }] } }],
+        [{ type: "text-delta", text: "done" }, { type: "finish", reason: { kind: "stop" } }],
+      ]),
+      tools,
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    await runtime.prompt(sessionId, "run scheduled input", {
+      model: MODEL,
+      run: { runId: "scheduled-run", source: "scheduled", unattended: true },
+    });
+    await runtime.whenIdle(sessionId);
+
+    expect(observedContexts).toEqual([{ unattended: true }]);
+    expect((await store.read(sessionId)).find((event) => event.type === "run/started"))
+      .toMatchObject({ payload: { runId: "scheduled-run", unattended: true } });
+  });
+
   it("refuses to resume a run after its prompt has been admitted", async () => {
     const store = new InMemorySessionEventStore();
     const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });

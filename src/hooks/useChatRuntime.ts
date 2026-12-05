@@ -1943,6 +1943,7 @@ export function useChatRuntime({
               source: options?.scheduledTaskRun ? "scheduled" : "chat",
               ...(options?.scheduledTaskRun && options.runId ? { deliveryId: options.runId } : {}),
               ...(options?.scheduledTaskRun && options.taskFingerprint ? { taskFingerprint: options.taskFingerprint } : {}),
+            ...(toolScope.unattended ? { unattended: true } : {}),
             },
             ...(options?.resumePromptId && options.runId ? {
               resumeQueuedRun: { promptId: options.resumePromptId, runId: options.runId },

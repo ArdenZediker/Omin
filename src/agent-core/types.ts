@@ -77,6 +77,11 @@ export interface AgentRunIdentity {
   deliveryId?: string;
   /** Fingerprint of the scheduled-task definition that authorized this delivery. */
   taskFingerprint?: string;
+  /**
+   * Explicitly marks inputs that were accepted without a live UI client.
+   * These runs must not wait indefinitely for an interactive tool result.
+   */
+  unattended?: boolean;
 }
 
 export interface AgentUsage {

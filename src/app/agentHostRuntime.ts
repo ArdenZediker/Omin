@@ -216,6 +216,8 @@ export interface AgentHostTurnOptions {
   ) => Promise<string | ToolCallOutcome>;
   signal?: AbortSignal;
   runIdentity?: AgentRunIdentity;
+  /** Marks scheduled/recovered runs so client tools cannot hang on a missing UI. */
+  unattended?: boolean;
   resumeQueuedRun?: { promptId: string; runId: string };
   onChunk?: (chunk: string) => void;
   onReasoning?: (reasoning: string) => void;
@@ -637,7 +639,12 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         createAgentModelConfig(options.modelId),
         options.system,
         options.images,
-        options.runIdentity,
+        options.runIdentity
+          ? {
+              ...options.runIdentity,
+              ...(options.unattended ? { unattended: true } : {}),
+            }
+          : undefined,
       );
     if (options.resumeQueuedRun) {
       if (!options.tools) throw new Error("queued-run recovery requires the original tool catalog");

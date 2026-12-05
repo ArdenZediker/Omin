@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AgentToolRegistry } from "../agent-core";
 import {
   NativeStdioBridge,
@@ -77,6 +77,30 @@ describe("NativeStdioBridge", () => {
       message: "permission denied",
     });
   });
+
+  it("returns a bounded error when an unattended client tool times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const written: NativeBridgeRequest[] = [];
+      const bridge = new NativeStdioBridge((message) => {
+        written.push(message);
+      }, 1_000);
+      const result = bridge.call("read_file", "{}", {
+        ...context(),
+        unattended: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(result).resolves.toEqual({
+        content: expect.stringContaining("等待 Omni 界面响应超时"),
+        isError: true,
+      });
+      expect(written).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("NativeToolController", () => {
@@ -111,6 +135,31 @@ describe("NativeToolController", () => {
     })).resolves.toEqual({ content: "native result" });
     expect(calls).toEqual([{ tool: "read_file", args: "{\"path\":\"x\"}" }]);
     await expect(registry.executionMode("read_file", "{}")).resolves.toBe("parallel");
+  });
+
+  it("does not forward the unattended marker through the wire protocol", async () => {
+    const written: NativeBridgeRequest[] = [];
+    const registry = new AgentToolRegistry();
+    const controller = new NativeToolController(registry);
+    controller.attachBridge(new NativeStdioBridge((message) => {
+      written.push(message);
+    }));
+    controller.configureTools([{
+      name: "read_file",
+      description: "Read a file",
+      parameters: {},
+    }]);
+    const pending = registry.get("read_file")?.execute({
+      sessionId: "session-1",
+      turn: 1,
+      step: 1,
+      call: { id: "call-1", name: "read_file", arguments: "{}" },
+      signal: new AbortController().signal,
+      unattended: true,
+    });
+    expect(written[0]).not.toHaveProperty("unattended");
+    controller.close("test complete");
+    await expect(pending).rejects.toThrow("test complete");
   });
 
   it("replaces the previous configured schema set", () => {

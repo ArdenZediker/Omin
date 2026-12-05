@@ -11,6 +11,8 @@ export interface ToolExecutionContext {
   step: number;
   call: AgentToolCall;
   signal: AbortSignal;
+  /** Marks a call accepted without a live interactive UI client. */
+  unattended?: boolean;
 }
 
 export interface ToolExecutionResult {
