@@ -4,6 +4,7 @@ import type {
   AgentMessage,
   AgentModelConfig,
   AgentSessionId,
+  AgentRunIdentity,
   AgentToolSchema,
 } from "../agent-core";
 import type {
@@ -52,6 +53,7 @@ export type HostRequest =
         images?: AgentImage[];
         model: AgentModelConfig;
         system?: string;
+        run?: AgentRunIdentity;
       };
     }
   | {

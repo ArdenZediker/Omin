@@ -13,6 +13,7 @@ import { normalizeChatExecutionResult } from "./structuredOutput";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { pluginRegistry } from "../plugins/registry";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
+import type { AgentRunIdentity } from "../agent-core";
 
 function createTaskId() {
   return `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -140,6 +141,7 @@ export async function executeTask(options: {
     cwd: string;
     title?: string;
     prompt?: string;
+    runIdentity?: AgentRunIdentity;
   };
 }): Promise<TaskExecutionResult> {
   const { model, messages, signal, systemPrompt, project, relatedContext, enabledToolNames, onChunk, onReasoning, onToolStep, knowledgeCollectionId } = options;
@@ -214,6 +216,7 @@ export async function executeTask(options: {
                 tools: options.tools,
                 executeClientToolCall: options.executeToolCall,
                 signal,
+                runIdentity: agentHost.runIdentity ?? { runId: plan.taskId, source: "chat" },
                 onChunk: onModelChunk,
                 onReasoning: onModelReasoning,
                 onToolStep: onModelToolStep,
@@ -351,6 +354,7 @@ export async function executeInputTask(options: {
     cwd: string;
     title?: string;
     prompt?: string;
+    runIdentity?: AgentRunIdentity;
   };
 }): Promise<TaskExecutionResult> {
   const {

@@ -348,8 +348,11 @@ describe("scheduled reminder lifecycle", () => {
     expect(sessionActions.runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-1", task.prompt, {
       background: true,
       scheduledTaskRun: true,
+      runId: expect.any(String),
       connectorIds: ["drive"],
     });
+    expect(Object.values(result.current.history).find((entry) => entry.sessionId === "run-session-1")?.id)
+      .toBe((sessionActions.runScheduledSessionTurn as ReturnType<typeof vi.fn>).mock.calls[0][2]?.runId);
     expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
       .toEqual(["run-session-1"]);
 
@@ -358,10 +361,46 @@ describe("scheduled reminder lifecycle", () => {
     expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(2);
     expect(sessionActions.runScheduledSessionTurn).toHaveBeenNthCalledWith(2, "run-session-2", task.prompt, {
       scheduledTaskRun: true,
+      runId: expect.any(String),
       connectorIds: ["drive"],
     });
+    expect(Object.values(result.current.history).find((entry) => entry.sessionId === "run-session-2")?.id)
+      .toBe((sessionActions.runScheduledSessionTurn as ReturnType<typeof vi.fn>).mock.calls[1][2]?.runId);
     expect(Object.values(result.current.history).filter((entry) => entry.sessionId).map((entry) => entry.sessionId))
       .toEqual(["run-session-1", "run-session-2"]);
+  });
+
+  it("reconciles a claimed run from Host runId settlement after window restart", async () => {
+    const { args, actions } = fixture({ scheduledTasks: [{ ...task, enabled: false }] });
+    args.desktopActions.readScheduledRunOutcome = vi.fn(async () => ({ status: "completed" as const, report: "固定任务回答" }));
+    const runId = "stable-schedule-run";
+    localStorage.setItem(SCHEDULE_HISTORY_STORAGE_KEY, JSON.stringify([{
+      version: 1, id: runId, taskId: task.id, scheduledAt: now, occurredAt: now,
+      status: "claimed", source: "scheduled", sessionId: "run-session-1",
+    }]));
+
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    await flush();
+
+    expect(args.desktopActions.readScheduledRunOutcome).toHaveBeenCalledExactlyOnceWith("run-session-1", runId);
+    expect(result.current.history[runId]).toMatchObject({ status: "delivered", summary: "固定任务回答" });
+    expect(actions.setDraft).not.toHaveBeenCalled();
+  });
+
+  it("keeps a due claim when Host confirms the run is active", async () => {
+    const { args, actions } = fixture();
+    args.desktopActions.readScheduledRunOutcome = vi.fn(async () => ({ status: "running" as const }));
+    const record = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(record, "run-session-active");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    await flush();
+
+    expect(args.desktopActions.readScheduledRunOutcome).toHaveBeenCalledWith("run-session-active", record.claimId);
+    expect(await args.stateStore!.load(task.id)).toMatchObject({ claimId: record.claimId, status: "claimed" });
+    expect(actions.setDraft).not.toHaveBeenCalled();
+    expect(result.current.issues[task.id]).toBeUndefined();
   });
 
   it("blocks repeated manual runs while the task is already running", async () => {

@@ -109,6 +109,42 @@ describe("AgentRuntime", () => {
     expect(writes).toBe(0);
   });
 
+  it("preserves an unknown side effect when recovery itself is interrupted", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    await store.append(sessionId, { type: "agent/inbox/spliced", payload: {
+      target: "next-turn", start: 0, inserted: [{ id: "prompt-1", content: "run", config: MODEL,
+        run: { runId: "run-1", source: "chat" } }],
+    } });
+    await store.append(sessionId, { type: "turn/started", payload: { turn: 1 } });
+    await store.append(sessionId, { type: "user/message", payload: {
+      turn: 1, step: 1, message: { id: "prompt-1", role: "user", content: [], createdAt: 1 },
+    } });
+    await store.append(sessionId, { type: "run/started", payload: {
+      runId: "run-1", promptId: "prompt-1", source: "chat", turn: 1,
+    } });
+    await store.append(sessionId, { type: "tool/call", payload: {
+      turn: 1, step: 1, call: { id: "write-1", name: "write_file", arguments: "{}" },
+    } });
+    await store.append(sessionId, { type: "tool/result", payload: {
+      turn: 1, step: 1, callId: "write-1", name: "write_file", isError: true, recovery: "unknown-outcome",
+      message: { id: "result-1", role: "tool", content: [], createdAt: 2 },
+    } });
+    await store.append(sessionId, { type: "turn/completed", payload: {
+      turn: 1, reason: { kind: "failed", code: "HOST_INTERRUPTED", message: "interrupted" },
+    } });
+
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const recovered = await resumed.readEvents(sessionId);
+    expect(recovered.filter((event) => event.type === "run/settled")).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({
+        runId: "run-1", promptId: "prompt-1", status: "outcome_unknown",
+      }) }),
+    ]);
+    expect(recovered.filter((event) => event.type === "tool/call")).toHaveLength(1);
+  });
+
   it("waits for the client answer in the same turn and dispatches no mixed batch tools", async () => {
     const store = new InMemorySessionEventStore();
     const questions = createClarificationStore();
@@ -164,7 +200,10 @@ describe("AgentRuntime", () => {
     });
     const sessionId = await runtime.createSession({ cwd: "/workspace" });
 
-    const result = await runtime.prompt(sessionId, "hi", { model: MODEL });
+    const result = await runtime.prompt(sessionId, "hi", {
+      model: MODEL,
+      run: { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
+    });
     await runtime.whenIdle(sessionId);
 
     expect(result).toMatchObject({
@@ -183,18 +222,48 @@ describe("AgentRuntime", () => {
       "request/header",
       "step/started",
       "user/message",
+      "run/started",
       "assistant/chunk",
       "assistant/chunk",
       "assistant/message",
       "step/completed",
       "turn/completed",
+      "run/settled",
       "agent/status",
     ]);
+    expect(events.find((event) => event.type === "agent/inbox/spliced")).toMatchObject({
+      payload: { inserted: [{ id: "id-2", run: { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" } }] },
+    });
+    expect(events.find((event) => event.type === "run/started")).toMatchObject({
+      payload: { runId: "run-1", promptId: "id-2", source: "scheduled", deliveryId: "delivery-1", turn: 1 },
+    });
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { runId: "run-1", promptId: "id-2", turn: 1, status: "completed", reason: { kind: "completed" } },
+    });
     const messages = projectMessages(events);
     expect(messages).toHaveLength(2);
     expect(textBlocks(messages[0])).toBe("hi");
     expect(reasoningBlocks(messages[1])).toBe("thinking");
     expect(textBlocks(messages[1])).toBe("hello");
+  });
+
+  it("does not accept the same durable run identity twice in one session", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([[{ type: "text-delta", text: "once" }, { type: "finish", reason: { kind: "stop" } }]]),
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const run = { runId: "stable-run", source: "scheduled" as const, deliveryId: "delivery-1" };
+
+    await expect(runtime.prompt(sessionId, "execute", { model: MODEL, run })).resolves.toMatchObject({ content: "once" });
+    await expect(runtime.prompt(sessionId, "execute again", { model: MODEL, run })).rejects.toThrow("already accepted");
+    await runtime.whenIdle(sessionId);
+
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "user/message")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "run/started")).toHaveLength(1);
   });
 
   it("executes a tool and feeds its durable result into the next model step", async () => {

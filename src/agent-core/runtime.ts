@@ -22,6 +22,7 @@ import {
   type AgentMessage,
   type AgentModelConfig,
   type AgentPrompt,
+  type AgentRunIdentity,
   type AgentSessionId,
   type AgentToolCall,
   type AgentUsage,
@@ -49,6 +50,7 @@ export interface PromptOptions {
   model: AgentModelConfig;
   system?: string;
   images?: AgentImage[];
+  run?: Omit<AgentRunIdentity, "runId"> & { runId?: string };
 }
 
 export interface CancelOptions {
@@ -178,7 +180,7 @@ export class AgentRuntime {
     options: PromptOptions,
   ): Promise<EnqueuedAgentPrompt> {
     const deferred = this.deferred<AgentTurnResult>();
-    const prompt = this.createPrompt(content, options);
+    const prompt = this.createPrompt(content, options, true);
     const state = await this.requireState(sessionId);
     state.waiters.set(prompt.id, deferred);
     try {
@@ -186,7 +188,6 @@ export class AgentRuntime {
       await this.wakeDriver(state);
     } catch (error) {
       state.waiters.delete(prompt.id);
-      deferred.reject(error);
       throw error;
     }
     return {
@@ -339,15 +340,22 @@ export class AgentRuntime {
     return prompt.id;
   }
 
-  private createPrompt(content: string, options: PromptOptions): AgentPrompt {
+  private createPrompt(content: string, options: PromptOptions, startsRun = false): AgentPrompt {
     const normalized = content.trim();
     if (!normalized) throw new Error("Agent prompt cannot be empty");
+    const id = this.idFactory();
     return {
-      id: this.idFactory(),
+      id,
       content: normalized,
       ...(options.images?.length ? { images: options.images } : {}),
       config: options.model,
       ...(options.system ? { system: options.system } : {}),
+      ...(startsRun ? { run: {
+        runId: options.run?.runId ?? id,
+        source: options.run?.source ?? "chat",
+        ...(options.run?.parentRunId ? { parentRunId: options.run.parentRunId } : {}),
+        ...(options.run?.deliveryId ? { deliveryId: options.run.deliveryId } : {}),
+      } } : {}),
     };
   }
 
@@ -404,6 +412,7 @@ export class AgentRuntime {
     });
 
     const claimed: AgentPrompt[] = [];
+    const admittedRuns: AgentPrompt[] = [];
     /** Only the prefix of prompts with committed user/message events was admitted. */
     let admittedPrompts = 0;
     const usage = emptyAgentUsage();
@@ -468,6 +477,13 @@ export class AgentRuntime {
           });
           state.inbox.admit(prompt.id);
           admittedPrompts += 1;
+          if (prompt.run) {
+            admittedRuns.push(prompt);
+            await this.appendEvent(state.sessionId, {
+              type: "run/started",
+              payload: { ...prompt.run, promptId: prompt.id, turn },
+            });
+          }
         }
 
         let stepEnd: AgentStepEndReason = { kind: "completed" };
@@ -566,6 +582,24 @@ export class AgentRuntime {
         type: "turn/completed",
         payload: { turn, reason: turnReason },
       });
+      const runStatus = turnReason.kind === "completed" || turnReason.kind === "max-tokens"
+        ? "completed"
+        : turnReason.kind === "aborted"
+          ? "cancelled"
+          : "failed";
+      for (const prompt of admittedRuns) {
+        if (!prompt.run) continue;
+        await this.appendEvent(state.sessionId, {
+          type: "run/settled",
+          payload: {
+            runId: prompt.run.runId,
+            promptId: prompt.id,
+            turn,
+            status: runStatus,
+            reason: turnReason,
+          },
+        });
+      }
       // Match the Harness recovery boundary: return prompts claimed for
       // steps that never admitted them. A cancel that explicitly clears the
       // inbox must not resurrect its discarded input.
@@ -942,6 +976,12 @@ export class AgentRuntime {
     originalEvents: readonly AgentEvent[],
   ): Promise<void> {
     const openTurns = new Set<number>();
+    const acceptedRuns = new Map<string, AgentRunIdentity>();
+    const startedRunInputs = new Set<string>();
+    const settledRunIds = new Set<string>();
+    const admittedPromptTurns = new Map<string, number>();
+    const completedTurnReasons = new Map<number, AgentTurnEndReason>();
+    const unknownSideEffectTurns = new Set<number>();
     const openSteps = new Map<string, { turn: number; step: number; chunks: AgentContentBlock[] }>();
     const pending = new Map<string, { turn: number; step: number; call: AgentToolCall; dispatched: boolean }>();
     const stepKey = (turn: number, step: number) => `${turn}/${step}`;
@@ -951,7 +991,21 @@ export class AgentRuntime {
       switch (event.type) {
         case "agent/status": running = event.payload.status === "running"; break;
         case "turn/started": openTurns.add(event.payload.turn); break;
-        case "turn/completed": openTurns.delete(event.payload.turn); break;
+        case "turn/completed":
+          openTurns.delete(event.payload.turn);
+          completedTurnReasons.set(event.payload.turn, event.payload.reason);
+          break;
+        case "agent/inbox/spliced":
+          for (const prompt of event.payload.inserted) {
+            if (prompt.run) acceptedRuns.set(prompt.id, prompt.run);
+          }
+          break;
+        case "run/started":
+          startedRunInputs.add(event.payload.promptId);
+          admittedPromptTurns.set(event.payload.promptId, event.payload.turn);
+          break;
+        case "run/settled": settledRunIds.add(event.payload.promptId); break;
+        case "user/message": admittedPromptTurns.set(event.payload.message.id, event.payload.turn); break;
         case "step/started": {
           const { turn, step } = event.payload;
           openSteps.set(stepKey(turn, step), { turn, step, chunks: [] });
@@ -984,6 +1038,7 @@ export class AgentRuntime {
         case "tool/result": {
           const { turn, step, callId } = event.payload;
           pending.delete(callKey(turn, step, callId));
+          if (event.payload.recovery === "unknown-outcome") unknownSideEffectTurns.add(turn);
           break;
         }
       }
@@ -1016,6 +1071,35 @@ export class AgentRuntime {
       await this.appendEvent(sessionId, {
         type: "turn/completed",
         payload: { turn, reason },
+      });
+      completedTurnReasons.set(turn, reason);
+    }
+    for (const [promptId, turn] of admittedPromptTurns) {
+      if (settledRunIds.has(promptId)) continue;
+      const accepted = acceptedRuns.get(promptId);
+      if (!accepted) continue;
+      if (!startedRunInputs.has(promptId)) {
+        await this.appendEvent(sessionId, { type: "run/started", payload: { ...accepted, promptId, turn } });
+      }
+      const terminalReason = completedTurnReasons.get(turn);
+      const unknownSideEffect = unknownSideEffectTurns.has(turn)
+        || [...pending.values()].some((entry) => entry.turn === turn && entry.dispatched);
+      const status = !terminalReason || unknownSideEffect
+        ? "outcome_unknown"
+        : terminalReason.kind === "aborted"
+          ? "cancelled"
+          : terminalReason.kind === "failed"
+            ? "failed"
+            : "completed";
+      await this.appendEvent(sessionId, {
+        type: "run/settled",
+        payload: {
+          runId: accepted.runId,
+          promptId,
+          turn,
+          status,
+          reason: terminalReason ?? reason,
+        },
       });
     }
     if (running) {

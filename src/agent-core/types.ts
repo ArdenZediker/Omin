@@ -64,6 +64,15 @@ export interface AgentPrompt {
   images?: AgentImage[];
   config: AgentModelConfig;
   system?: string;
+  /** Present on run-start inputs. Older logs and steering input may omit it. */
+  run?: AgentRunIdentity;
+}
+
+export interface AgentRunIdentity {
+  runId: string;
+  source: "chat" | "scheduled" | "subagent" | "expert-team";
+  parentRunId?: string;
+  deliveryId?: string;
 }
 
 export interface AgentUsage {

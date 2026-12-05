@@ -5,6 +5,7 @@ import type {
   AgentImage,
   AgentMessage,
   AgentModelConfig,
+  AgentRunIdentity,
   AgentSessionId,
   AgentToolSchema,
 } from "../agent-core";
@@ -237,6 +238,7 @@ export async function promptAgentSession(
   model: AgentModelConfig,
   system?: string,
   images?: AgentImage[],
+  run?: AgentRunIdentity,
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.prompt", {
     sessionId,
@@ -244,6 +246,7 @@ export async function promptAgentSession(
     ...(images?.length ? { images } : {}),
     model,
     ...(system ? { system } : {}),
+    ...(run ? { run } : {}),
   });
   return result.promptId;
 }

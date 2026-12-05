@@ -127,6 +127,7 @@ export class AgentHost {
             model: request.params.model,
             ...(request.params.system ? { system: request.params.system } : {}),
             ...(request.params.images?.length ? { images: request.params.images } : {}),
+            ...(request.params.run ? { run: request.params.run } : {}),
           },
         );
         // Completion is represented by durable events. Keep the promise

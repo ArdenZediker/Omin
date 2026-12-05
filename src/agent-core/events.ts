@@ -2,6 +2,7 @@ import type {
   AgentMessage,
   AgentModelConfig,
   AgentPrompt,
+  AgentRunIdentity,
   AgentSessionId,
   AgentTokenUsage,
   AgentToolCall,
@@ -53,6 +54,17 @@ export type AgentEvent =
   | AgentEventBase<"agent/inbox/recovered", {
       /** Reinsert these unadmitted claims in their original order. */
       promptIds: string[];
+    }>
+  | AgentEventBase<"run/started", AgentRunIdentity & {
+      promptId: string;
+      turn: number;
+    }>
+  | AgentEventBase<"run/settled", {
+      runId: string;
+      promptId: string;
+      turn: number;
+      status: "completed" | "failed" | "cancelled" | "outcome_unknown";
+      reason: AgentTurnEndReason;
     }>
   | AgentEventBase<"request/header", {
       turn: number;

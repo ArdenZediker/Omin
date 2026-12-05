@@ -68,7 +68,7 @@ import { initializePluginRegistry } from "./plugins/registry";
 import { useThemeSync } from "./hooks/useThemeSync";
 import { formatMessageClipboardText, writeClipboardWithFiles } from "./chat/messageClipboard";
 import { isPendingProjectPlaceholder } from "./chat/storage";
-import { recoverAgentHostSession } from "./app/agentHostRuntime";
+import { readAgentHostRunOutcome, recoverAgentHostSession } from "./app/agentHostRuntime";
 import { readBackgroundSubAgent } from "./chat/backgroundSubAgent";
 import "./App.css";
 
@@ -877,6 +877,7 @@ function MainApp() {
     ...desktopActions,
     sendSystemNotification,
     runScheduledSessionTurn: async (sessionId: string, prompt: string, taskOptions?: {
+      runId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -886,6 +887,7 @@ function MainApp() {
     }) => {
       return await runScheduledSessionTurn(sessionId, prompt, { ...taskOptions, background: true, scheduledTaskRun: true });
     },
+    readScheduledRunOutcome: readAgentHostRunOutcome,
     createScheduledRunSession: (input: { taskId: string; taskTitle: string; scheduledAt: number; source: "scheduled" | "manual" }) => {
       const previousChatId = activeChatId;
       const session = createSessionFromMessages([], activeProjectId);

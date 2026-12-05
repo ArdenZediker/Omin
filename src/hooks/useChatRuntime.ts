@@ -519,6 +519,7 @@ export function useChatRuntime({
       getParentSessionId: () => string | null;
       project: Project | null;
       cwd: string;
+      parentRunId: string;
     }): NonNullable<SubAgentRunContext["startBackgroundSubAgent"]> => async (task) => {
       const parentSessionId = options.getParentSessionId();
       if (!parentSessionId) throw new Error("请先保存父会话，再派遣后台子 Agent。");
@@ -561,6 +562,7 @@ export function useChatRuntime({
         system: task.systemPrompt,
         tools: task.tools,
         signal: childAbortController.signal,
+        runIdentity: { runId: task.runId, source: "subagent", parentRunId: options.parentRunId },
         executeClientToolCall: async (call) => {
           if (!allowedTools.has(call.name) || call.name === "agent") {
             throw new Error("后台子 Agent 无权调用此工具。");
@@ -1264,6 +1266,7 @@ export function useChatRuntime({
 
       const abortController = new AbortController();
       const runId = startSessionRun(sessionId, abortController);
+      const taskId = generateTaskId();
       const petThoughtId = startPetThought(sessionId, conversationMessages);
       const executionProject = options.projectOverride ?? resolvedActiveProject;
       const builtin = sessionId ? readBuiltinSessionState(sessionId) : null;
@@ -1273,7 +1276,7 @@ export function useChatRuntime({
         workspacePath: getWorkspacePathForSession(sessionId),
         signal: abortController.signal,
       };
-      const plan = createPlanApprovalRun(builtin?.planMode ?? false, () => toolScope, generateTaskId());
+      const plan = createPlanApprovalRun(builtin?.planMode ?? false, () => toolScope, taskId);
       toolScope.plan = plan;
       const systemPrompt = resolveProjectSystemPrompt(options.projectOverride);
       const knowledgeCollectionId = executionProject?.knowledgeCollectionId ?? null;
@@ -1338,6 +1341,7 @@ export function useChatRuntime({
             getParentSessionId: () => sessionId,
             project: executionProject,
             cwd: getWorkspacePathForSession(sessionId),
+            parentRunId: taskId,
           });
         }
         const canAsk = !isCompactWindow && view === "chat" && modelRegistry.getModelConfig(executionModel)?.toolCalling !== false;
@@ -1732,6 +1736,7 @@ export function useChatRuntime({
     async (sessionId: string, content: string, options?: {
       background?: boolean;
       scheduledTaskRun?: boolean;
+      runId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -1877,6 +1882,7 @@ export function useChatRuntime({
             getParentSessionId: () => session.id,
             project: targetProject,
             cwd: taskWs,
+            parentRunId: options?.runId ?? taskId,
           });
         }
 
@@ -1925,6 +1931,17 @@ export function useChatRuntime({
           tools: [...runTools, ...(builtin.planMode && !toolScope.unattended ? [PLAN_APPROVAL_TOOL] : [])],
           executeToolCall: (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext),
           enabledSkillIds,
+          agentHost: ENABLE_AGENT_HOST_TURNS ? {
+            omniSessionId: session.id,
+            cwd: taskWs,
+            title: session.title,
+            prompt: content,
+            runIdentity: {
+              runId: options?.runId ?? taskId,
+              source: options?.scheduledTaskRun ? "scheduled" : "chat",
+              ...(options?.scheduledTaskRun && options.runId ? { deliveryId: options.runId } : {}),
+            },
+          } : undefined,
         });
 
         if (!isCurrentSessionRun(session.id, runId, abortController)) {
@@ -2080,6 +2097,7 @@ export function useChatRuntime({
     async (sessionId: string, prompt: string, options?: {
       background?: boolean;
       scheduledTaskRun?: boolean;
+      runId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -2239,6 +2257,7 @@ export function useChatRuntime({
             omniSessionId: sessionId,
             cwd: taskWs,
             prompt: content,
+            runIdentity: { runId: taskId, source: "chat" as const },
           }
         : undefined;
       const scopedCurrentMessages = getScopedConversationMessages();
@@ -2357,6 +2376,7 @@ export function useChatRuntime({
             getParentSessionId: () => sessionId,
             project: activeProject,
             cwd: taskWs,
+            parentRunId: taskId,
           });
         }
         if (activeExpertTeam) {

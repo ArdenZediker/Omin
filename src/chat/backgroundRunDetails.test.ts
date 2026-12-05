@@ -55,6 +55,23 @@ describe("projectBackgroundRunDetail", () => {
     expect(detail.usageExact).toBe(false);
   });
 
+  it("prefers the durable run settlement when the turn event alone is ambiguous", () => {
+    const events: AgentEvent[] = [
+      event("user/message", 1_000, {
+        turn: 1, step: 1,
+        message: { id: "dispatch", role: "user", content: [], createdAt: 1_000 },
+      }),
+      event("turn/started", 1_100, { turn: 1 }),
+      event("turn/completed", 2_000, { turn: 1, reason: { kind: "failed", code: "HOST_INTERRUPTED", message: "recovered" } }),
+      event("run/settled", 2_100, {
+        runId: "run-1", promptId: "dispatch", turn: 1, status: "outcome_unknown",
+        reason: { kind: "failed", code: "HOST_INTERRUPTED", message: "recovered" },
+      }),
+    ];
+    expect(projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "dispatch" } }, events))
+      .toMatchObject({ status: "outcome_unknown", finishedAt: 2_100 });
+  });
+
   it("only includes the dispatch turn and marks a dead running Host outcome unknown", () => {
     const events: AgentEvent[] = [
       event("turn/started", 1_000, { turn: 1 }),

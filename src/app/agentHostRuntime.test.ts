@@ -48,6 +48,7 @@ vi.mock("./agentHostClient", () => ({
 
 import {
   deleteAgentHostSession,
+  readAgentHostRunOutcome,
   recoverAgentHostSession,
   readAgentHostTurnOutcome,
   runAgentHostTurn,
@@ -62,6 +63,7 @@ describe("readAgentHostTurnOutcome", () => {
   });
 
   it("reads the bound dispatch turn instead of a later child-session conversation", async () => {
+    mocks.agentSessionStatus.mockResolvedValue({ running: false });
     mocks.readAgentEvents.mockResolvedValue([
       { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
       { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
@@ -83,6 +85,7 @@ describe("readAgentHostTurnOutcome", () => {
   });
 
   it("keeps a missing or unfinished dispatch turn unknown even when later turns completed", async () => {
+    mocks.agentSessionStatus.mockResolvedValue({ running: false });
     mocks.readAgentEvents.mockResolvedValue([
       { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
       { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
@@ -95,6 +98,62 @@ describe("readAgentHostTurnOutcome", () => {
     await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "missing" }))
       .resolves.toMatchObject({ status: "outcome_unknown" });
     await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "different" }))
+      .resolves.toMatchObject({ status: "outcome_unknown" });
+  });
+
+  it("uses a durable run settlement instead of inferring success from the turn", async () => {
+    mocks.agentSessionStatus.mockResolvedValue({ running: false });
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "user/message", payload: {
+        turn: 1, step: 1, message: { id: "dispatch", role: "user", createdAt: 1, content: [] },
+      } },
+      { seq: 2, sessionId: "host-1", at: 2, type: "run/settled", payload: {
+        runId: "run-1", promptId: "dispatch", turn: 1, status: "outcome_unknown",
+        reason: { kind: "failed", code: "HOST_INTERRUPTED", message: "recovered" },
+      } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
+      .resolves.toMatchObject({ status: "outcome_unknown" });
+  });
+});
+
+describe("readAgentHostRunOutcome", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.agentSessionStatus.mockResolvedValue({ running: false });
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
+  });
+
+  it("projects a scheduled run from its stable identity and excludes later turns", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "agent/inbox/spliced", payload: { target: "next-turn", start: 0, inserted: [
+        { id: "prompt-1", content: "daily", config: { provider: "mock", model: "mock" }, run: { runId: "run-1", source: "scheduled" } },
+      ] } },
+      { seq: 2, sessionId: "host-1", at: 2, type: "run/started", payload: { runId: "run-1", promptId: "prompt-1", source: "scheduled", turn: 1 } },
+      { seq: 3, sessionId: "host-1", at: 3, type: "assistant/message", payload: { turn: 1, step: 1, message: {
+        id: "answer-1", role: "assistant", content: [{ type: "text", text: "report" }], createdAt: 3,
+      } } },
+      { seq: 4, sessionId: "host-1", at: 4, type: "run/settled", payload: {
+        runId: "run-1", promptId: "prompt-1", turn: 1, status: "completed", reason: { kind: "completed" },
+      } },
+      { seq: 5, sessionId: "host-1", at: 5, type: "run/settled", payload: {
+        runId: "run-2", promptId: "prompt-2", turn: 2, status: "completed", reason: { kind: "completed" },
+      } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostRunOutcome("omni-1", "run-1"))
+      .resolves.toEqual({ status: "completed", report: "report" });
+  });
+
+  it("does not infer completion when the host turn lacks a run settlement", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      { seq: 1, sessionId: "host-1", at: 1, type: "run/started", payload: { runId: "run-1", promptId: "p1", source: "scheduled", turn: 1 } },
+      { seq: 2, sessionId: "host-1", at: 2, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostRunOutcome("omni-1", "run-1"))
       .resolves.toMatchObject({ status: "outcome_unknown" });
   });
 });
@@ -392,6 +451,7 @@ describe("runAgentHostTurn", () => {
       history: [],
       prompt: "plan",
       modelId: "mock-model",
+      runIdentity: { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
     });
 
     await vi.waitFor(() => {
@@ -401,6 +461,7 @@ describe("runAgentHostTurn", () => {
         { provider: "mock", model: "mock-model" },
         undefined,
         undefined,
+        { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
       );
     });
 

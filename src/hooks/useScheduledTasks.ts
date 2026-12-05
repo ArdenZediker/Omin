@@ -30,6 +30,7 @@ export type ScheduledReminderActions = {
   runScheduledSessionTurn?: (sessionId: string, prompt: string, options?: {
     background?: boolean;
     scheduledTaskRun?: boolean;
+    runId?: string;
     skillIds?: string[];
     knowledgeCollectionId?: string | null;
     knowledgeCollectionName?: string | null;
@@ -37,6 +38,11 @@ export type ScheduledReminderActions = {
     expertName?: string | null;
     connectorIds?: string[];
   }) => Promise<string | void>;
+  readScheduledRunOutcome?: (sessionId: string, runId: string) => Promise<{
+    status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
+    report?: string;
+    error?: string;
+  } | null>;
   /** 为一次任务运行创建独立聊天会话；返回 null 表示创建失败。 */
   createScheduledRunSession?: (input: {
     taskId: string;
@@ -240,18 +246,48 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         catch (error) { report({ taskId: task.id, code: "storage", message: `无法读取提醒状态：${errorText(error)}` }); return; }
         if (!owns()) return;
         if (previous?.status === "claimed") {
-          try {
-            const recovered = await store.settle(
-              previous,
-              "unknown",
-              "应用在投递完成前退出，结果未知；为避免重复执行，未自动重跑。",
-            );
-            // A different writer won the transition. Recheck on the next tick.
-            if (!recovered) return;
-            previous = recovered;
-          } catch (error) {
-            report({ taskId: task.id, code: "storage", message: `无法恢复上次运行记录：${errorText(error)}` });
-            return;
+          if (previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
+            try {
+              const outcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
+              if (outcome?.status === "queued" || outcome?.status === "running") {
+                showRecord(previous);
+                clearIssue(task.id);
+                return;
+              }
+              if (outcome?.status === "completed" || outcome?.status === "failed"
+                || outcome?.status === "interrupted" || outcome?.status === "outcome_unknown") {
+                const recoveredStatus: Exclude<ScheduleDeliveryStatus, "claimed"> = outcome.status === "completed"
+                  ? "delivered"
+                  : outcome.status === "failed" ? "failed" : "unknown";
+                const reconciled = await store.settle(
+                  previous,
+                  recoveredStatus,
+                  outcome.error ?? (outcome.status === "completed" ? undefined : "已从 Agent Host 运行事件恢复定时任务结果。"),
+                  outcome.report ? compactRunSummary(outcome.report) : undefined,
+                );
+                if (!reconciled) return;
+                previous = reconciled;
+              }
+            } catch {
+              // Preserve the claim until the Host can be queried; never infer that execution did not start.
+              showRecord(previous);
+              return;
+            }
+          }
+          if (previous.status === "claimed") {
+            try {
+              const recovered = await store.settle(
+                previous,
+                "unknown",
+                "应用在投递完成前退出，结果未知；为避免重复执行，未自动重跑。",
+              );
+              // A different writer won the transition. Recheck on the next tick.
+              if (!recovered) return;
+              previous = recovered;
+            } catch (error) {
+              report({ taskId: task.id, code: "storage", message: `无法恢复上次运行记录：${errorText(error)}` });
+              return;
+            }
           }
         }
         showRecord(previous);
@@ -309,6 +345,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
               deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId, task.prompt, {
                 background: true,
                 scheduledTaskRun: true,
+                runId: record.claimId,
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -392,6 +429,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
           deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId!, task.prompt, {
             scheduledTaskRun: true,
+            runId: manualRunId,
               ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
               ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
               ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -511,7 +549,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         const entries: ScheduleHistoryEntry[] = [];
         for (const entry of originalEntries) {
           if (!active) return;
-          if (isOwner && ready && entry.source === "manual" && entry.status === "claimed") {
+          if (isOwner && ready && entry.source === "manual" && entry.status === "claimed"
+            && (!entry.sessionId || !current.current.desktopActions.readScheduledRunOutcome)) {
             const recovered = await scheduleHistoryStore.recoverManualRun(
               entry.id,
               "应用在任务完成前退出，结果未知；为避免重复执行，未自动重跑。",
@@ -522,6 +561,32 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             entries.push(entry);
           }
         }
+        const reconciledEntries: ScheduleHistoryEntry[] = [];
+        for (const entry of entries) {
+          if (!active) return;
+          if (isOwner && ready && entry.sessionId && entry.status === "claimed"
+            && current.current.desktopActions.readScheduledRunOutcome) {
+            try {
+              const outcome = await current.current.desktopActions.readScheduledRunOutcome(entry.sessionId, entry.id);
+              const terminal = outcome?.status === "completed" || outcome?.status === "failed"
+                || outcome?.status === "interrupted" || outcome?.status === "outcome_unknown";
+              if (terminal) {
+                const status = outcome.status === "completed" ? "delivered"
+                  : outcome.status === "failed" ? "failed" : "unknown";
+                const updated = await scheduleHistoryStore.append({
+                  ...entry,
+                  status,
+                  ...(outcome.report ? { summary: compactRunSummary(outcome.report) } : {}),
+                  ...(outcome.error ? { message: outcome.error } : {}),
+                });
+                reconciledEntries.push(updated);
+                continue;
+              }
+            } catch { /* Keep the durable history as-is; reconciliation is best-effort and never replays. */ }
+          }
+          reconciledEntries.push(entry);
+        }
+        entries.splice(0, entries.length, ...reconciledEntries);
         if (!active) return;
         setRunSessionIds((ids) => [...new Set([...entries.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []), ...ids])]);
         setRunSessionTasks((items) => ({ ...Object.fromEntries(entries.flatMap((entry) => entry.sessionId

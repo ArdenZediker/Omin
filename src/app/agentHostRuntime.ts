@@ -3,6 +3,7 @@ import type {
   AgentEvent,
   AgentImage,
   AgentMessage,
+  AgentRunIdentity,
   AgentUsage,
 } from "../agent-core";
 import {
@@ -95,6 +96,28 @@ export async function readAgentHostTurnOutcome(
   const allEvents = await readAgentEvents(hostSessionId);
   if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
   const events = allEvents.filter((event) => event.sessionId === hostSessionId);
+  if (expectedInput) {
+    const settled = events.find((event) => event.type === "run/settled"
+      && event.payload.promptId === expectedInput.promptId);
+    if (settled?.type === "run/settled") {
+      switch (settled.payload.status) {
+        case "completed": {
+          const assistant = [...events].reverse().find((event) => event.type === "assistant/message"
+            && event.payload.turn === settled.payload.turn);
+          const report = assistant?.type === "assistant/message" ? textBlocks(assistant.payload.message).trim() : "";
+          return report
+            ? { status: "completed", report }
+            : { status: "failed", error: "运行已结算，但没有有效报告" };
+        }
+        case "failed": return { status: "failed", error: settled.payload.reason.kind === "failed" ? settled.payload.reason.message : "运行失败" };
+        case "cancelled": return {
+          status: "interrupted",
+          error: settled.payload.reason.kind === "aborted" ? settled.payload.reason.message ?? "任务已中断" : "任务已中断",
+        };
+        case "outcome_unknown": return { status: "outcome_unknown", error: "运行已中断，外部操作结果需要核对" };
+      }
+    }
+  }
   const turn = findBackgroundDispatchTurn(events, expectedInput);
   if (turn === undefined) {
     return { status: "outcome_unknown", error: "没有找到后台任务对应的持久输入" };
@@ -120,6 +143,56 @@ export async function readAgentHostTurnOutcome(
   return { status: "failed", error: ending.payload.reason.message };
 }
 
+export async function readAgentHostRunOutcome(
+  omniSessionId: string,
+  runId: string,
+): Promise<{
+  status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
+  report?: string;
+  error?: string;
+} | null> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return null;
+  await startAgentHost();
+  const snapshot = await readAgentEvents(hostSessionId);
+  if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
+  const events = snapshot.filter((event) => event.sessionId === hostSessionId);
+  const running = await agentSessionStatus(hostSessionId);
+  const accepted = events.some((event) => event.type === "agent/inbox/spliced"
+    && event.payload.inserted.some((prompt) => prompt.run?.runId === runId));
+  const started = [...events].reverse().find((event) => event.type === "run/started" && event.payload.runId === runId);
+  const settled = [...events].reverse().find((event) => event.type === "run/settled" && event.payload.runId === runId);
+  if (settled?.type === "run/settled") {
+    switch (settled.payload.status) {
+      case "completed": {
+        const assistant = [...events].reverse().find((event) => event.type === "assistant/message"
+          && event.payload.turn === settled.payload.turn);
+        const report = assistant?.type === "assistant/message" ? textBlocks(assistant.payload.message).trim() : "";
+        return report
+          ? { status: "completed", report }
+          : { status: "failed", error: "运行已结算，但没有有效报告" };
+      }
+      case "failed": return { status: "failed", error: settled.payload.reason.kind === "failed" ? settled.payload.reason.message : "运行失败" };
+      case "cancelled": return {
+        status: "interrupted",
+        error: settled.payload.reason.kind === "aborted" ? settled.payload.reason.message ?? "任务已中断" : "任务已中断",
+      };
+      case "outcome_unknown": return { status: "outcome_unknown", error: "运行中断，外部操作结果需要核对" };
+    }
+  }
+  if (started?.type === "run/started") {
+    const turnEnded = events.some((event) => event.type === "turn/completed" && event.payload.turn === started.payload.turn);
+    if (turnEnded || !running.running) return { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对" };
+    return { status: "running" };
+  }
+  if (accepted) {
+    return running.running
+      ? { status: "queued" }
+      : { status: "outcome_unknown", error: "运行已接收但尚未留下开始记录；为避免重复执行，状态待核对" };
+  }
+  return null;
+}
+
 interface HostSessionRecord {
   hostSessionId: string;
 }
@@ -141,6 +214,7 @@ export interface AgentHostTurnOptions {
     call: ChatToolCall,
   ) => Promise<string | ToolCallOutcome>;
   signal?: AbortSignal;
+  runIdentity?: AgentRunIdentity;
   onChunk?: (chunk: string) => void;
   onReasoning?: (reasoning: string) => void;
   onToolStep?: (step: ChatStep) => void;
@@ -553,6 +627,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       createAgentModelConfig(options.modelId),
       options.system,
       options.images,
+      options.runIdentity,
     );
     options.onPromptQueued?.(hostSessionId, promptId);
   } catch (error: unknown) {

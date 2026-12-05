@@ -38,6 +38,16 @@ function addUsage(target: AgentTokenUsage, source: AgentTokenUsage): void {
 }
 
 function eventStatus(record: BackgroundSubAgentRecord, events: readonly AgentEvent[]): BackgroundRunDetailStatus {
+  const settled = [...events].reverse().find((event) => event.type === "run/settled"
+    && event.payload.runId === record.runId);
+  if (settled?.type === "run/settled") {
+    switch (settled.payload.status) {
+      case "completed": return "completed";
+      case "failed": return "failed";
+      case "cancelled": return "interrupted";
+      case "outcome_unknown": return "outcome_unknown";
+    }
+  }
   const ending = [...events].reverse().find((event) => event.type === "turn/completed");
   if (ending?.type === "turn/completed") {
     switch (ending.payload.reason.kind) {
@@ -105,12 +115,14 @@ export function projectBackgroundRunDetail(
   usageExact = assistantMessages > 0 && usageExact;
   const startedAt = firstTurn?.at ?? null;
   const ending = [...runEvents].reverse().find((event) => event.type === "turn/completed");
+  const settlement = [...runEvents].reverse().find((event) => event.type === "run/settled"
+    && event.payload.runId === record.runId);
   const status = eventStatus(record, runEvents);
   const hasLaterTurn = sessionEvents.some((event) =>
     event.type === "turn/started" && event.payload.turn > turn,
   );
   const effectiveStatus = status === "running" && (!hostRunning || hasLaterTurn) ? "outcome_unknown" : status;
-  const finishedAt = ending?.at ?? (TERMINAL_STATUSES.has(record.status) ? record.updatedAt : null);
+  const finishedAt = settlement?.at ?? ending?.at ?? (TERMINAL_STATUSES.has(record.status) ? record.updatedAt : null);
 
   return {
     runId: record.runId,

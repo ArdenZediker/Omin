@@ -25,6 +25,7 @@ export class AgentInbox {
     "next-step": [],
   };
   private readonly claimed = new Map<string, AgentPrompt>();
+  private readonly acceptedRunIds = new Set<string>();
   private commandTail: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -82,6 +83,9 @@ export class AgentInbox {
 
   append(target: AgentInboxTarget, prompt: AgentPrompt): Promise<void> {
     return this.serialize(async () => {
+      if (prompt.run && this.acceptedRunIds.has(prompt.run.runId)) {
+        throw new Error(`agent run "${prompt.run.runId}" was already accepted by this session`);
+      }
       await this.splice(target, this.state[target].length, 0, [prompt]);
     });
   }
@@ -186,7 +190,11 @@ export class AgentInbox {
     if (splice.outcome === "claimed") {
       for (const prompt of removed) this.claimed.set(prompt.id, prompt);
     }
-    for (const prompt of splice.inserted) this.claimed.delete(prompt.id);
+    // The splice is both the accepted receipt and the queue write.
+    for (const prompt of splice.inserted) {
+      this.claimed.delete(prompt.id);
+      if (prompt.run) this.acceptedRunIds.add(prompt.run.runId);
+    }
     return removed;
   }
 
