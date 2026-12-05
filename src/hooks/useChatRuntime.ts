@@ -2893,6 +2893,7 @@ export function useChatRuntime({
 
   return {
     resolvedActiveProject,
+    defaultWorkspacePath,
     editingMessageIndex,
     error,
     handleCancelEditUserMessage,

@@ -55,6 +55,7 @@ import type {
   ChatSendOptions,
   ChatSession,
 } from "../chat/types";
+import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import type { ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
 import { buildScheduledSessionActivityMap } from "../chat/scheduledSessionActivity";
 import type { ScheduledTaskRecord } from "../chat/types";
@@ -331,11 +332,14 @@ type MainChatViewProps = {
   loadingSessionIds: string[];
   /** Persisted task history, newest first, scoped to this webview. */
   taskHistory: TaskExecutionResult[];
+  /** 全局默认工作目录；会话目录解析的最后一级用户配置。 */
+  defaultWorkspacePath?: string;
 };
 
 export default function MainChatView({
   loadingSessionIds,
   taskHistory,
+  defaultWorkspacePath = "",
   activeProject,
   activeProjectId,
   activeChatId,
@@ -607,10 +611,13 @@ export default function MainChatView({
         /^[a-zA-Z]:[\\/]/.test(rawPath) ||
         rawPath.startsWith("/") ||
         rawPath.startsWith("\\\\");
-      const workspace = (activeProject?.workspacePath ?? "").replace(
-        /[\\/]+$/,
-        "",
-      );
+      const workspace = resolveSessionWorkspace({
+        sessionId: activeChatId,
+        session: activeSession,
+        sessionProject: projects.find((project) => project.id === activeSession?.projectId) ?? null,
+        activeProject,
+        defaultWorkspacePath,
+      }).replace(/[\\/]+$/, "");
       const absolute = isAbsolute
         ? rawPath
         : workspace
@@ -618,7 +625,13 @@ export default function MainChatView({
           : rawPath;
       void openArtifactPath(absolute);
     },
-    [],
+    [
+      activeChatId,
+      activeProject,
+      activeSession,
+      defaultWorkspacePath,
+      projects,
+    ],
   );
 
   // 「变更」面板当前展示的条目：由消息内「查看所有变更」按钮把该条消息的工具步骤汇总传上来（非 git，任务级文件改动清单）。
@@ -1135,7 +1148,13 @@ export default function MainChatView({
         return;
       }
       try {
-        const ws = activeProject?.workspacePath ?? "";
+        const ws = resolveSessionWorkspace({
+          sessionId: activeChatId,
+          session: activeSession,
+          sessionProject: projects.find((project) => project.id === activeSession?.projectId) ?? null,
+          activeProject,
+          defaultWorkspacePath,
+        });
         const baseDir =
           ws || (await invoke<string>("default_artifact_dir")).trim();
         const dir = ws ? ws : baseDir ? `${baseDir}/Omni` : "";
@@ -1197,7 +1216,14 @@ export default function MainChatView({
         );
       }
     },
-    [activeProject, activeChatId, showProjectNotice],
+  [
+    activeChatId,
+    activeProject,
+    activeSession,
+    defaultWorkspacePath,
+    projects,
+    showProjectNotice,
+  ],
   );
   const layoutClassName = useMemo(() => {
     const classNames = ["main-chat-layout"];

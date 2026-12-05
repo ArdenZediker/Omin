@@ -525,6 +525,7 @@ function MainApp() {
     loadingSessionIds,
     taskRuntimeState,
     resolvedActiveProject,
+    defaultWorkspacePath,
     setEditingMessageIndex,
     setError,
   } = useChatRuntime({
@@ -1094,6 +1095,7 @@ function MainApp() {
           isLoading={isActiveSessionLoading}
           loadingSessionIds={loadingSessionIds}
           taskHistory={taskRuntimeState.history}
+          defaultWorkspacePath={defaultWorkspacePath}
           isSendBlocked={!hasModels}
           isStreaming={isStreaming}
           relatedContext={relatedContext}
