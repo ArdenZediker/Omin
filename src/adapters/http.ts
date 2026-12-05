@@ -28,9 +28,33 @@ export function isFirstByteTimeoutError(err: unknown): err is FirstByteTimeoutEr
 
 /** 429/5xx/网络错误最多重试次数（指数退避，含抖动） */
 const MAX_RETRIES = 3;
+/** 自动重试最多愿意等待多久；服务端要求更久时保留原始错误，不提前重试。 */
+const MAX_RETRY_DELAY_MS = 60_000;
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Request aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Request aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function retryAfterMs(value: string | null, now = Date.now()): number {
+  const raw = value?.trim() ?? "";
+  if (/^\d+$/.test(raw)) return Number(raw) * 1000;
+  if (!/^[A-Za-z]{3}/.test(raw)) return 0;
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, date - now) : 0;
 }
 
 /**
@@ -109,7 +133,7 @@ export async function postJsonWithRetry(
         const isTimeout = isFirstByteTimeoutError(error);
         if (!isTimeout) {
           attempt += 1;
-          await sleep(300 * 2 ** attempt + Math.random() * 200);
+          await waitForRetry(300 * 2 ** attempt + Math.random() * 200, signal);
           continue;
         }
       }
@@ -120,11 +144,15 @@ export async function postJsonWithRetry(
       const status = response.status;
       const retriable = retryable && (status >= 500 || status === 429 || status === 408 || status === 409);
       if (retriable && attempt < MAX_RETRIES) {
-        const retryAfter = Number(response.headers.get("retry-after")) || 0;
-        await response.body?.cancel().catch(() => {});
-        attempt += 1;
-        await sleep(Math.max(retryAfter * 1000, 300 * 2 ** attempt + Math.random() * 200));
-        continue;
+        const retryAfter = retryAfterMs(response.headers.get("retry-after"));
+        if (retryAfter <= MAX_RETRY_DELAY_MS) {
+          // Releasing the old response must not block cancellation or backoff.
+          void response.body?.cancel().catch(() => {});
+          attempt += 1;
+          const backoff = 300 * 2 ** attempt + Math.random() * 200;
+          await waitForRetry(Math.max(retryAfter, backoff), signal);
+          continue;
+        }
       }
       const err = await response.text().catch(() => "");
       throw new Error(`HTTP ${status}${err ? ` - ${err.slice(0, 500)}` : ""}`);

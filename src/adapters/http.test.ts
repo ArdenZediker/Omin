@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { iterateStream, postJsonStream, FirstByteTimeoutError, isFirstByteTimeoutError } from "./http";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { iterateStream, postJsonStream, postJsonWithRetry, FirstByteTimeoutError, isFirstByteTimeoutError } from "./http";
 
 type ReaderChunk = { done: boolean; value?: Uint8Array };
 
@@ -147,6 +147,83 @@ describe("postJsonStream HTTP 状态检查", () => {
     ).resolves.toBe(fakeResponse);
 
     fetchSpy.mockRestore();
+  });
+});
+
+describe("postJsonWithRetry 取消与 Retry-After", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("用户在网络退避阶段停止后立即退出，不再发起下一次请求", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("network unavailable"));
+
+    const request = postJsonWithRetry("https://example.com/api", {}, {}, controller.signal);
+    const result = expect(request).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it.each(["3", "Sun, 06 Dec 2026 00:00:03 GMT"])("尊重 Retry-After: %s", async (retryAfter) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers({ "retry-after": retryAfter }),
+        body: { cancel: vi.fn(async () => {}) },
+        text: async () => "rate limited",
+      } as unknown as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+    let settled = false;
+    const request = postJsonWithRetry("https://example.com/api", {}, {}, undefined)
+      .finally(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(request).resolves.toMatchObject({ status: 200 });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("取消限流等待时不阻塞在旧响应体的清理上", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const cancelBody = vi.fn(() => new Promise<void>(() => {}));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false, status: 429, headers: new Headers({ "retry-after": "30" }), body: { cancel: cancelBody },
+    } as unknown as Response);
+
+    const result = expect(postJsonWithRetry("https://example.com/api", {}, {}, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelBody).toHaveBeenCalledOnce();
+    controller.abort();
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it("服务端需要等待超过预算时保留 HTTP 错误，不提前重试", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false, status: 503, headers: new Headers({ "retry-after": "120" }), text: async () => "busy",
+    } as unknown as Response);
+
+    await expect(postJsonWithRetry("https://example.com/api", {}, {}, undefined)).rejects.toThrow("HTTP 503 - busy");
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

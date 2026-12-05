@@ -34,7 +34,7 @@ import {
   findLatestContextSample,
   measureContextTokens,
 } from "./tokenEstimator";
-import { isFirstByteTimeoutError } from "../adapters/http";
+import { isFirstByteTimeoutError, waitForRetry } from "../adapters/http";
 import { headTailClip } from "./textClip";
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -85,28 +85,9 @@ async function withFirstByteRetry<T>(
       if (!isFirstByteTimeoutError(err)) throw err;
       attempt += 1;
       // 退避后重试：首包超时多为瞬时（推理模型刚被调度 / 代理缓冲），给一点间隔再试。
-      await sleepWithSignal(Math.min(2 ** attempt * 1000, 8000) + Math.random() * 500, signal);
+      await waitForRetry(Math.min(2 ** attempt * 1000, 8000) + Math.random() * 500, signal);
     }
   }
-}
-
-/** 带取消感知的 sleep：signal 中止时立即 reject（AbortError），由上层停止续跑。 */
-function sleepWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Request aborted", "AbortError"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException("Request aborted", "AbortError"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 /** 根据是否流式 / 是否 thinking 模型，返回合适的 fetchWithTimeout 首包超时。 */
