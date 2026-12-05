@@ -195,6 +195,69 @@ describe("AgentHost", () => {
     });
   });
 
+  it("forks durable turn prefixes over the Host contract", async () => {
+    const host = new AgentHost(runtime());
+    const created = await host.handle(request("fork-create", {
+      command: "session.create",
+      params: { cwd: "/workspace", title: "source" },
+    }));
+    if (!created.ok || !("sessionId" in created.result)) {
+      throw new Error("session.create did not return a session id");
+    }
+    const sessionId = created.result.sessionId;
+    await host.handle(request("fork-prompt", {
+      command: "session.prompt",
+      params: { sessionId, content: "base", model: { provider: "test", model: "test-model" } },
+    }));
+    await host.handle(request("fork-idle", {
+      command: "session.when-idle",
+      params: { sessionId },
+    }));
+    const inspected = await host.handle(request("fork-inspect", {
+      command: "session.inspect",
+      params: { sessionId },
+    }));
+    if (!inspected.ok || !("events" in inspected.result)) {
+      throw new Error("session.inspect did not return events");
+    }
+    const boundary = inspected.result.events.find((event) =>
+      event.type === "turn/completed" && event.payload.turn === 1
+    );
+    if (!boundary) throw new Error("test setup did not complete turn 1");
+
+    const forked = await host.handle(request("fork-session", {
+      command: "session.fork",
+      params: {
+        sessionId,
+        throughSeq: boundary.seq,
+        cwd: "/workspace",
+        title: "fork",
+      },
+    }));
+    expect(forked).toMatchObject({
+      ok: true,
+      result: { forkedSessionId: expect.any(String) },
+    });
+    if (!forked.ok || !("forkedSessionId" in forked.result)) {
+      throw new Error("session.fork did not return a session id");
+    }
+    const copied = await host.handle(request("fork-inspect-copied", {
+      command: "session.inspect",
+      params: { sessionId: forked.result.forkedSessionId },
+    }));
+    if (!copied.ok || !("events" in copied.result)) {
+      throw new Error("session.inspect did not return fork events");
+    }
+    expect(copied.result.events[0]).toMatchObject({
+      type: "session/created",
+      payload: {
+        title: "fork",
+        fork: { sessionId, turn: 1 },
+      },
+    });
+    expect(copied.result.events.some((event) => event.type === "user/message")).toBe(true);
+  });
+
   it("cancels active sessions before shutting down", async () => {
     const model: ModelProvider = {
       async *stream({ signal }) {

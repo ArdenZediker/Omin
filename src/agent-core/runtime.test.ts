@@ -865,4 +865,98 @@ describe("AgentRuntime", () => {
     await expect(runtime.deleteSession("missing-session")).resolves.toBe(false);
     expect((await store.read("missing-session"))).toHaveLength(0);
   });
+
+  it("forks only a completed durable turn prefix without copying queue receipts", async () => {
+    const store = new InMemorySessionEventStore();
+    const replyModel: ModelProvider = {
+      async *stream(request: ModelRequest) {
+        const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
+        const text = lastUser ? `replied-${textBlocks(lastUser)}` : "replied";
+        yield { type: "text-delta", text };
+        yield { type: "finish", reason: { kind: "stop" } };
+      },
+    };
+    const runtime = new AgentRuntime({
+      store,
+      model: replyModel,
+      tools: new AgentToolRegistry(),
+      idFactory: fixedIds("fork"),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace", title: "source" });
+    await runtime.prompt(sessionId, "base", { model: MODEL });
+    const sourceEvents = await store.read(sessionId);
+    const boundary = sourceEvents.find((event) =>
+      event.type === "turn/completed" && event.payload.turn === 1
+    );
+    if (!boundary) throw new Error("test setup did not complete turn 1");
+
+    runtime.enqueueFollowup(sessionId, "queued and not admitted", { model: MODEL });
+    const forkedId = await runtime.forkSession(sessionId, {
+      throughSeq: boundary.seq,
+      cwd: "/workspace",
+      title: "fork",
+    });
+    await runtime.whenIdle(sessionId);
+
+    const forkedEvents = await store.read(forkedId);
+    const settled = sourceEvents.find((event) =>
+      event.type === "run/settled" && event.payload.turn === 1
+    );
+    const copiedSeq = Math.max(boundary.seq, settled?.seq ?? boundary.seq);
+    const expectedCopiedCount = sourceEvents.filter((event) =>
+      event.seq > 1 && event.seq <= copiedSeq && event.type !== "agent/status"
+    ).length;
+    expect(forkedEvents).toHaveLength(expectedCopiedCount + 1);
+    expect(forkedEvents[0]).toMatchObject({
+      type: "session/created",
+      payload: {
+        cwd: "/workspace",
+        title: "fork",
+        fork: { sessionId, throughSeq: copiedSeq, turn: 1 },
+      },
+    });
+    expect(forkedEvents.map((event) => event.seq).every((seq, index) => seq === index + 1)).toBe(true);
+    expect(forkedEvents.filter((event) => event.type === "agent/inbox/spliced")).toHaveLength(2);
+    expect(forkedEvents.filter((event) => event.type === "run/settled")).toHaveLength(1);
+    expect(forkedEvents.some((event) => event.type === "user/message"
+      && event.payload.message.id === "fork-1")).toBe(false);
+    expect(forkedEvents.some((event) => event.type === "agent/inbox/spliced"
+      && event.payload.inserted.some((prompt) => prompt.content === "queued and not admitted"))).toBe(false);
+    expect(projectMessages(forkedEvents).filter((message) => message.role === "user")
+      .map(textBlocks)).toEqual(["base"]);
+
+    await runtime.prompt(forkedId, "continue", { model: MODEL });
+    await runtime.whenIdle(forkedId);
+    const continued = await store.read(forkedId);
+    expect(projectMessages(continued).filter((message) => message.role === "user")
+      .map(textBlocks)).toEqual(["base", "continue"]);
+    expect(continued.some((event) => event.type === "assistant/message"
+      && textBlocks(event.payload.message) === "replied-continue")).toBe(true);
+  });
+
+  it("rejects fork boundaries that are not settled completed-turn prefixes", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([[
+        { type: "text-delta", text: "answer" },
+        { type: "finish", reason: { kind: "stop" } },
+      ]]),
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    await runtime.prompt(sessionId, "base", { model: MODEL });
+    const events = await store.read(sessionId);
+    const beforeBoundary = events.find((event) => event.type === "assistant/message");
+    if (!beforeBoundary) throw new Error("test setup did not emit an assistant message");
+
+    await expect(runtime.forkSession(sessionId, {
+      throughSeq: beforeBoundary.seq,
+      cwd: "/workspace",
+    })).rejects.toThrow("does not end at a completed turn boundary");
+    await expect(runtime.forkSession(sessionId, {
+      throughSeq: events[events.length - 1].seq + 1,
+      cwd: "/workspace",
+    })).rejects.toThrow("beyond the source session");
+  });
 });

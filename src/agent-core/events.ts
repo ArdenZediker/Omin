@@ -40,6 +40,14 @@ export type AgentEvent =
       title?: string;
       /** Existing conversation imported from the Omni store when the Host session was created. */
       history?: AgentMessage[];
+      /** Durable prefix source when this session was forked. */
+      fork?: {
+        sessionId: AgentSessionId;
+        /** Inclusive sequence copied from the source log. */
+        throughSeq: number;
+        /** Highest completed turn represented by throughSeq. */
+        turn: number;
+      };
     }>
   | AgentEventBase<"session/tools-configured", {
       tools: AgentToolSchema[];

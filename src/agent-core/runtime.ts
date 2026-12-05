@@ -62,6 +62,13 @@ export interface CreateAgentSessionOptions {
   history?: AgentMessage[];
 }
 
+export interface ForkAgentSessionOptions {
+  /** Inclusive persistent sequence copied from the source session. */
+  throughSeq: number;
+  cwd: string;
+  title?: string;
+}
+
 export interface PromptOptions {
   model: AgentModelConfig;
   system?: string;
@@ -165,6 +172,125 @@ export class AgentRuntime {
       },
     });
     const state = await this.createState(sessionId, [event]);
+    this.sessions.set(sessionId, state);
+    return sessionId;
+  }
+
+  /**
+   * Copies a durable, completed-turn event prefix into a new session without
+   * loading the source or executing history. Runtime-only facts are not copied:
+   * prompt queue receipts and run lifecycle state belong to the source run.
+   */
+  async forkSession(
+    sourceSessionId: AgentSessionId,
+    options: ForkAgentSessionOptions,
+  ): Promise<AgentSessionId> {
+    if (!Number.isSafeInteger(options.throughSeq) || options.throughSeq < 1) {
+      throw new Error("fork sequence must be a positive safe integer");
+    }
+
+    const sourceEvents = await this.store.read(sourceSessionId);
+    if (!sourceEvents.some((event) => event.type === "session/created")) {
+      throw new Error(`source Agent session "${sourceSessionId}" does not exist`);
+    }
+    if (options.throughSeq > sourceEvents[sourceEvents.length - 1].seq) {
+      throw new Error("fork sequence is beyond the source session");
+    }
+
+    let boundarySeq: number | undefined;
+    let boundaryTurn: number | undefined;
+    for (const event of sourceEvents) {
+      if (event.seq > options.throughSeq) break;
+      if (event.type !== "turn/completed") continue;
+      boundarySeq = event.seq;
+      boundaryTurn = event.payload.turn;
+    }
+    if (boundarySeq === undefined || boundaryTurn === undefined) {
+      throw new Error("fork sequence does not end at a completed turn boundary");
+    }
+    // A completed turn is not a self-contained prefix until its admitted runs
+    // are settled. Extend through the settlement tail before the next turn
+    // starts; other runtime facts remain source-owned.
+    for (const event of sourceEvents) {
+      if (event.seq > options.throughSeq && event.type === "turn/started") break;
+      if (event.type === "run/settled"
+        && event.payload.turn === boundaryTurn
+        && event.seq > boundarySeq) {
+        boundarySeq = event.seq;
+      }
+    }
+
+    const completedTurns = new Set(
+      sourceEvents
+        .filter((event) => event.seq <= boundarySeq && event.type === "turn/completed")
+        .map((event) => event.type === "turn/completed" ? event.payload.turn : 0),
+    );
+    for (const event of sourceEvents) {
+      if (event.seq > boundarySeq) break;
+      if (event.type !== "user/message") continue;
+      if (!completedTurns.has(event.payload.turn)) {
+        throw new Error("fork prefix contains an unfinished admitted turn");
+      }
+    }
+    if (completedTurns.size !== boundaryTurn) {
+      throw new Error("fork prefix contains an unfinished or missing turn");
+    }
+
+    const acceptedRuns = new Map<string, { runId?: string }>();
+    const admittedPromptTurns = new Map<string, number>();
+    const settledPromptIds = new Set<string>();
+    for (const event of sourceEvents) {
+      if (event.seq > boundarySeq) break;
+      if (event.type === "agent/inbox/spliced") {
+        for (const prompt of event.payload.inserted) {
+          acceptedRuns.set(prompt.id, prompt.run ?? {});
+        }
+      }
+      if (event.type === "run/started") {
+        acceptedRuns.set(event.payload.promptId, { runId: event.payload.runId });
+        admittedPromptTurns.set(event.payload.promptId, event.payload.turn);
+      }
+      if (event.type === "user/message") {
+        admittedPromptTurns.set(event.payload.message.id, event.payload.turn);
+      }
+      if (event.type === "run/settled") settledPromptIds.add(event.payload.promptId);
+    }
+    const unsettledPrompt = [...admittedPromptTurns.keys()]
+      .find((promptId) => acceptedRuns.get(promptId)?.runId && !settledPromptIds.has(promptId));
+    if (unsettledPrompt) {
+      throw new Error("fork prefix contains an unsettled run");
+    }
+
+    const sessionId = this.idFactory();
+    await this.appendEvent(sessionId, {
+      type: "session/created",
+      payload: {
+        cwd: options.cwd,
+        ...(options.title ? { title: options.title } : {}),
+        fork: {
+          sessionId: sourceSessionId,
+          throughSeq: boundarySeq,
+          turn: boundaryTurn,
+        },
+      },
+    });
+
+    const copied = sourceEvents.filter((event) =>
+      event.seq > 1 && event.seq <= boundarySeq && event.type !== "agent/status"
+    );
+    for (const event of copied) {
+      const draft: AgentEventDraft<typeof event.type> = {
+        type: event.type,
+        payload: structuredClone(event.payload) as AgentEventOf<typeof event.type>["payload"],
+        at: event.at,
+      };
+      await this.store.append(sessionId, draft);
+    }
+    const state = await this.createState(sessionId, [
+      ...(await this.store.read(sessionId, { limit: 1 })),
+      ...copied,
+    ]);
+    state.lastTurn = boundaryTurn;
     this.sessions.set(sessionId, state);
     return sessionId;
   }

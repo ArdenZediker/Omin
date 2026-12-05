@@ -45,6 +45,17 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.fork";
+      params: {
+        sessionId: AgentSessionId;
+        throughSeq: number;
+        cwd: string;
+        title?: string;
+      };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "session.configure-tools";
       params: { sessionId: AgentSessionId; tools: NativeToolDescriptor[] };
     }
@@ -168,6 +179,7 @@ export type HostCommand = HostRequest["command"];
 export type HostResult =
   | { pong: true; protocolVersion: 1 }
   | { sessionId: AgentSessionId }
+  | { forkedSessionId: AgentSessionId }
   | { promptId: string }
   | { removed: boolean }
   | { running: boolean }

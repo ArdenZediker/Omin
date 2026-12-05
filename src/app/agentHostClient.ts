@@ -255,6 +255,22 @@ export async function createAgentSession(
   return result.sessionId;
 }
 
+export async function forkAgentSession(
+  sessionId: AgentSessionId,
+  options: { throughSeq: number; cwd: string; title?: string },
+): Promise<AgentSessionId> {
+  const result = await requestAgentHost<{ forkedSessionId: AgentSessionId }>(
+    "session.fork",
+    {
+      sessionId,
+      throughSeq: options.throughSeq,
+      cwd: options.cwd,
+      ...(options.title ? { title: options.title } : {}),
+    },
+  );
+  return result.forkedSessionId;
+}
+
 export async function configureAgentSessionTools(
   sessionId: AgentSessionId,
   tools: ChatToolParam[],

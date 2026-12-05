@@ -109,6 +109,18 @@ export class AgentHost {
         this.trackSession(sessionId);
         return { sessionId };
       }
+      case "session.fork": {
+        const sessionId = await this.runtime.forkSession(
+          request.params.sessionId,
+          {
+            throughSeq: request.params.throughSeq,
+            cwd: request.params.cwd,
+            ...(request.params.title ? { title: request.params.title } : {}),
+          },
+        );
+        this.trackSession(sessionId);
+        return { forkedSessionId: sessionId };
+      }
       case "session.configure-tools": {
         this.trackSession(request.params.sessionId);
         if (!this.toolConfigurator) {
