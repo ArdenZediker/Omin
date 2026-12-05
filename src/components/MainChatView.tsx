@@ -82,7 +82,7 @@ import {
 } from "../app/sqliteStorage";
 import ChatInput from "./ChatInput";
 import ChatMessage from "./ChatMessage";
-import { readAgentHostTurnOutline } from "../app/agentHostRuntime";
+import { readAgentHostTurnOutlineWindow } from "../app/agentHostRuntime";
 import type { AgentHostTurnOutlineEntry } from "../app/agentHostRuntime";
 import CreateProjectDialog from "./CreateProjectDialog";
 import CreateExpertDialog from "./CreateExpertDialog";
@@ -427,6 +427,9 @@ export default function MainChatView({
   const prevArtifactCountRef = useRef(0);
   const [turnOutline, setTurnOutline] = useState<AgentHostTurnOutlineEntry[]>([]);
   const [turnOutlineLoading, setTurnOutlineLoading] = useState(false);
+  const [turnOutlineLoadingMore, setTurnOutlineLoadingMore] = useState(false);
+  const [turnOutlineAnchor, setTurnOutlineAnchor] = useState<number | null>(null);
+  const [turnOutlineHasMore, setTurnOutlineHasMore] = useState(false);
   const [turnOutlineError, setTurnOutlineError] = useState<string | null>(null);
   const [marketplaceFilter, setMarketplaceFilter] = useState<{
     kind: PluginKind;
@@ -525,27 +528,54 @@ export default function MainChatView({
       window.removeEventListener(ARTIFACTS_CHANGED_EVENT, onArtifactsChanged);
   }, [activeProject, activeChatId]);
 
+  const resetTurnOutline = useCallback(() => {
+    setTurnOutline([]);
+    setTurnOutlineAnchor(null);
+    setTurnOutlineHasMore(false);
+    setTurnOutlineError(null);
+    setTurnOutlineLoading(false);
+    setTurnOutlineLoadingMore(false);
+  }, []);
+
+  const loadTurnOutlinePage = useCallback(async (options: { more?: boolean } = {}) => {
+    if (!activeChatId) return;
+    if (options.more) {
+      if (turnOutlineLoadingMore || !turnOutlineHasMore || turnOutlineAnchor === null) return;
+      setTurnOutlineLoadingMore(true);
+    } else {
+      if (turnOutlineLoading) return;
+      setTurnOutlineLoading(true);
+      setTurnOutlineError(null);
+      setTurnOutlineAnchor(null);
+      setTurnOutlineHasMore(false);
+    }
+    try {
+      const page = await readAgentHostTurnOutlineWindow(activeChatId, {
+        ...(options.more && turnOutlineAnchor !== null ? { afterTurnSeq: turnOutlineAnchor } : {}),
+      });
+      setTurnOutlineAnchor(page.lastTurnSeq);
+      setTurnOutlineHasMore(page.hasMore);
+      setTurnOutline((current) => options.more
+        ? [...current, ...page.turns.filter((entry) => !current.some((existing) => existing.turn === entry.turn))]
+        : page.turns);
+    } catch (error: unknown) {
+      setTurnOutlineError(error instanceof Error ? error.message : String(error));
+      setTurnOutlineHasMore(false);
+    } finally {
+      setTurnOutlineLoading(false);
+      setTurnOutlineLoadingMore(false);
+    }
+  }, [activeChatId, turnOutlineAnchor, turnOutlineHasMore, turnOutlineLoading, turnOutlineLoadingMore]);
+
   // Long-session outline is read-only Host evidence. Load it when the tab is
   // opened, not on every transcript change, and never mutate the transcript.
   useEffect(() => {
-    if (!activeChatId || sidePanelTab !== "outline") return;
-    let cancelled = false;
-    setTurnOutlineLoading(true);
-    setTurnOutlineError(null);
-    readAgentHostTurnOutline(activeChatId)
-      .then((entries) => {
-        if (!cancelled) setTurnOutline(entries);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setTurnOutlineError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (!cancelled) setTurnOutlineLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeChatId, sidePanelTab]);
+    if (!activeChatId || sidePanelTab !== "outline") {
+      if (sidePanelTab !== "outline") resetTurnOutline();
+      return;
+    }
+    void loadTurnOutlinePage();
+  }, [activeChatId, sidePanelTab, loadTurnOutlinePage, resetTurnOutline]);
 
   // 点击消息中的产物卡片时：展开右侧边栏并切换到产物 tab，让产物在面板中打开。
   // ArtifactsPanel 自己监听同事件；这里同时保证面板可见。
@@ -2855,6 +2885,19 @@ export default function MainChatView({
                   })}
                 </div>
               )}
+              {turnOutlineLoadingMore ? (
+                <div className="chat-topic-panel__empty">正在加载更多轮次…</div>
+              ) : turnOutlineHasMore && !turnOutlineLoading ? (
+                <button
+                  type="button"
+                  className="chat-topic-panel__item"
+                  onClick={() => void loadTurnOutlinePage({ more: true })}
+                >
+                  <span className="chat-topic-panel__item-copy">
+                    <span className="chat-topic-panel__item-title">加载更多轮次</span>
+                  </span>
+                </button>
+              ) : null}
             </div>
           ) : null}
 
