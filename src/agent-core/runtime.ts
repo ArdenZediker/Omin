@@ -373,8 +373,11 @@ export class AgentRuntime {
   }
 
   /** Inspect persisted events without loading the session or reconciling its turn. */
-  async inspectEvents(sessionId: AgentSessionId): Promise<{ events: AgentEvent[]; running: boolean }> {
-    const events = await this.store.read(sessionId);
+  async inspectEvents(
+    sessionId: AgentSessionId,
+    options: { afterSeq?: number; limit?: number } = {},
+  ): Promise<{ events: AgentEvent[]; running: boolean }> {
+    const events = await this.store.read(sessionId, options);
     return { events, running: this.sessions.get(sessionId)?.running ?? false };
   }
 

@@ -127,7 +127,11 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "session.inspect";
-      params: { sessionId: AgentSessionId };
+      params: {
+        sessionId: AgentSessionId;
+        afterSeq?: number;
+        limit?: number;
+      };
     }
   | {
       kind: "request";

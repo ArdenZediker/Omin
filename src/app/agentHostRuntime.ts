@@ -82,9 +82,48 @@ export async function inspectAgentHostRun(omniSessionId: string): Promise<{ host
 export async function readAgentHostTurnOutline(
   omniSessionId: string,
 ): Promise<AgentHostTurnOutlineEntry[]> {
-  const snapshot = await inspectAgentHostRun(omniSessionId);
-  if (!snapshot.hostSessionId) return [];
-  return projectAgentHostTurnOutline(snapshot.events);
+  return readAgentHostTurnOutlineWindow(omniSessionId).then((page) => page.turns);
+}
+
+/**
+ * Read one paged window of turn outline entries. `afterTurnSeq` is the durable
+ * seq of the last outline entry already loaded; the next window starts at the
+ * following turn boundary. An empty `turns` array with `hasMore:false` means
+ * the durable log has no further started turns.
+ */
+export async function readAgentHostTurnOutlineWindow(
+  omniSessionId: string,
+  options: { afterTurnSeq?: number; limit?: number } = {},
+): Promise<{ hostSessionId: string; turns: AgentHostTurnOutlineEntry[]; hasMore: boolean; lastTurnSeq: number | null }> {
+  const sessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!sessionId) return { hostSessionId: "", turns: [], hasMore: false, lastTurnSeq: null };
+  await rehydrateAgentHostProviders(await startAgentHost());
+  const limit = Math.min(Math.max(1, options.limit ?? 40), 200);
+  const afterSeq = options.afterTurnSeq === undefined ? 0 : Math.max(0, options.afterTurnSeq);
+  const snapshot = await requestAgentHost<{ events: AgentEvent[]; running: boolean }>(
+    "session.inspect",
+    { sessionId, afterSeq, limit: limit * 50 },
+  );
+  if (readSessionMap()[omniSessionId]?.hostSessionId !== sessionId) {
+    return { hostSessionId: "", turns: [], hasMore: false, lastTurnSeq: null };
+  }
+  const starts = snapshot.events.filter((event) => event.type === "turn/started");
+  const selectedStarts = starts.slice(0, limit);
+  if (selectedStarts.length === 0) {
+    return { hostSessionId: sessionId, turns: [], hasMore: false, lastTurnSeq: null };
+  }
+  const selectedTurns = new Set(selectedStarts.flatMap((event) =>
+    event.type === "turn/started" ? [event.payload.turn] : [],
+  ));
+  const lastSelectedSeq = selectedStarts[selectedStarts.length - 1]!.seq;
+  const entries = projectAgentHostTurnOutline(snapshot.events)
+    .filter((entry) => selectedTurns.has(entry.turn));
+  return {
+    hostSessionId: sessionId,
+    turns: entries,
+    hasMore: starts.length > selectedStarts.length,
+    lastTurnSeq: lastSelectedSeq,
+  };
 }
 
 export async function cancelAgentHostTurn(omniSessionId: string, reason = "cancelled by user"): Promise<boolean> {

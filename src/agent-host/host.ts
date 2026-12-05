@@ -210,7 +210,10 @@ export class AgentHost {
         this.trackSession(request.params.sessionId);
         return { running: await this.runtime.isRunning(request.params.sessionId) };
       case "session.inspect":
-        return this.runtime.inspectEvents(request.params.sessionId);
+        return this.runtime.inspectEvents(request.params.sessionId, {
+          ...(request.params.afterSeq === undefined ? {} : { afterSeq: request.params.afterSeq }),
+          ...(request.params.limit === undefined ? {} : { limit: request.params.limit }),
+        });
       case "session.events": {
         this.trackSession(request.params.sessionId);
         const events = await this.runtime.readEvents(request.params.sessionId, {

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   ensureAgentHost: vi.fn(),
   failAgentHostClientToolCall: vi.fn(),
   promptAgentSession: vi.fn(),
+  requestAgentHost: vi.fn(),
   readSqliteBackedJson: vi.fn(),
   readAgentEvents: vi.fn(),
   respondAgentHostClientToolCall: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("./agentHostClient", () => ({
   ensureAgentHost: mocks.ensureAgentHost,
   failAgentHostClientToolCall: mocks.failAgentHostClientToolCall,
   promptAgentSession: mocks.promptAgentSession,
+  requestAgentHost: mocks.requestAgentHost,
   readAgentEvents: mocks.readAgentEvents,
   respondAgentHostClientToolCall: mocks.respondAgentHostClientToolCall,
   rehydrateAgentHostProviders: mocks.rehydrateAgentHostProviders,
@@ -53,6 +55,7 @@ vi.mock("./agentHostClient", () => ({
 import {
   deleteAgentHostSession,
   readAgentHostRunOutcome,
+  readAgentHostTurnOutlineWindow,
   recoverAgentHostSession,
   readAgentHostTurnOutcome,
   runAgentHostTurn,
@@ -686,5 +689,104 @@ describe("steerAgentHostTurn", () => {
 
     expect(mocks.agentSessionStatus).toHaveBeenCalledTimes(2);
     expect(mocks.steerAgentSession).toHaveBeenCalledOnce();
+  });
+});
+
+describe("readAgentHostTurnOutlineWindow", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
+  });
+
+  it("pages outline entries from durable turn boundaries", async () => {
+    const start = (seq: number, turn: number) => ({
+      seq,
+      sessionId: "host-1",
+      at: seq,
+      type: "turn/started",
+      payload: { turn },
+    } as AgentEvent);
+    const message = (seq: number, turn: number, text: string) => ({
+      seq,
+      sessionId: "host-1",
+      at: seq,
+      type: "user/message",
+      payload: {
+        turn,
+        step: 1,
+        message: {
+          id: `user-${turn}`,
+          role: "user",
+          createdAt: seq,
+          content: [{ type: "text", text }],
+        },
+      },
+    } as AgentEvent);
+    const completed = (seq: number, turn: number) => ({
+      seq,
+      sessionId: "host-1",
+      at: seq,
+      type: "turn/completed",
+      payload: { turn, reason: { kind: "completed" } },
+    } as AgentEvent);
+    mocks.requestAgentHost.mockImplementation(async (_command: string, params: {
+      sessionId: string;
+      afterSeq?: number;
+      limit?: number;
+    }) => {
+      expect(params.sessionId).toBe("host-1");
+      expect(params.limit).toBe(100);
+      const afterSeq = params.afterSeq ?? 0;
+      const allEvents = [
+        start(1, 1), message(2, 1, "第一轮"), completed(3, 1),
+        start(4, 2), message(5, 2, "第二轮"), completed(6, 2),
+        start(7, 3), message(8, 3, "第三轮"),
+      ];
+      return {
+        events: allEvents.filter((event) => event.seq > afterSeq),
+        running: false,
+      };
+    });
+
+    const firstPage = await readAgentHostTurnOutlineWindow("omni-1", { limit: 2 });
+    expect(firstPage).toEqual({
+      hostSessionId: "host-1",
+      turns: [
+        { turn: 1, seq: 1, prompt: "第一轮", response: "" },
+        { turn: 2, seq: 4, prompt: "第二轮", response: "" },
+      ],
+      hasMore: true,
+      lastTurnSeq: 4,
+    });
+
+    const secondPage = await readAgentHostTurnOutlineWindow("omni-1", {
+      afterTurnSeq: firstPage.lastTurnSeq ?? 0,
+      limit: 2,
+    });
+    expect(secondPage).toEqual({
+      hostSessionId: "host-1",
+      turns: [{ turn: 3, seq: 7, prompt: "第三轮", response: "" }],
+      hasMore: false,
+      lastTurnSeq: 7,
+    });
+    expect(mocks.requestAgentHost).toHaveBeenNthCalledWith(
+      1,
+      "session.inspect",
+      { sessionId: "host-1", afterSeq: 0, limit: 100 },
+    );
+    expect(mocks.requestAgentHost).toHaveBeenNthCalledWith(
+      2,
+      "session.inspect",
+      { sessionId: "host-1", afterSeq: 4, limit: 100 },
+    );
+  });
+
+  it("returns an empty page for an unmapped session without starting the Host", async () => {
+    mocks.readSqliteBackedJson.mockReturnValue({});
+    const page = await readAgentHostTurnOutlineWindow("omni-1");
+    expect(page).toEqual({ hostSessionId: "", turns: [], hasMore: false, lastTurnSeq: null });
+    expect(mocks.startAgentHost).not.toHaveBeenCalled();
   });
 });
