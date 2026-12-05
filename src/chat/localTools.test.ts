@@ -1558,6 +1558,11 @@ describe("/use_skill（渐进式披露：按需载入技能正文）", () => {
     expect(result?.outputText).toContain("<skill_instructions>");
     expect(result?.outputText).toContain("wttr.in/Yibin");
     expect(result?.data).toMatchObject({ id: "weather" });
+    expect(result?.skillUsage).toMatchObject({
+      skillId: "weather",
+      state: "loaded-by-model",
+      contentHash: expect.any(String),
+    });
   });
 
   it("也接受斜杠命令形式（/weather）与裸文本参数", async () => {
@@ -1633,6 +1638,11 @@ describe("/use_skill（渐进式披露：按需载入技能正文）", () => {
     expect(result?.ok).toBe(false);
     expect(result?.error).toContain("未找到已启用技能：nope");
     expect(result?.error).toContain("weather");
+    expect(result?.skillUsage).toMatchObject({
+      skillId: "nope",
+      state: "load-failed",
+      failureReason: "skill-not-enabled",
+    });
   });
 
   it("缺 name 时返回用法错误", async () => {

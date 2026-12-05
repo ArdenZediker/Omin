@@ -25,6 +25,7 @@ import { DEFAULT_MAX_DEPTH, buildOutline, renderOutline } from "./codeOutline";
 import { requestConfirmation as requestToolConfirmation, type ConfirmationScope, type ConfirmationRequest } from "./confirmationGate";
 import { scanBashWriteSemantics, findNoGoZoneTarget } from "./bashWriteScan";
 import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
+import { skillContentFingerprint } from "./skillEvidence";
 import { resolveSessionOutputDir } from "../app/outputStorage";
 import { loadBasicSettings } from "../app/settings";
 import type { SandboxMode } from "../app/types";
@@ -2249,7 +2250,13 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     execute: async (resolvedCommand) => {
       const json = parseToolJsonArgs(resolvedCommand.args);
       const raw = (strArg(json, "name", "id", "skill") ?? resolvedCommand.args.trim()).replace(/^\//, "").trim();
-      if (!raw) return { ok: false, error: "用法：/use_skill 技能 id 或 /命令（如 weather 或 /weather）" };
+      if (!raw) {
+        return {
+          ok: false,
+          error: "用法：/use_skill 技能 id 或 /命令（如 weather 或 /weather）",
+          skillUsage: { skillId: "(empty)", state: "load-failed", contentHash: "", failureReason: "missing-skill-id" },
+        };
+      }
 
       const catalog = assembleSkillCatalog({
         project: runtime.activeProject,
@@ -2263,16 +2270,41 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           skill.name.toLowerCase() === raw.toLowerCase()
         );
         if (known && !known.body) {
-          return { ok: false, error: `技能「${known.name}」没有正文内容。` };
+          return {
+            ok: false,
+            error: `技能「${known.name}」没有正文内容。`,
+            skillUsage: {
+              skillId: known.id,
+              state: "load-failed",
+              ...(known.manifest.version?.trim() ? { version: known.manifest.version.trim() } : {}),
+              contentHash: "",
+              failureReason: "empty-skill-body",
+            },
+          };
         }
         const available = catalog.modelEntries.map((skill) => skill.id).join("、") || "（无已启用技能）";
-        return { ok: false, error: `未找到已启用技能：${raw}。当前可用：${available}` };
+        return {
+          ok: false,
+          error: `未找到已启用技能：${raw}。当前可用：${available}`,
+          skillUsage: {
+            skillId: raw,
+            state: "load-failed",
+            contentHash: "",
+            failureReason: "skill-not-enabled",
+          },
+        };
       }
 
       return {
         ok: true,
         outputText: renderSkillContent(match),
         data: { id: match.id, name: match.name, resourceBase: match.resourceBase },
+        skillUsage: {
+          skillId: match.id,
+          state: "loaded-by-model",
+          ...(match.manifest.version?.trim() ? { version: match.manifest.version.trim() } : {}),
+          contentHash: skillContentFingerprint(match.body),
+        },
       };
     },
   });

@@ -1,4 +1,4 @@
-import type { ChatToolCall, ChatToolParam, ChatImage, Message } from "../adapters/types";
+import type { ChatToolCall, ChatToolParam, ChatImage, Message, SkillUsageRecord } from "../adapters/types";
 import { executeChatTurnRaw } from "./engine";
 import { runTaskPlan } from "./taskRunner";
 import type { ResolvedLocalSlashCommand } from "./skills";
@@ -6,6 +6,7 @@ import { resolveLocalSlashCommand } from "./skills";
 import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
 import type { TaskExecutionResult, TaskIntent, TaskPlan, TaskStep } from "./taskTypes";
 import type { ProjectMemoryRecord, Project, SessionSummaryRecord, ChatStep } from "./types";
+import { skillContentFingerprint } from "./skillEvidence";
 import { validateTaskOutput } from "./taskValidation";
 import { runAgentHostTurn } from "../app/agentHostRuntime";
 import { buildAgentHostContext } from "./agentHostContext";
@@ -117,6 +118,8 @@ export async function executeTask(options: {
   };
   enabledToolNames?: string[];
   enabledToolDescriptions?: Record<string, string>;
+  /** 用户斜杠显式调用技能时传入的证据；与模型加载分开记录。 */
+  skillUsage?: SkillUsageRecord[];
   onChunk?: (chunk: string) => void;
   /** 推理模型思考链增量回调（透传给 executeChatTurn） */
   onReasoning?: (reasoning: string) => void;
@@ -181,6 +184,7 @@ export async function executeTask(options: {
           onToolStep?.(toolStep);
         };
         const agentHost = options.agentHost;
+        const explicitSkillUsage = options.skillUsage?.length ? options.skillUsage : undefined;
         const finalResult = agentHost
           ? await (async () => {
               const latestUserIndex = (() => {
@@ -203,6 +207,7 @@ export async function executeTask(options: {
                 enabledSkillIds: options.enabledSkillIds,
                 knowledgeCollectionId,
                 tools: options.tools,
+                ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
                 signal,
               });
               for (const step of hostContext.steps) onModelToolStep(step);
@@ -225,6 +230,9 @@ export async function executeTask(options: {
               const steps = [...hostContext.steps, ...(hostResult.steps ?? [])];
               return {
                 ...hostResult,
+                ...(hostResult.skillUsage || hostContext.skillUsage.length || explicitSkillUsage
+                  ? { skillUsage: [...hostContext.skillUsage, ...(explicitSkillUsage ?? []), ...(hostResult.skillUsage ?? [])] }
+                  : {}),
                 ...(steps.length ? { steps } : {}),
               };
             })()
@@ -247,6 +255,7 @@ export async function executeTask(options: {
               tools: options.tools,
               executeToolCall: options.executeToolCall,
               enabledSkillIds: options.enabledSkillIds,
+              ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
             });
         api.setFinalResult(normalizeChatExecutionResult(finalResult));
         api.appendTrace("模型回复生成完成");
@@ -342,6 +351,8 @@ export async function executeInputTask(options: {
   selectedExpertTeam?: ExpertTeam | null;
   sessionId?: string;
   selectedMode?: { kind: "skill" | "tool"; command: string; name: string } | null;
+  /** 调用方预先生成的技能证据；斜杠技能路径会覆盖为 explicit-user-invoked。 */
+  skillUsage?: SkillUsageRecord[];
   onPrepareConversation?: (messages: Message[]) => void;
   executeTool: (command: ResolvedLocalSlashCommand) => Promise<{ ok: boolean; error?: string; outputText?: string; data?: unknown; artifact?: import("./artifacts").ArtifactSpec } | void>;
   /** function calling：工具声明（透传给 executeTask） */
@@ -447,6 +458,12 @@ export async function executeInputTask(options: {
         executeToolCall: options.executeToolCall,
         enabledSkillIds: options.enabledSkillIds,
         agentHost: options.agentHost,
+        skillUsage: [{
+          skillId: skill.id,
+          state: "explicit-user-invoked",
+          ...(skill.manifest.version?.trim() ? { version: skill.manifest.version.trim() } : {}),
+          contentHash: skillContentFingerprint(skill.body),
+        }],
       });
     }
 
@@ -520,5 +537,6 @@ export async function executeInputTask(options: {
     executeToolCall: options.executeToolCall,
     enabledSkillIds: options.enabledSkillIds,
     agentHost: options.agentHost,
+    ...(options.skillUsage?.length ? { skillUsage: options.skillUsage } : {}),
   });
 }

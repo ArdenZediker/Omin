@@ -9,6 +9,7 @@ import type {
   ContextUsageAnchor,
   Message,
   ModelConfig,
+  SkillUsageRecord,
   ChatOptions,
   TokenUsage,
 } from "../adapters/types";
@@ -129,6 +130,8 @@ export interface ToolCallOutcome {
   usage?: TokenUsage & { estimated?: boolean };
   /** 工具内部消耗的额外工具轮数（子 Agent 委派回填，并入会话「N 轮工具」统计） */
   toolRounds?: number;
+  /** use_skill 工具回传的技能证据；目录可见不算加载成功。 */
+  skillUsage?: SkillUsageRecord;
 }
 
 /** 上下文窗口占用超过该比例触发历史压缩 */
@@ -567,6 +570,8 @@ async function runToolLoop(options: {
   /** 每个工具调用执行完成时回调（实时上屏 UI 的「思考过程」步骤） */
   onToolStep?: (step: ChatStep) => void;
   executeToolCall: (toolCall: ChatToolCall) => Promise<string | ToolCallOutcome>;
+  /** 本轮提示词可见的技能目录；实际 use_skill 事件会在此基础上追加。 */
+  skillUsage?: SkillUsageRecord[];
 }): Promise<{
   content: string;
   model: string;
@@ -579,6 +584,7 @@ async function runToolLoop(options: {
   modelDurationMs: number;
   ttftDurationMs: number;
   ttftSamples: number;
+  skillUsage: SkillUsageRecord[];
 }> {
   const {
     model,
@@ -593,6 +599,7 @@ async function runToolLoop(options: {
     onReasoning,
     onToolStep,
     executeToolCall,
+    skillUsage: initialSkillUsage,
   } = options;
   let workingMessages = [...requestMessages];
   const usage = emptyUsage();
@@ -600,6 +607,10 @@ async function runToolLoop(options: {
   let roundReasoning = "";
   const allToolCallResults: ChatToolCallResult[] = [];
   const steps: ChatStep[] = [];
+  const skillUsageMap = new Map<string, SkillUsageRecord>();
+  for (const record of initialSkillUsage ?? []) {
+    skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}`, record);
+  }
   // 工具内部消耗的额外工具轮数（子 Agent 委派回填，跨轮累计）
   let extraToolRounds = 0;
   let generationDurationMs = 0;
@@ -725,6 +736,7 @@ async function runToolLoop(options: {
         reasoning,
         toolCallResults: allToolCallResults,
         steps,
+        skillUsage: [...skillUsageMap.values()],
         generationDurationMs,
         modelDurationMs,
         ttftDurationMs,
@@ -786,11 +798,11 @@ async function runToolLoop(options: {
     // 写类/shell/子 Agent 独占执行、与其余调用串行），结果顺序与 tool_calls 一致。
     const executionChunks = partitionToolCallsForExecution(response.toolCalls, isConcurrencySafeTool);
     const mixedClarification = isMixedClarificationBatch(response.toolCalls);
-    const outcomes = new Array<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number }>(response.toolCalls.length);
+    const outcomes = new Array<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number; skillUsage?: SkillUsageRecord }>(response.toolCalls.length);
     let chunkCursor = 0;
     for (const chunk of executionChunks) {
       const settled = await Promise.all(
-        chunk.map(async (toolCall): Promise<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number }> => {
+        chunk.map(async (toolCall): Promise<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number; skillUsage?: SkillUsageRecord }> => {
           try {
             signal?.throwIfAborted();
             if (mixedClarification) return { text: MIXED_CLARIFICATION_RESULT };
@@ -798,7 +810,15 @@ async function runToolLoop(options: {
             if (typeof raw === "string") {
               return { text: raw };
             }
-            return { text: raw.outputText, artifact: raw.artifact, path: raw.path, fileDiff: raw.fileDiff, usage: raw.usage, toolRounds: raw.toolRounds };
+          return {
+            text: raw.outputText,
+            artifact: raw.artifact,
+            path: raw.path,
+            fileDiff: raw.fileDiff,
+            usage: raw.usage,
+            toolRounds: raw.toolRounds,
+            skillUsage: raw.skillUsage,
+          };
           } catch (error) {
             return { text: `工具执行失败：${error instanceof Error ? error.message : String(error)}` };
           }
@@ -837,6 +857,7 @@ async function runToolLoop(options: {
         round,
         path: outcome.path,
         fileDiff: outcome.fileDiff,
+        ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
       };
       allToolCallResults.push(stepRecord);
       // steps 流：本轮工具调用按执行顺序追加
@@ -848,6 +869,7 @@ async function runToolLoop(options: {
         isError,
         path: outcome.path,
         fileDiff: outcome.fileDiff,
+        ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
       };
       steps.push(step);
       // 实时上屏：每完成一个工具调用立刻通知 UI（WorkBuddy 式「边执行边看到步骤」体验）
@@ -861,6 +883,10 @@ async function runToolLoop(options: {
         };
         steps.push(artifactStep);
         onToolStep?.(artifactStep);
+      }
+      if (outcome.skillUsage) {
+        const record = outcome.skillUsage;
+        skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}:${record.failureReason ?? ""}`, record);
       }
     });
     // 本批工具全部执行完成，再把本轮正文一次性输出，保证正文出现在工具步骤之后。
@@ -987,6 +1013,7 @@ async function runToolLoop(options: {
     modelDurationMs,
     ttftDurationMs,
     ttftSamples,
+    skillUsage: [...skillUsageMap.values()],
   };
 }
 
@@ -1133,6 +1160,7 @@ export async function executeChatTurnRaw(options: {
     // window runs without tools still need inline bodies.
     enabledSkillPrompts: buildEnabledSkillPrompts(skillCatalog, hasTools),
   });
+  const skillUsage = [...skillCatalog.catalogEvidence];
   const systemMessage: Message = { role: "system", content: composedSystemPrompt };
   const knowledgeMessages: Message[] = knowledgeContext
     ? [{ role: "system", content: knowledgeContext.block }]
@@ -1176,6 +1204,7 @@ export async function executeChatTurnRaw(options: {
       onReasoning,
       onToolStep,
       executeToolCall: executeToolCall!,
+      skillUsage,
     });
 
     if (signal?.aborted) {
@@ -1265,6 +1294,10 @@ export async function executeChatTurnRaw(options: {
     const ttftSamples = firstChunkAt === null ? 0 : 1;
 
     const content = streamedContent || response.content;
+    const inlineSkillUsage: SkillUsageRecord[] = skillCatalog.catalogEvidence.map((record) => ({
+      ...record,
+      state: "loaded-by-model",
+    }));
     const estimated = {
       promptTokens: estimateRequestTokens(requestMessages),
       completionTokens: estimateTokens(content),
@@ -1289,6 +1322,7 @@ export async function executeChatTurnRaw(options: {
         response.usage,
       ),
       knowledgeContext: knowledgeContext ?? null,
+      skillUsage: inlineSkillUsage,
       reasoning: reasoning || undefined,
       steps: engineActions.length ? engineActions : undefined,
       generationDurationMs,
@@ -1318,6 +1352,10 @@ export async function executeChatTurnRaw(options: {
   const estimatedPromptTokens = estimateRequestTokens(requestMessages);
   const promptTokens = response.usage?.promptTokens ?? estimatedPromptTokens;
   const completionTokens = response.usage?.completionTokens ?? estimateTokens(response.content);
+  const inlineSkillUsage: SkillUsageRecord[] = skillCatalog.catalogEvidence.map((record) => ({
+    ...record,
+    state: "loaded-by-model",
+  }));
   return {
     content: response.content,
     model: response.model,
@@ -1338,6 +1376,7 @@ export async function executeChatTurnRaw(options: {
       response.usage,
     ),
     knowledgeContext: knowledgeContext ?? null,
+    skillUsage: inlineSkillUsage,
     reasoning: response.reasoning || undefined,
     steps: engineActions.length ? engineActions : undefined,
     generationDurationMs,

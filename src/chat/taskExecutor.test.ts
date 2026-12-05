@@ -14,7 +14,7 @@ vi.mock("../app/agentHostRuntime", () => ({
   runAgentHostTurn: vi.fn(async () => ({ content: "ok" })),
 }));
 vi.mock("./agentHostContext", () => ({
-  buildAgentHostContext: vi.fn(async () => ({ system: "", knowledgeContext: null, steps: [] })),
+  buildAgentHostContext: vi.fn(async () => ({ system: "", knowledgeContext: null, steps: [], skillUsage: [] })),
 }));
 
 const mockedTurn = vi.mocked(executeChatTurnRaw);
@@ -90,7 +90,9 @@ describe("executeInputTask 斜杠技能许可", () => {
     await runSlash("/weather 北京", project);
 
     expect(mockedTurn).toHaveBeenCalledTimes(1);
-    const options = mockedTurn.mock.calls[0][0];
+    const options = mockedTurn.mock.calls[0][0] as typeof mockedTurn.mock.calls[0][0] & {
+      skillUsage?: Array<{ skillId: string; state: string; version: string; contentHash: string }>;
+    };
     // 技能正文以 systemPrompt 形式拼接进请求
     expect(String(options.systemPrompt)).toContain("curl wttr.in");
     expect(String(options.systemPrompt)).toContain('<skill_content name="weather">');
@@ -98,6 +100,14 @@ describe("executeInputTask 斜杠技能许可", () => {
     const last = options.messages[options.messages.length - 1];
     expect(last.role).toBe("user");
     expect(String(last.content)).toContain("北京");
+    expect(options.skillUsage).toEqual([
+      expect.objectContaining({
+        skillId: "weather",
+        state: "explicit-user-invoked",
+        version: "0.0.1",
+        contentHash: expect.any(String),
+      }),
+    ]);
   });
 
   it("内置技能不在项目白名单里仍然拒绝", async () => {
@@ -298,6 +308,7 @@ describe("executeTask Agent Host 过程步骤", () => {
       system: "",
       knowledgeContext: null,
       steps: [knowledgeSearch],
+      skillUsage: [],
     });
     mockedAgentHostTurn.mockResolvedValueOnce({
       content: "知识库中有一个文件。",
