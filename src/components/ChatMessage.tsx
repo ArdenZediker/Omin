@@ -162,25 +162,27 @@ export default function ChatMessage({
       arguments: string;
       result: string;
       isError?: boolean;
+      recovery?: "unknown-outcome" | "not-dispatched";
       path?: string;
       fileDiff?: FileDiff;
     }> = (
       message.steps && message.steps.length > 0
         ? (message.steps as ChatStep[]).filter(
             (s): s is Extract<ChatStep, { type: "tool_call" }> =>
-              s.type === "tool_call" && (isResolvedAsSuccess(s) || !s.status),
+              s.type === "tool_call" && !s.recovery && (isResolvedAsSuccess(s) || !s.status),
           )
         : (message.toolCallResults ?? []).map((t) => ({
             name: t.name,
             arguments: t.arguments,
             result: t.result,
             isError: t.isError,
+            recovery: t.recovery,
             path: t.path,
             fileDiff: t.fileDiff,
           }))
     );
     return sourceTools
-      .filter((t) => isFileProducingTool(t.name))
+      .filter((t) => !t.recovery && isFileProducingTool(t.name))
       .map((t) => {
         const meta = getToolActionMeta(t.name);
         const path = t.path ?? extractToolFilePath(t.arguments, t.name);
@@ -517,6 +519,7 @@ export default function ChatMessage({
             toolCallResults={message.toolCallResults}
             steps={message.steps}
             isStreaming={isStreaming}
+            interrupted={message.agentHost?.interrupted}
             turnDurationMs={message.turnUsage?.turnDurationMs ?? message.turnUsage?.modelDurationMs}
             onOpenFileLocation={onOpenFileLocation}
             onOpenBackgroundSession={onOpenBackgroundSession}
@@ -699,6 +702,7 @@ function ProcessBlock({
   toolCallResults,
   steps,
   isStreaming,
+  interrupted,
   turnDurationMs,
   forceExpandSignal,
   onOpenFileLocation,
@@ -708,6 +712,7 @@ function ProcessBlock({
   toolCallResults?: ChatToolCallResult[];
   steps?: ChatStep[];
   isStreaming?: boolean;
+  interrupted?: boolean;
   turnDurationMs?: number;
   /** 自增信号：变化时强制展开时间线（供「查看所有变更」按钮触发） */
   forceExpandSignal?: number;
@@ -762,21 +767,32 @@ function ProcessBlock({
     tools.length +
     (useSteps ? (steps as ChatStep[]).filter((s) => s.type === "action" || s.type === "artifact").length : 0);
   const isThinking = Boolean(isStreaming) && !hasReasoning && actionTotal === 0;
-  const hasProcess = hasReasoning || actionTotal > 0 || Boolean(isStreaming);
+  const hasProcess = hasReasoning || actionTotal > 0 || Boolean(isStreaming) || interrupted;
   /** 未完成（running 过渡态或已中断定案）的工具步骤数：>0 说明本轮被中断。 */
   const incompleteToolCount = countIncompleteToolSteps(steps as ChatStep[] | undefined);
+  const hasUnknownOutcome = tools.some((tool) => tool.recovery === "unknown-outcome");
+  const hasNotDispatched = tools.some((tool) => tool.recovery === "not-dispatched");
 
   if (!hasProcess) return null;
 
-  const stopped = !isStreaming && incompleteToolCount > 0;
+  const stopped = !isStreaming && (
+    incompleteToolCount > 0
+    || hasUnknownOutcome
+    || hasNotDispatched
+    || interrupted
+  );
   const durationText = formatProcessDuration(turnDurationMs);
   const summaryText = isStreaming
     ? "执行中"
-    : stopped
-      ? "已停止"
-      : durationText
-        ? `已完成，用时 ${durationText}`
-        : "已完成";
+    : hasUnknownOutcome
+      ? "工具结果待核对"
+      : hasNotDispatched
+        ? "有工具未派发"
+        : stopped
+          ? interrupted ? "回复已中断" : "已停止"
+          : durationText
+            ? `已完成，用时 ${durationText}`
+            : "已完成";
   /** 子智能体派遣卡片数（递归嵌套计入），摘要行一眼看出本轮派发了几个子 Agent。 */
   const countSubAgentDispatches = (items: ChatStep[] | undefined): number =>
     (items ?? []).reduce(

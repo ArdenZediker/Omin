@@ -3,6 +3,7 @@ import {
   emptyAgentUsage,
   reasoningBlocks,
   textBlocks,
+  toolCallBlocks,
   type AgentEvent,
   type AgentMessage,
 } from "../agent-core";
@@ -39,11 +40,16 @@ interface PendingTurn {
   reason?: Extract<AgentEvent, { type: "turn/completed" }>["payload"]["reason"];
 }
 
+function toolCallKey(step: number, callId: string): string {
+  return `${step}:${callId}`;
+}
+
 function hasVisibleMessage(message: Message): boolean {
   return Boolean(
     message.content.trim()
       || message.reasoning?.trim()
-      || message.steps?.length,
+      || message.steps?.length
+      || message.agentHost?.interrupted,
   );
 }
 
@@ -69,7 +75,7 @@ function createRecoveredMessage(
   const interrupted = orphaned || turn.reason?.kind === "aborted";
   const failed = turn.reason?.kind === "failed";
   const fallback = interrupted
-    ? "上一轮回复在应用退出前中断，未生成可恢复内容。"
+    ? orphaned ? "上一轮回复在应用退出前中断，未生成可恢复内容。" : ""
     : failed
       ? `上一轮回复失败：${
           turn.reason?.kind === "failed" ? turn.reason.message : "未知错误"
@@ -149,6 +155,12 @@ export function projectAgentHostTurns(
       case "assistant/message": {
         const turn = ensureTurn(event.payload.turn);
         turn.finalAssistant = event.payload.message;
+        for (const call of toolCallBlocks(event.payload.message)) {
+          turn.calls.set(toolCallKey(event.payload.step, call.id), {
+            name: call.name,
+            arguments: call.arguments,
+          });
+        }
         turn.reasoning += reasoningBlocks(event.payload.message);
         addAgentUsage(turn.usage, event.payload.usage);
         if (event.payload.usage) turn.sawUsage = true;
@@ -157,7 +169,7 @@ export function projectAgentHostTurns(
       }
       case "tool/call": {
         const turn = ensureTurn(event.payload.turn);
-        turn.calls.set(event.payload.call.id, {
+        turn.calls.set(toolCallKey(event.payload.step, event.payload.call.id), {
           name: event.payload.call.name,
           arguments: event.payload.call.arguments,
         });
@@ -166,7 +178,9 @@ export function projectAgentHostTurns(
       }
       case "tool/result": {
         const turn = ensureTurn(event.payload.turn);
-        const call = turn.calls.get(event.payload.callId);
+        const key = toolCallKey(event.payload.step, event.payload.callId);
+        const call = turn.calls.get(key);
+        turn.calls.delete(key);
         const result = textBlocks(event.payload.message);
         turn.toolResults.push({
           id: event.payload.callId,
@@ -174,14 +188,17 @@ export function projectAgentHostTurns(
           arguments: call?.arguments ?? "",
           result,
           isError: event.payload.isError,
+          ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
           round: event.payload.step,
         });
         turn.steps.push({
           type: "tool_call",
+          id: event.payload.callId,
           name: event.payload.name,
           arguments: call?.arguments ?? "",
           result,
           ...(event.payload.isError ? { isError: true } : {}),
+          ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
         });
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
@@ -205,6 +222,7 @@ export function projectAgentHostTurns(
         sessionId,
         turn: turn.turn,
         completedSeq: turn.completedSeq,
+        ...(turn.reason?.kind === "aborted" ? { interrupted: true as const } : {}),
       };
       return {
         agentHost,
@@ -263,13 +281,20 @@ export function reconcileAgentHostTurns(
     const existing = next.findIndex((message) =>
       hasProjectedTurn(message, sessionId, turn.agentHost.turn)
     );
-    if (existing >= 0) continue;
+    if (existing >= 0) {
+      const current = next[existing];
+      if (turn.agentHost.interrupted && (current.agentHost?.completedSeq ?? 0) < turn.agentHost.completedSeq) {
+        next[existing] = { ...current, ...turn.message };
+        recoveredTurns += 1;
+      }
+      continue;
+    }
 
     const matched = tryMatchExistingTurn(next, turn);
     if (matched !== undefined) {
       next[matched] = {
         ...next[matched],
-        agentHost: turn.agentHost,
+        ...(turn.agentHost.interrupted ? turn.message : { agentHost: turn.agentHost }),
       };
       recoveredTurns += 1;
       continue;

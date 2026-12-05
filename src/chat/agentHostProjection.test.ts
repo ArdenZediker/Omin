@@ -110,6 +110,40 @@ describe("Agent Host transcript projection", () => {
     });
   });
 
+  it("preserves cancellation recovery receipts in the durable chat timeline", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/call", payload: {
+        turn: 1, step: 1,
+        call: { id: "uncertain", name: "write_file", arguments: "{}" },
+      } }, 2),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "uncertain", name: "write_file", isError: true,
+        recovery: "unknown-outcome",
+        message: { id: "result-1", role: "tool", createdAt: 3, content: [{ type: "text", text: "结果未知" }] },
+      } }, 3),
+      event({ type: "tool/call", payload: {
+        turn: 1, step: 1,
+        call: { id: "not-sent", name: "write_file", arguments: "{}" },
+      } }, 4),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "not-sent", name: "write_file", isError: true,
+        recovery: "not-dispatched",
+        message: { id: "result-2", role: "tool", createdAt: 5, content: [{ type: "text", text: "尚未派发" }] },
+      } }, 5),
+      event({ type: "turn/completed", payload: {
+        turn: 1, reason: { kind: "aborted", message: "stopped" },
+      } }, 6),
+    ], "host-1");
+
+    expect(turns[0].message.toolCallResults?.map((result) => result.recovery)).toEqual([
+      "unknown-outcome",
+      "not-dispatched",
+    ]);
+    expect(turns[0].message.steps?.filter((step) => step.type === "tool_call")
+      .map((step) => step.recovery)).toEqual(["unknown-outcome", "not-dispatched"]);
+  });
+
   it("adopts an existing unmarked response before appending", () => {
     const turns = projectAgentHostTurns(completedEvents(), "host-1");
     const existing: Message[] = [
@@ -141,6 +175,35 @@ describe("Agent Host transcript projection", () => {
     expect(first.messages).toHaveLength(2);
     expect(second.messages).toEqual(first.messages);
     expect(second.recoveredTurns).toBe(0);
+  });
+
+  it("refreshes a live Host turn with its final cancellation receipts after restart", () => {
+    const projected = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/call", payload: {
+        turn: 1, step: 1,
+        call: { id: "call-1", name: "write_file", arguments: "{}" },
+      } }, 2),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "call-1", name: "write_file", isError: true,
+        recovery: "unknown-outcome",
+        message: { id: "r1", role: "tool", createdAt: 3, content: [{ type: "text", text: "待核对" }] },
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "aborted" } } }, 4),
+    ], "host-1");
+    const partial: Message = {
+      role: "project", content: "",
+      agentHost: { sessionId: "host-1", turn: 1, completedSeq: 1 },
+      steps: [{ type: "tool_call", id: "call-1", name: "write_file", arguments: "{}", result: "", status: "running" }],
+    };
+
+    const reconciled = reconcileAgentHostTurns([partial], projected, "host-1");
+
+    expect(reconciled.recoveredTurns).toBe(1);
+    expect(reconciled.messages[0]).toMatchObject({
+      agentHost: { completedSeq: 4, interrupted: true },
+      steps: [{ type: "tool_call", recovery: "unknown-outcome", result: "待核对" }],
+    });
   });
 
   it("turns an interrupted orphan event stream into a visible message", () => {

@@ -137,6 +137,7 @@ export function ExecutionTimeline({
                   arguments: tool.arguments,
                   result: tool.result,
                   isError: tool.isError,
+                  recovery: tool.recovery,
                 })
               )
             : []),
@@ -175,12 +176,17 @@ export function ExecutionTimeline({
           // arguments 序列化差异导致 appendLastProjectStep 没把它升级为完成态、或 onToolStep 比
           // finishTaskResult 慢一拍时遗留——不要把它误判为已中断，按成功完成渲染。
           const stepStatus = step.status;
+          const recovery = step.recovery;
           const hasSuccessResult =
-            typeof step.result === "string" && step.result.trim().length > 0 && step.isError !== true;
-          const isRunning = stepStatus === "running" && !hasSuccessResult && Boolean(isStreaming);
-          const isInterrupted =
-            (stepStatus === "interrupted" || (stepStatus === "running" && !hasSuccessResult && !isStreaming));
-          const filePath = isRunning || isInterrupted ? null : extractToolFilePath(step.arguments, step.name);
+            recovery === undefined
+            && typeof step.result === "string"
+            && step.result.trim().length > 0
+            && step.isError !== true;
+          const isRunning = !recovery && stepStatus === "running" && !hasSuccessResult && Boolean(isStreaming);
+          const isInterrupted = !recovery && (
+            stepStatus === "interrupted" || (stepStatus === "running" && !hasSuccessResult && !isStreaming)
+          );
+          const filePath = isRunning || isInterrupted || recovery ? null : extractToolFilePath(step.arguments, step.name);
           // /search_files 结果解析为可点击命中行（解析失败/无命中回退普通文本预览）
           const searchMatches =
             step.name === "search_files" && hasSuccessResult ? parseSearchMatches(step.result) : [];
@@ -203,7 +209,8 @@ export function ExecutionTimeline({
               presentView={presentView}
               onOpenFileLocation={onOpenFileLocation}
               file={filePath ? { path: filePath, badge: getFileBadgeLabel(step.name) } : undefined}
-              isError={step.isError}
+              isError={recovery ? false : step.isError}
+              recovery={recovery}
               isRunning={isRunning}
               isInterrupted={isInterrupted}
               hasSuccessResult={hasSuccessResult}
@@ -302,6 +309,7 @@ function ActionStep({
   onOpenFileLocation,
   file,
   isError,
+  recovery,
   isRunning,
   isInterrupted,
   hasSuccessResult,
@@ -324,6 +332,7 @@ function ActionStep({
   onOpenFileLocation?: (path: string, line: number) => void;
   file?: { path: string; badge: string };
   isError?: boolean;
+  recovery?: "unknown-outcome" | "not-dispatched";
   isRunning?: boolean;
   isInterrupted?: boolean;
   hasSuccessResult?: boolean;
@@ -355,11 +364,15 @@ function ActionStep({
   const showSpinner = (isRunning && !effectivelyResolved) || dispatchStatus === "running";
   const showInterrupted =
     (isInterrupted && !effectivelyResolved) || dispatchStatus === "interrupted";
-  const stateClass = showSpinner
-    ? "exec-action--running"
-    : showInterrupted
-      ? "exec-action--interrupted"
-      : "";
+  const stateClass = recovery === "unknown-outcome"
+    ? "exec-action--outcome-unknown"
+    : recovery === "not-dispatched"
+      ? "exec-action--not-dispatched"
+      : showSpinner
+        ? "exec-action--running"
+        : showInterrupted
+          ? "exec-action--interrupted"
+          : "";
   if (teamReport) {
     return <TeamReportCard report={teamReport} />;
   }
@@ -373,7 +386,15 @@ function ActionStep({
       <div className="exec-action__body">
         <div className="exec-action__head">
           <span className="exec-action__verb">
-            {showSpinner ? `正在${verb}` : showInterrupted ? "已中断" : verb}
+            {recovery === "unknown-outcome"
+              ? "结果待核对"
+              : recovery === "not-dispatched"
+                ? "未派发"
+                : showSpinner
+                  ? `正在${verb}`
+                  : showInterrupted
+                    ? "已中断"
+                    : verb}
           </span>
           <span className="exec-action__title">{title}</span>
           {argsSummary ? <span className="exec-action__args" title={argsSummary}>{argsSummary}</span> : null}

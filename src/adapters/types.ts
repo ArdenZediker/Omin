@@ -104,6 +104,8 @@ export interface AgentHostTurnMetadata {
   turn: number;
   /** 该轮终止事件（或 orphan 轮最后事件）的持久化序号。 */
   completedSeq: number;
+  /** 轮次已取消，不代表所有外部工具都已停止。 */
+  interrupted?: true;
 }
 
 /** Provider 返回的单次模型调用用量。 */
@@ -190,6 +192,8 @@ export interface ChatToolCallResult {
   result: string;
   /** 是否异常（默认 false；engine 检测到执行失败置 true） */
   isError?: boolean;
+  /** Host 取消/崩溃恢复凭据；未知结果不得当作普通失败或成功。 */
+  recovery?: "unknown-outcome" | "not-dispatched";
   /** 所属工具循环轮次（0 起始）；用于 UI 显示「第 N 步」 */
   round?: number;
   /** 该工具调用最终产出/修改的文件绝对路径（写文件类工具回填，供变更面板显示真实文件名） */
@@ -214,10 +218,14 @@ export type ChatStep =
    */
   | {
       type: "tool_call";
+      /** Host 事件记录的模型工具调用 ID。 */
+      id?: string;
       name: string;
       arguments: string;
       result: string;
       isError?: boolean;
+      /** Host 取消/崩溃恢复凭据；未知结果不得当作普通失败或成功。 */
+      recovery?: "unknown-outcome" | "not-dispatched";
       status?: "running" | "interrupted";
       /** 该步骤最终产出/修改的文件绝对路径（写文件类工具回填） */
       path?: string;

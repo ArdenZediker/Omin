@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatToolCall, ChatAttachment, ChatImage, Message, ModelConfig } from "../adapters/types";
+import type { AgentHostTurnMetadata, ChatToolCall, ChatAttachment, ChatImage, Message, ModelConfig } from "../adapters/types";
 import { loadProviderConfigs, modelRegistry } from "../adapters/registry";
 import { isMainWindowUserVisible } from "../app/window";
 import { COMPACT_WINDOW_LABEL, CURRENT_MODEL_STORAGE_KEY, MAIN_WINDOW_LABEL, PET_THOUGHT_WINDOW_LABEL, BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
@@ -285,6 +285,13 @@ export function useChatRuntime({
     return sessionRunIdsRef.current.get(sessionId) === runId && !abortController.signal.aborted;
   }, []);
 
+  const canAppendRunStep = useCallback((sessionId: string | null | undefined, runId: number, controller: AbortController, step: ChatStep) => {
+    // The Host continues to emit durable tool receipts after a stop request.
+    // Allow them only while this is still the run that owns the transcript.
+    if (sessionId && sessionRunIdsRef.current.get(sessionId) !== runId) return false;
+    return !controller.signal.aborted || (step.type === "tool_call" && step.id !== undefined);
+  }, []);
+
   const finishSessionRun = useCallback(
     (sessionId: string | null | undefined, runId: number, abortController: AbortController) => {
       clarificationStore.abortRun(sessionId, runId);
@@ -313,6 +320,15 @@ export function useChatRuntime({
     },
     [setMessages, updateChatSessionMessages]
   );
+
+  const markInterruptedHostTurn = useCallback((sessionId: string | null | undefined, runId: number, turn: AgentHostTurnMetadata) => {
+    if (sessionId && sessionRunIdsRef.current.get(sessionId) !== runId) return;
+    setConversationMessagesForSession(sessionId, (messages) => {
+      const last = messages[messages.length - 1];
+      if (last?.role !== "project") return messages;
+      return [...messages.slice(0, -1), { ...last, agentHost: turn }];
+    });
+  }, [setConversationMessagesForSession]);
 
   const setLastProjectContent = useCallback(
     (sessionId: string | null | undefined, content: string) => {
@@ -1311,7 +1327,7 @@ export function useChatRuntime({
         // 子 Agent 调度上下文：本轮任务运行期间允许主模型通过 agent 工具派出只读子 Agent
         const runTools = [...buildChatTools(executionProject), ...listActiveMcpTools(executionProject?.allowedConnectorIds)];
         const handleToolStep = (step: ChatStep) => {
-          if (!isCurrentSessionRun(sessionId, runId, abortController)) {
+          if (!canAppendRunStep(sessionId, runId, abortController, step)) {
             updateBackgroundSubAgentStep(sessionId, step);
             return;
           }
@@ -1520,6 +1536,7 @@ export function useChatRuntime({
       finishTaskResult,
       finishSessionRun,
       dismissPetThoughtWhenSessionVisible,
+      canAppendRunStep,
       isCompactWindow,
       isCurrentSessionRun,
       isCurrentPetThought,
@@ -1854,7 +1871,7 @@ export function useChatRuntime({
           ...listActiveMcpTools(targetProject?.allowedConnectorIds, selectedConnectorIds),
         ];
         const handleToolStep = (step: ChatStep) => {
-          if (!isCurrentSessionRun(session.id, runId, abortController)) {
+          if (!canAppendRunStep(session.id, runId, abortController, step)) {
             updateBackgroundSubAgentStep(session.id, step);
             return;
           }
@@ -1943,6 +1960,7 @@ export function useChatRuntime({
             cwd: taskWs,
             title: session.title,
             prompt: content,
+            onInterruptedTurn: (turn) => markInterruptedHostTurn(session.id, runId, turn),
             runIdentity: {
               runId: options?.runId ?? taskId,
               source: options?.scheduledTaskRun ? "scheduled" : "chat",
@@ -2082,9 +2100,11 @@ export function useChatRuntime({
       finishTaskResult,
       finishSessionRun,
       dismissPetThoughtWhenSessionVisible,
+      canAppendRunStep,
       getProjectById,
       getChatSessionById,
       isCurrentSessionRun,
+      markInterruptedHostTurn,
       isCurrentPetThought,
       isSessionLoading,
       resolveProjectSystemPrompt,
@@ -2350,7 +2370,7 @@ export function useChatRuntime({
         // 子 Agent 也继承本轮可用工具；执行层继续应用项目范围、MCP 信任及写操作确认门。
         const runTools = [...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)];
         const handleToolStep = (step: ChatStep) => {
-          if (!isCurrentSessionRun(sessionId, runId, abortController)) {
+          if (!canAppendRunStep(sessionId, runId, abortController, step)) {
             updateBackgroundSubAgentStep(sessionId, step);
             return;
           }
@@ -2573,7 +2593,10 @@ export function useChatRuntime({
           tools: [...runTools, ...(canAsk ? [CLARIFICATION_TOOL] : []), ...(planning ? [PLAN_APPROVAL_TOOL] : [])],
           executeToolCall: (toolCall) => toolCall.name === CLARIFICATION_TOOL_NAME ? ask(toolCall) : runTool(toolCall),
           enabledSkillIds: activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
-          agentHost: agentHostOptions,
+          agentHost: agentHostOptions && {
+            ...agentHostOptions,
+            onInterruptedTurn: (turn) => markInterruptedHostTurn(sessionId, runId, turn),
+          },
         });
 
         if (!isCurrentSessionRun(sessionId, runId, abortController)) {
@@ -2726,9 +2749,11 @@ export function useChatRuntime({
       finishTaskResult,
       finishSessionRun,
       dismissPetThoughtWhenSessionVisible,
+      canAppendRunStep,
       getScopedConversationMessages,
       isCompactWindow,
       isCurrentSessionRun,
+      markInterruptedHostTurn,
       isCurrentPetThought,
       isSessionLoading,
       resolvePetThoughtResponseCount,

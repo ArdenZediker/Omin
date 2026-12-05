@@ -13,6 +13,7 @@ import type { ChatStep, Message } from "../adapters/types";
 export function isResolvedAsSuccess(step: ChatStep): boolean {
   return (
     step.type === "tool_call" &&
+    !step.recovery &&
     typeof step.result === "string" &&
     step.result.trim().length > 0 &&
     step.isError !== true

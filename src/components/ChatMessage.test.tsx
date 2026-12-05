@@ -534,6 +534,27 @@ describe("ChatMessage", () => {
     expect(container.querySelector(".exec-action--running")).toBeNull();
   });
 
+  it.each([
+    ["unknown-outcome", "工具结果待核对", "结果待核对", false],
+    ["not-dispatched", "有工具未派发", "未派发", true],
+  ] as const)("取消凭据 %s 显示在摘要和时间线，不进入文件变更", (recovery, summary, label, legacy) => {
+    const tool = {
+      id: "write-1", name: "export_docx", arguments: '{"path":"D:/out/report.docx"}',
+      result: "未取得成功凭据", isError: true, recovery,
+    };
+    const message: Message = {
+      role: "project", content: "",
+      ...(legacy ? { toolCallResults: [tool] } : { steps: [{ type: "tool_call", ...tool }] }),
+    };
+    const { container } = render(<ChatMessage message={message} index={6} />);
+
+    expect(screen.getByText(summary)).toBeTruthy();
+    fireEvent.click(container.querySelector(".message-process__toggle")!);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(container.querySelector(".exec-action__file, .exec-action--error")).toBeNull();
+    expect(screen.queryByText(/查看所有变更/)).toBeNull();
+  });
+
   it("race 兜底：running 步骤带回成功 result（非流式）摘要显示「已完成」而非「已中断」", () => {
     // 模拟：appendLastProjectStep 因参数序列化差异未匹配、或 onToolStep 比 finishTaskResult 慢一拍，
     // 导致 message.steps 里残留一条 status="running" 的工具步骤，但 result 已带回成功信息。

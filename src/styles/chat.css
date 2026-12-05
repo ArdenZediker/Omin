@@ -6938,6 +6938,14 @@ span.exec-web-item__title:hover {
   color: var(--omni-message-muted, rgba(100, 106, 115, 0.82));
 }
 
+.exec-action--outcome-unknown .exec-action__verb {
+  color: var(--omni-warning, #bf8700);
+}
+
+.exec-action--not-dispatched .exec-action__verb {
+  color: var(--omni-message-muted, rgba(100, 106, 115, 0.82));
+}
+
 /* 子智能体派遣专属卡片：视觉区分普通工具行 */
 .exec-action--dispatch {
   padding: 6px 8px;

@@ -321,6 +321,7 @@ export function isPendingProjectPlaceholder(message: Message | undefined): boole
   if (!message || message.role !== "project") return false;
   if (typeof message.content === "string" && message.content.trim() !== "") return false;
   if (message.steps?.length) return false;
+  if (message.agentHost?.interrupted) return false;
   if (message.reasoning?.trim()) return false;
   return true;
 }

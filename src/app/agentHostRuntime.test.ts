@@ -401,6 +401,50 @@ describe("runAgentHostTurn", () => {
     mocks.waitAgentSessionIdle.mockResolvedValue(undefined);
   });
 
+  it("keeps the subscription until the aborted turn's tool receipts are projected", async () => {
+    let emit!: (message: unknown) => void;
+    const unsubscribe = vi.fn();
+    const onToolStep = vi.fn();
+    const onInterruptedTurn = vi.fn();
+    const controller = new AbortController();
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      emit = listener;
+      return unsubscribe;
+    });
+    mocks.promptAgentSession.mockResolvedValue("prompt-cancel");
+    mocks.cancelAgentSession.mockResolvedValue(undefined);
+    const result = runAgentHostTurn({
+      omniSessionId: "omni-cancel", cwd: "D:/workspace", history: [],
+      prompt: "write", modelId: "mock-model", signal: controller.signal, onToolStep, onInterruptedTurn,
+    });
+    const resultAssertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(mocks.promptAgentSession).toHaveBeenCalledOnce());
+
+    controller.abort();
+    expect(mocks.cancelAgentSession).toHaveBeenCalledWith("host-new", "cancelled by UI");
+    expect(unsubscribe).not.toHaveBeenCalled();
+    emit({ kind: "event", event: {
+      seq: 1, sessionId: "host-new", at: 1, type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "write-1", name: "write_file", isError: true,
+        recovery: "unknown-outcome",
+        message: { id: "receipt", role: "tool", createdAt: 1, content: [{ type: "text", text: "结果未知" }] },
+      },
+    } });
+    emit({ kind: "event", event: {
+      seq: 2, sessionId: "host-new", at: 2, type: "turn/completed",
+      payload: { turn: 1, reason: { kind: "aborted" } },
+    } });
+
+    await resultAssertion;
+    expect(onToolStep).toHaveBeenCalledWith(expect.objectContaining({
+      id: "write-1", name: "write_file", result: "结果未知", recovery: "unknown-outcome",
+    }));
+    expect(onInterruptedTurn).toHaveBeenCalledWith({
+      sessionId: "host-new", turn: 1, completedSeq: 2, interrupted: true,
+    });
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it("uses the full session tool catalog and delegates client tools", async () => {
     let eventListener: ((message: unknown) => void) | undefined;
     let clientToolListener: ((call: unknown) => void) | undefined;

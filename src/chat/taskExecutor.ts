@@ -15,6 +15,7 @@ import type { ExpertTeam } from "../plugins/expertTeams";
 import { pluginRegistry } from "../plugins/registry";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
 import type { AgentRunIdentity } from "../agent-core";
+import type { AgentHostTurnOptions } from "../app/agentHostRuntime";
 
 function createTaskId() {
   return `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -146,6 +147,7 @@ export async function executeTask(options: {
     prompt?: string;
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
+    onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
   };
 }): Promise<TaskExecutionResult> {
   const { model, messages, signal, systemPrompt, project, relatedContext, enabledToolNames, onChunk, onReasoning, onToolStep, knowledgeCollectionId } = options;
@@ -372,6 +374,7 @@ export async function executeInputTask(options: {
     prompt?: string;
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
+    onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
   };
 }): Promise<TaskExecutionResult> {
   const {

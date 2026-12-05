@@ -12,6 +12,7 @@ import {
   findAgentRun,
   reasoningBlocks,
   textBlocks,
+  toolCallBlocks,
 } from "../agent-core";
 import type { AgentRunSnapshot } from "../agent-core";
 import type {
@@ -354,6 +355,7 @@ export interface AgentHostTurnOptions {
   onChunk?: (chunk: string) => void;
   onReasoning?: (reasoning: string) => void;
   onToolStep?: (step: ChatStep) => void;
+  onInterruptedTurn?: (turn: AgentHostTurnMetadata) => void;
   onPromptQueued?: (sessionId: string, promptId: string) => void;
 }
 
@@ -532,6 +534,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   if (options.tools !== undefined && !options.resumeQueuedRun) {
     await configureAgentSessionTools(hostSessionId, options.tools);
   }
+  options.signal?.throwIfAborted();
 
   const startedAt = performance.now();
   const usage = emptyAgentUsage();
@@ -541,6 +544,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let terminalError: unknown;
   let finalizationStarted = false;
   let closed = false;
+  let submissionStarted = false;
   const toolSteps: ChatStep[] = [];
   const toolResults: ChatToolCallResult[] = [];
   const skillUsageMap = new Map<string, SkillUsageRecord>();
@@ -551,21 +555,26 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     ToolCallOutcome,
     "artifact" | "path" | "fileDiff" | "skillUsage"
   >>();
-  const pendingCalls = new Map<string, { name: string; arguments: string }>();
+  const pendingCalls = new Map<string, ChatToolCall>();
+  const toolKey = (turn: number, step: number, callId: string) => `${turn}:${step}:${callId}`;
   let resolveTurn!: (result: ChatExecutionResult) => void;
   let rejectTurn!: (error: unknown) => void;
   let unlisten: (() => void) | undefined;
   let unlistenClientTools: (() => void) | undefined;
+  let cancelSettleTimer: ReturnType<typeof setTimeout> | undefined;
   const resultPromise = new Promise<ChatExecutionResult>((resolve, reject) => {
     resolveTurn = resolve;
     rejectTurn = reject;
   });
+  // Abort can settle before the async subscription or prompt call returns.
+  void resultPromise.catch(() => undefined);
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
     unlisten?.();
     unlistenClientTools?.();
+    if (cancelSettleTimer !== undefined) clearTimeout(cancelSettleTimer);
     options.signal?.removeEventListener("abort", onAbort);
   };
   const settleRejected = (error: unknown) => {
@@ -574,8 +583,18 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     rejectTurn(error);
   };
   const onAbort = () => {
-    void cancelAgentSession(hostSessionId, "cancelled by UI");
-    settleRejected(new DOMException("Request aborted", "AbortError"));
+    terminalError = new DOMException("Request aborted", "AbortError");
+    if (!submissionStarted) {
+      settleRejected(terminalError);
+      return;
+    }
+    // Keep consuming Host events long enough to persist and project per-call
+    // cancellation receipts into the live transcript. The Host turn completion
+    // normally settles this request; timeout is only a fallback for a lost Host.
+    cancelSettleTimer = setTimeout(() => settleRejected(terminalError), 5_000);
+    void cancelAgentSession(hostSessionId, "cancelled by UI").catch(() => {
+      settleRejected(terminalError);
+    });
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -642,7 +661,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   try {
     if (options.executeClientToolCall) {
       unlistenClientTools = await subscribeAgentHostClientToolCalls((call) => {
-        if (closed || call.sessionId !== hostSessionId) return;
+        if (closed || !submissionStarted || options.signal?.aborted || call.sessionId !== hostSessionId) return;
         void (async () => {
           try {
             const outcome = await options.executeClientToolCall?.(
@@ -676,14 +695,19 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
           }
         })();
       });
+      if (closed) {
+        unlistenClientTools();
+        return resultPromise;
+      }
     }
     unlisten = await subscribeAgentHostEvents((notification) => {
-      if (closed || notification.kind !== "event") return;
+      if (closed || !submissionStarted || notification.kind !== "event") return;
       const event = notification.event;
       if (event.sessionId !== hostSessionId) return;
 
       switch (event.type) {
         case "assistant/chunk":
+          if (options.signal?.aborted) break;
           if (event.payload.chunk.type === "text-delta") {
             options.onChunk?.(event.payload.chunk.text);
           } else {
@@ -694,17 +718,19 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         case "assistant/message":
           finalAssistants.set(event.payload.turn, event.payload.message);
           if (event.payload.usage) addAgentUsage(usage, event.payload.usage);
+          for (const call of toolCallBlocks(event.payload.message)) {
+            pendingCalls.set(toolKey(event.payload.turn, event.payload.step, call.id), call);
+          }
           break;
         case "tool/call":
-          pendingCalls.set(event.payload.call.id, {
-            name: event.payload.call.name,
-            arguments: event.payload.call.arguments,
-          });
+          pendingCalls.set(toolKey(event.payload.turn, event.payload.step, event.payload.call.id), event.payload.call);
           break;
         case "tool/result": {
-          const call = pendingCalls.get(event.payload.callId);
+          const callKey = toolKey(event.payload.turn, event.payload.step, event.payload.callId);
+          const call = pendingCalls.get(callKey);
+          pendingCalls.delete(callKey);
           const text = eventMessageText(event);
-          const clientMetadata = clientToolMetadata.get(event.payload.callId);
+          const clientMetadata = event.payload.recovery ? undefined : clientToolMetadata.get(event.payload.callId);
           if (event.payload.name === "use_skill" && clientMetadata?.skillUsage) {
             const record = clientMetadata.skillUsage;
             skillUsageMap.set(
@@ -719,6 +745,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             result: text,
             isError: event.payload.isError,
             round: event.payload.step,
+            ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
             ...(clientMetadata?.path ? { path: clientMetadata.path } : {}),
             ...(clientMetadata?.fileDiff
               ? { fileDiff: clientMetadata.fileDiff }
@@ -729,10 +756,12 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
           });
           const step: ChatStep = {
             type: "tool_call",
+            id: event.payload.callId,
             name: event.payload.name,
             arguments: call?.arguments ?? "",
             result: text,
             isError: event.payload.isError,
+            ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
             ...(clientMetadata?.path ? { path: clientMetadata.path } : {}),
             ...(clientMetadata?.fileDiff
               ? { fileDiff: clientMetadata.fileDiff }
@@ -763,7 +792,8 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
           };
           if (event.payload.reason.kind === "aborted") {
             terminalError = new DOMException("Request aborted", "AbortError");
-          } else if (event.payload.reason.kind === "failed") {
+            options.onInterruptedTurn?.({ ...completedTurn, interrupted: true });
+          } else if (event.payload.reason.kind === "failed" && !options.signal?.aborted) {
             terminalError = new Error(event.payload.reason.message);
           }
           void finalizeAfterIdle();
@@ -782,6 +812,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     return resultPromise;
   }
   try {
+    submissionStarted = true;
     const promptId = options.resumeQueuedRun
       ? options.resumeQueuedRun.promptId
       : await promptAgentSession(
@@ -801,7 +832,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       if (!options.tools) throw new Error("queued-run recovery requires the original tool catalog");
       await resumeQueuedAgentRun(hostSessionId, promptId, options.resumeQueuedRun.runId, options.tools);
     }
-    options.onPromptQueued?.(hostSessionId, promptId);
+    if (!closed) options.onPromptQueued?.(hostSessionId, promptId);
   } catch (error: unknown) {
     settleRejected(error instanceof Error ? error : new Error(String(error)));
   }
