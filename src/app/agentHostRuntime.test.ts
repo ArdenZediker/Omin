@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   readSqliteBackedJson: vi.fn(),
   readAgentEvents: vi.fn(),
   respondAgentHostClientToolCall: vi.fn(),
+  rehydrateAgentHostProviders: vi.fn(),
   resumeQueuedAgentRun: vi.fn(),
   saveSqliteBackedValue: vi.fn(),
   startAgentHost: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock("./agentHostClient", () => ({
   promptAgentSession: mocks.promptAgentSession,
   readAgentEvents: mocks.readAgentEvents,
   respondAgentHostClientToolCall: mocks.respondAgentHostClientToolCall,
+  rehydrateAgentHostProviders: mocks.rehydrateAgentHostProviders,
   resumeQueuedAgentRun: mocks.resumeQueuedAgentRun,
   startAgentHost: mocks.startAgentHost,
   steerAgentSession: mocks.steerAgentSession,
@@ -61,6 +63,7 @@ describe("readAgentHostTurnOutcome", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
     mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
   });
 
@@ -124,6 +127,7 @@ describe("readAgentHostRunOutcome", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
     mocks.agentSessionStatus.mockResolvedValue({ running: false });
     mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
   });
@@ -213,6 +217,7 @@ describe("recoverAgentHostSession", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
   });
 
   it("migrates the v1 string map and recovers missing turns", async () => {
@@ -262,6 +267,7 @@ describe("deleteAgentHostSession", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
     mocks.deleteAgentSession.mockResolvedValue(true);
   });
 

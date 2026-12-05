@@ -48,6 +48,7 @@ import {
   promptAgentSession,
   readAgentEvents,
   respondAgentHostClientToolCall,
+  rehydrateAgentHostProviders,
   resumeQueuedAgentRun,
   requestAgentHost,
   startAgentHost,
@@ -62,7 +63,7 @@ export const AGENT_HOST_SESSION_MAP_KEY = "omni_agent_host_sessions_v1";
 export async function inspectAgentHostRun(omniSessionId: string): Promise<{ hostSessionId: string; events: AgentEvent[]; running: boolean }> {
   const sessionId = readSessionMap()[omniSessionId]?.hostSessionId;
   if (!sessionId) return { hostSessionId: "", events: [], running: false };
-  await startAgentHost();
+  await rehydrateAgentHostProviders(await startAgentHost());
   const snapshot = await requestAgentHost<{ events: AgentEvent[]; running: boolean }>("session.inspect", { sessionId });
   return readSessionMap()[omniSessionId]?.hostSessionId === sessionId
     ? { ...snapshot, hostSessionId: sessionId }
@@ -95,7 +96,7 @@ export async function readAgentHostTurnOutcome(
   if (expectedInput && expectedInput.sessionId !== hostSessionId) {
     return { status: "outcome_unknown", error: "后台任务已不在当前 Host 会话映射中" };
   }
-  await startAgentHost();
+  await rehydrateAgentHostProviders(await startAgentHost());
   const allEvents = await readAgentEvents(hostSessionId);
   if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
   const events = allEvents.filter((event) => event.sessionId === hostSessionId);
@@ -159,7 +160,7 @@ export async function readAgentHostRunOutcome(
 } | null> {
   const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
   if (!hostSessionId) return null;
-  await startAgentHost();
+  await rehydrateAgentHostProviders(await startAgentHost());
   const snapshot = await readAgentEvents(hostSessionId);
   if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
   const events = snapshot.filter((event) => event.sessionId === hostSessionId);
@@ -709,7 +710,7 @@ export async function recoverAgentHostSession(options: {
   const hostSessionId = readSessionMap()[options.omniSessionId]?.hostSessionId;
   if (!hostSessionId) return null;
 
-  await startAgentHost();
+  await rehydrateAgentHostProviders(await startAgentHost());
   if (!await hostSessionExists(hostSessionId)) return null;
 
   const events = await readAgentEvents(hostSessionId);
@@ -738,7 +739,7 @@ export async function deleteAgentHostSession(
   writeSessionMap(map);
 
   try {
-    await startAgentHost();
+    await rehydrateAgentHostProviders(await startAgentHost());
     await deleteAgentSession(hostSessionId);
   } catch (error: unknown) {
     // The mapping is already gone, so the deleted chat cannot be recovered in

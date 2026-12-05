@@ -199,6 +199,18 @@ export async function configureAgentHostProviders(): Promise<void> {
   }
 }
 
+/**
+ * Closes the restart credential gap: the Host intentionally loses provider
+ * secrets on exit, so every successful start must rehydrate from the UI
+ * registry before prompts can run. Safe to call repeatedly.
+ */
+export async function rehydrateAgentHostProviders(
+  status: AgentHostStatus,
+): Promise<AgentHostStatus> {
+  await configureAgentHostProviders();
+  return status;
+}
+
 export async function ensureAgentHost(): Promise<AgentHostStatus> {
   const status = await startAgentHost();
   await configureAgentHostProviders();

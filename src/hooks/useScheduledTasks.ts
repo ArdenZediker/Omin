@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  rehydrateAgentHostProviders,
   startAgentHost,
   subscribeAgentHostScheduleDue,
   subscribeAgentHostStatus,
@@ -596,7 +597,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         pending = pending.then(async () => {
           if (!owns()) return;
           if (!hostRunning && current.current.scheduledTasks.some((task) => task.enabled)) {
-            const status = await startAgentHost();
+            const status = await rehydrateAgentHostProviders(await startAgentHost());
             hostRunning = status.running;
           }
           if (owns()) await syncAgentHostSchedules(current.current.scheduledTasks);

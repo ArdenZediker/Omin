@@ -555,6 +555,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
       }
       if (valid) {
         await saveProviderConfigs();
+        await emit("omni-provider-configs-changed", { reason: "connection-tested" });
         setVersion((value) => value + 1);
       }
     } catch {
@@ -626,6 +627,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     modelRegistry.addCustomModel(id, model);
     modelRegistry.setCurrentModel(model.id);
     await saveProviderConfigs();
+    await emit("omni-provider-configs-changed", { reason: "model-saved" });
     setCurrentModel(model.id);
     onModelChange(model.id);
     setEditingModel(null);
@@ -648,6 +650,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     removeUsagePreferencesForModel(id);
     void removeModelConnectionStatus(id);
     void saveProviderConfigs();
+    void emit("omni-provider-configs-changed", { reason: "model-removed" });
     const nextModel = resolveCurrentModelId({
       savedModelId: id === currentModel ? null : currentModel,
       registryModelId: modelRegistry.getCurrentModel(),

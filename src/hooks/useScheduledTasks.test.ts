@@ -10,6 +10,7 @@ const native = vi.hoisted(() => ({ label: "main" }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: native.label }) }));
 const host = vi.hoisted(() => ({
   start: vi.fn(async () => ({ running: true })),
+  rehydrate: vi.fn(async (status: { running: boolean }) => status),
   sync: vi.fn(async (_tasks: unknown[]) => undefined),
   listenDue: vi.fn(async (_listener: (wake: {
     taskId: string; scheduledAt: number; slotKey: string; taskFingerprint: string;
@@ -21,6 +22,7 @@ const host = vi.hoisted(() => ({
 }));
 vi.mock("../app/agentHostClient", () => ({
   startAgentHost: host.start,
+  rehydrateAgentHostProviders: host.rehydrate,
   syncAgentHostSchedules: host.sync,
   subscribeAgentHostScheduleDue: host.listenDue,
   subscribeAgentHostStatus: host.listenStatus,
