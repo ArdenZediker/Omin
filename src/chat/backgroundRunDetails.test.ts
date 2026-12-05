@@ -133,4 +133,36 @@ describe("projectBackgroundRunDetail", () => {
     expect(projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "input-2" } }, events))
       .toMatchObject({ status: "completed", startedAt: 3_000, finishedAt: 4_000, turns: 1 });
   });
+
+  it("exposes the latest recovery credentials without sensitive details", () => {
+    const events: AgentEvent[] = [
+      event("user/message", 900, {
+        turn: 1, step: 1,
+        message: { id: "dispatch", role: "user", content: [], createdAt: 900 },
+      }),
+      event("run/recovered", 950, {
+        runId: "run-1", promptId: "dispatch", source: "subagent", unattended: true,
+        attempt: 2, acceptanceSeq: 1,
+        provider: "openai", model: "gpt-test",
+        toolSchemaFingerprint: "tool-schema-secret",
+        systemContextFingerprint: "system-context-secret",
+        authorization: "current-executor-policy",
+      }),
+      event("run/recovered", 970, {
+        runId: "run-1", promptId: "dispatch", source: "subagent", unattended: true,
+        attempt: 3, acceptanceSeq: 1,
+        provider: "mock", model: "mock-model",
+        toolSchemaFingerprint: "tool-schema-secret-2",
+        systemContextFingerprint: "system-context-secret-2",
+        authorization: "current-executor-policy",
+      }),
+      event("turn/started", 1_000, { turn: 1 }),
+      event("turn/completed", 2_000, { turn: 1, reason: { kind: "completed" } }),
+    ];
+    const detail = projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "dispatch" } }, events);
+    expect(detail.recoveryCredentials).toEqual({
+      attempt: 3, provider: "mock", model: "mock-model",
+    });
+    expect(JSON.stringify(detail)).not.toContain("secret");
+  });
 });

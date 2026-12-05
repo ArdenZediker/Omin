@@ -152,6 +152,11 @@ export default function BackgroundRunDetails({ runId }: { runId: string }) {
           工具：{detail.toolNames.slice(0, 4).join("、")}{detail.toolNames.length > 4 ? ` 等 ${detail.toolNames.length} 项` : ""}
         </div>
       ) : null}
+      {detail.recoveryCredentials ? (
+        <div className="background-run-details__recovery">
+          已安全恢复：执行凭据 {detail.recoveryCredentials.provider} · {detail.recoveryCredentials.model}，第 {detail.recoveryCredentials.attempt} 次恢复。
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -20,6 +20,11 @@ export type BackgroundRunDetail = {
   pendingToolCalls: number;
   unknownToolOutcomes: number;
   toolNames: string[];
+  recoveryCredentials?: {
+    attempt: number;
+    provider: string;
+    model: string;
+  };
   usage: AgentTokenUsage;
   usageExact: boolean;
 };
@@ -106,6 +111,9 @@ export function projectBackgroundRunDetail(
   const firstTurn = sessionEvents.find((event) => event.type === "turn/started" && event.payload.turn === turn);
   const runEvents = sessionEvents.filter((event) => {
     if (event.type === "session/created" || event.type === "agent/status") return true;
+    if (event.type === "run/recovered" || event.type === "run/settled") {
+      return event.payload.runId === record.runId;
+    }
     return "turn" in event.payload && event.payload.turn === turn;
   });
   const turnStarts = runEvents.filter((event) => event.type === "turn/started");
@@ -130,6 +138,9 @@ export function projectBackgroundRunDetail(
   const ending = [...runEvents].reverse().find((event) => event.type === "turn/completed");
   const settlement = [...runEvents].reverse().find((event) => event.type === "run/settled"
     && event.payload.runId === record.runId);
+  const recoveredEvents = runEvents.filter((event) => event.type === "run/recovered"
+    && event.payload.runId === record.runId);
+  const recovery = recoveredEvents[recoveredEvents.length - 1];
   const status = eventStatus(record, runEvents);
   const hasLaterTurn = sessionEvents.some((event) =>
     event.type === "turn/started" && event.payload.turn > turn,
@@ -159,6 +170,13 @@ export function projectBackgroundRunDetail(
     pendingToolCalls: [...callIds].filter((id) => !resultIds.has(id)).length,
     unknownToolOutcomes: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "unknown-outcome").length,
     toolNames,
+    ...(recovery?.type === "run/recovered" ? {
+      recoveryCredentials: {
+        attempt: recovery.payload.attempt,
+        provider: recovery.payload.provider,
+        model: recovery.payload.model,
+      },
+    } : {}),
     usage,
     usageExact,
   };
