@@ -6,6 +6,7 @@ import {
   renderSkillContent,
   type SkillProvider,
 } from "./skillCatalog";
+import { skillContentFingerprint } from "./skillEvidence";
 import { createDefaultProject } from "./storage";
 import type { Project } from "./types";
 
@@ -144,6 +145,21 @@ describe("assembleSkillCatalog", () => {
     expect(prompts[0]).toMatchObject({ id: "weather", catalogOnly: true, prompt: "" });
     expect(JSON.stringify(prompts)).not.toContain("curl wttr.in");
     expect(catalog.getModelSkill("weather")?.body).toBe("curl wttr.in");
+  });
+
+  it("records catalog-visible evidence with version and body fingerprint without treating it as loaded", () => {
+    const catalog = assembleSkillCatalog({
+      providers: [provider("bundled", 600, [skill("weather", { systemPrompt: "curl wttr.in" })])],
+    });
+
+    expect(catalog.catalogEvidence).toEqual([
+      {
+        skillId: "weather",
+        state: "catalog-visible",
+        version: "1.0.0",
+        contentHash: skillContentFingerprint("curl wttr.in"),
+      },
+    ]);
   });
 });
 

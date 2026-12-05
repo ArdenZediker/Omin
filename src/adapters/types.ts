@@ -87,6 +87,8 @@ export interface Message {
   turnUsage?: ChatTurnUsage;
   /** 该消息关联的产物（AI 生成的文件/网页/技能等），UI 渲染产物卡片 */
   artifacts?: Artifact[];
+  /** 本轮技能证据：目录可见与实际加载/显式调用/失败分开，供上下文计量和 UI 追溯。 */
+  skillUsage?: SkillUsageRecord[];
   /** 用户随消息附带的本地文件（仅 user 消息有）；内容不内联，只记路径 */
   attachments?: ChatAttachment[];
   /** Host 事件投影标记，用于应用重启后幂等恢复，避免重复补回同一轮。 */
@@ -190,6 +192,8 @@ export interface ChatToolCallResult {
   path?: string;
   /** 该工具调用产生的文件差异（写前读基线、内存算出的 unified-diff；仅文件写入类工具填充） */
   fileDiff?: FileDiff;
+  /** use_skill 调用的技能证据；只有该工具在完成/失败时填充。 */
+  skillUsage?: SkillUsageRecord;
 }
 
 /**
@@ -215,6 +219,8 @@ export type ChatStep =
       path?: string;
       /** 该步骤产生的文件差异（仅文件写入类工具填充） */
       fileDiff?: FileDiff;
+      /** use_skill 调用的技能证据；运行时投影时填充。 */
+      skillUsage?: SkillUsageRecord;
     }
   /** WorkBuddy 式异构时间线条目：由渲染层直接映射为「动作行」（人类可读标签 + 图标 + 迷你文件卡片）。engine 当前不产出，仅作为向前兼容的扩展点。 */
   | {
@@ -253,6 +259,27 @@ export type ChatStep =
     }
   /** WorkBuddy 式异构时间线条目：动作产出的可交付物引用（打开右侧产物面板）。 */
   | { type: "artifact"; artifactId: string; title: string };
+
+/**
+ * 一次技能相关证据。目录可见表示模型这轮能看到该技能，但不代表已加载正文；
+ * 模型加载、用户显式调用、加载失败必须按事件分开记录，不能合并成单一状态。
+ */
+export type SkillUsageState =
+  | "catalog-visible"
+  | "loaded-by-model"
+  | "explicit-user-invoked"
+  | "load-failed";
+
+export type SkillUsageRecord = {
+  skillId: string;
+  state: SkillUsageState;
+  /** 装配目录里的技能版本；未声明时缺省。 */
+  version?: string;
+  /** 正文规范化哈希；目录可见也记录，用于判断目录与实际加载是否一致。 */
+  contentHash: string;
+  /** 加载失败时的简短原因。 */
+  failureReason?: string;
+};
 
 /** 声明式工具定义（OpenAI function calling 风格的跨适配器统一形态）。 */
 export interface ChatToolParam {

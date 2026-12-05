@@ -1,5 +1,6 @@
 import { isModelInvocable, isUserInvocable } from "../plugins/invocation";
 import { pluginRegistry } from "../plugins/registry";
+import { buildSkillCatalogEvidence } from "./skillEvidence";
 import type { PluginManifest } from "../plugins/types";
 import type { EnabledSkillPrompt } from "./promptModules";
 import type { Project } from "./types";
@@ -55,6 +56,8 @@ export type SkillCatalog = {
   userEntries: readonly SkillCatalogEntry[];
   getModelSkill: (nameOrCommand: string) => SkillCatalogEntry | undefined;
   getUserSkill: (nameOrCommand: string) => SkillCatalogEntry | undefined;
+  /** 本轮目录可见证据；与注入 `available_skills` 的 modelEntries 同口径。 */
+  catalogEvidence: ReturnType<typeof buildSkillCatalogEvidence>;
 };
 
 export type SkillCatalogOptions = {
@@ -97,7 +100,7 @@ function normalizeLookup(value: string): string {
   return value.trim().replace(/^\/+/, "").toLowerCase();
 }
 
-function skillMatches(entry: SkillCatalogEntry, query: string): boolean {
+export function skillMatches(entry: SkillCatalogEntry, query: string): boolean {
   const normalized = normalizeLookup(query);
   if (!normalized) return false;
   return (
@@ -180,6 +183,13 @@ export function assembleSkillCatalog(options: SkillCatalogOptions = {}): SkillCa
     entries,
     modelEntries,
     userEntries,
+    catalogEvidence: buildSkillCatalogEvidence(
+      modelEntries.map(({ id, manifest, body }) => ({
+        id,
+        version: manifest.version,
+        body,
+      })),
+    ),
     getModelSkill: (nameOrCommand) => modelEntries.find((entry) => skillMatches(entry, nameOrCommand)),
     getUserSkill: (nameOrCommand) => userEntries.find((entry) => skillMatches(entry, nameOrCommand)),
   };

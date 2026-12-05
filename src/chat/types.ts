@@ -5,11 +5,12 @@ import type {
   ChatToolCallResult,
   ContextUsageAnchor,
   Message,
+  SkillUsageRecord,
   TokenUsage,
 } from "../adapters/types";
 import type { KnowledgeContextResult } from "./knowledgeTypes";
 
-export type { ChatAttachment, ChatStep, ChatToolCallResult };
+export type { ChatAttachment, ChatStep, ChatToolCallResult, SkillUsageRecord };
 
 export type ChatUsagePreferences = {
   enableStreaming: boolean;
@@ -218,6 +219,8 @@ export type ChatExecutionResult = {
   /** 最近一次成功模型请求的上下文锚点；工具轮询等无法映射到持久化会话时为空。 */
   contextSample?: ContextUsageAnchor;
   knowledgeContext?: KnowledgeContextResult | null;
+  /** 技能证据四态：目录可见与实际加载/显式调用/失败分开记录。 */
+  skillUsage?: SkillUsageRecord[];
   suggestedMemories?: SuggestedProjectMemory[];
   suggestedSummary?: SuggestedSessionSummary | null;
   /** 推理模型的思考链全文（如 R1 / Gemini 2.5 thinking） */
