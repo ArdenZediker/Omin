@@ -32,6 +32,11 @@ import { AgentToolRegistry, type ToolExecutionResult } from "./tools";
 
 export function fingerprintAgentToolSchemas(schemas: readonly AgentToolSchema[]): string {
   const source = JSON.stringify([...schemas].sort((left, right) => left.name.localeCompare(right.name)));
+  return fingerprintAgentContext(source);
+}
+
+export function fingerprintAgentContext(value: string | undefined): string {
+  const source = value ?? "";
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(source)) {
     hash ^= BigInt(byte);
@@ -310,6 +315,9 @@ export class AgentRuntime {
       throw new Error("queued run does not match a pending prompt");
     }
     const events = await this.store.read(sessionId);
+    const acceptance = events.find((event) => event.type === "agent/inbox/spliced"
+      && event.payload.inserted.some((item) => item.id === promptId && item.run?.runId === runId));
+    if (!acceptance) throw new Error("queued run has no durable acceptance event");
     const latestToolConfiguration = [...events].reverse().find((event) => event.type === "session/tools-configured");
     if (!latestToolConfiguration
       || JSON.stringify(latestToolConfiguration.payload.tools) !== JSON.stringify(this.toolsFor(sessionId).schemas())) {
@@ -318,6 +326,24 @@ export class AgentRuntime {
     if (prompt.toolSchemaFingerprint !== fingerprintAgentToolSchemas(this.toolsFor(sessionId).schemas())) {
       throw new Error("queued run tool catalog differs from its accepted execution context");
     }
+    const attempt = events.filter((event) => event.type === "run/recovered"
+      && event.payload.runId === runId && event.payload.promptId === promptId).length + 1;
+    await this.appendEvent(sessionId, {
+      type: "run/recovered",
+      payload: {
+        runId,
+        promptId,
+        attempt,
+        acceptanceSeq: acceptance.seq,
+        provider: prompt.config.provider,
+        model: prompt.config.model,
+        ...(prompt.run?.taskFingerprint ? { taskFingerprint: prompt.run.taskFingerprint } : {}),
+        toolSchemaFingerprint: fingerprintAgentToolSchemas(this.toolsFor(sessionId).schemas()),
+        systemContextFingerprint: fingerprintAgentContext(prompt.system),
+        // Client-side handlers are rebound from current settings and permission policy.
+        authorization: "current-executor-policy",
+      },
+    });
     await this.wakeDriver(state);
   }
 
@@ -410,6 +436,7 @@ export class AgentRuntime {
         source: options.run?.source ?? "chat",
         ...(options.run?.parentRunId ? { parentRunId: options.run.parentRunId } : {}),
         ...(options.run?.deliveryId ? { deliveryId: options.run.deliveryId } : {}),
+        ...(options.run?.taskFingerprint ? { taskFingerprint: options.run.taskFingerprint } : {}),
       } } : {}),
     };
   }

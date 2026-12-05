@@ -12,7 +12,7 @@ import type { ChatImage } from "../adapters/types";
 import { findLatestScheduleOccurrence } from "../chat/scheduledTaskCron";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 import { scheduleHistoryStore, scheduleStateStore,
-  type ScheduleDeliveryRecord, type ScheduleDeliveryStatus, type ScheduleHistoryEntry, type ScheduleStateStore } from "./scheduledTaskState";
+  type ScheduleDeliveryRecord, type ScheduleDeliveryStatus, type ScheduleHistoryEntry, type ScheduleRecoveryAudit, type ScheduleStateStore } from "./scheduledTaskState";
 
 export type ScheduleIssue = {
   taskId: string;
@@ -40,6 +40,7 @@ export type ScheduledReminderActions = {
     expertName?: string | null;
     connectorIds?: string[];
     resumePromptId?: string;
+    taskFingerprint?: string;
   }) => Promise<string | void>;
   readScheduledRunOutcome?: (sessionId: string, runId: string) => Promise<{
     status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
@@ -47,6 +48,7 @@ export type ScheduledReminderActions = {
     source?: "chat" | "scheduled" | "subagent" | "expert-team";
     report?: string;
     error?: string;
+    recovery?: ScheduleRecoveryAudit;
   } | null>;
   /** 为一次任务运行创建独立聊天会话；返回 null 表示创建失败。 */
   createScheduledRunSession?: (input: {
@@ -199,7 +201,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
     };
 
     const recordHistory = async (input: {
-      id?: string; taskId: string; scheduledAt: number; occurredAt?: number; status: ScheduleDeliveryStatus; message?: string; summary?: string; source: "scheduled" | "manual"; sessionId?: string;
+      id?: string; taskId: string; scheduledAt: number; occurredAt?: number; status: ScheduleDeliveryStatus; message?: string; summary?: string; source: "scheduled" | "manual"; sessionId?: string; recovery?: ScheduleRecoveryAudit;
     }) => {
       const entry: ScheduleHistoryEntry = {
         version: 1,
@@ -212,6 +214,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         summary: input.summary,
         source: input.source,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.recovery ? { recovery: input.recovery } : {}),
       };
       let saved;
       try { saved = await scheduleHistoryStore.append(entry); }
@@ -241,6 +244,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       summary: record.summary,
       source: "scheduled",
       sessionId: record.sessionId,
+      recovery: record.recovery,
     });
 
     const attempt = async (task: ScheduledTaskRecord, retryClaimId?: string, hostReservation?: ScheduleDeliveryRecord) => {
@@ -296,6 +300,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                     scheduledTaskRun: true,
                     runId: previous.claimId,
                     resumePromptId: outcome.promptId,
+                    taskFingerprint: previous.taskFingerprint,
                     ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                     ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                     ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -314,6 +319,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                   "delivered",
                   undefined,
                   compactRunSummary(resumedOutcome.report) ?? compactRunSummary(resumed),
+                  resumedOutcome.recovery,
                 );
                 if (!reconciled) return;
                 previous = reconciled;
@@ -333,6 +339,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                   recoveredStatus,
                   outcome.error ?? (outcome.status === "completed" ? undefined : "已从 Agent Host 运行事件恢复定时任务结果。"),
                   outcome.report ? compactRunSummary(outcome.report) : undefined,
+                  outcome.recovery,
                 );
                 if (!reconciled) return;
                 previous = reconciled;
@@ -434,6 +441,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 background: true,
                 scheduledTaskRun: true,
                 runId: record.claimId,
+                taskFingerprint: scheduledTaskFingerprint(task),
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),

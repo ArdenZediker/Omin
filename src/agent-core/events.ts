@@ -72,6 +72,18 @@ export type AgentEvent =
       status: "completed" | "failed" | "cancelled" | "outcome_unknown";
       reason: AgentTurnEndReason;
     }>
+  | AgentEventBase<"run/recovered", {
+      runId: string;
+      promptId: string;
+      attempt: number;
+      acceptanceSeq: number;
+      provider: string;
+      model: string;
+      taskFingerprint?: string;
+      toolSchemaFingerprint: string;
+      systemContextFingerprint: string;
+      authorization: "current-executor-policy";
+    }>
   | AgentEventBase<"request/header", {
       turn: number;
       config: AgentModelConfig;

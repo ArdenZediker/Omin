@@ -885,6 +885,7 @@ function MainApp() {
       expertName?: string | null;
       connectorIds?: string[];
       resumePromptId?: string;
+      taskFingerprint?: string;
     }) => {
       return await runScheduledSessionTurn(sessionId, prompt, { ...taskOptions, background: true, scheduledTaskRun: true });
     },

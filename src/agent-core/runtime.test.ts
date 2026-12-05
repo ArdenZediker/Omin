@@ -83,8 +83,9 @@ describe("AgentRuntime", () => {
       id: "queued-prompt",
       content: "resume this request",
       config: MODEL,
+      system: "private system context",
       toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
-      run: { runId: "queued-run", source: "scheduled" as const },
+      run: { runId: "queued-run", source: "scheduled" as const, taskFingerprint: "task-fingerprint" },
     };
     await inbox.append("next-turn", prompt);
     await inbox.claim("next-turn");
@@ -106,6 +107,23 @@ describe("AgentRuntime", () => {
 
     const events = await store.read(sessionId);
     expect(events.filter((event) => event.type === "user/message" && event.payload.message.id === prompt.id)).toHaveLength(1);
+    expect(events.find((event) => event.type === "run/recovered")).toMatchObject({
+      seq: 6,
+      payload: {
+        runId: "queued-run",
+        promptId: "queued-prompt",
+        attempt: 1,
+        acceptanceSeq: 2,
+        provider: MODEL.provider,
+        model: MODEL.model,
+        taskFingerprint: "task-fingerprint",
+        toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+        systemContextFingerprint: expect.any(String),
+        authorization: "current-executor-policy",
+      },
+    });
+    expect(JSON.stringify(events.find((event) => event.type === "run/recovered")))
+      .not.toContain("private system context");
     expect(events.find((event) => event.type === "run/settled")).toMatchObject({
       payload: { runId: "queued-run", promptId: "queued-prompt", status: "completed" },
     });

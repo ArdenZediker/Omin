@@ -4487,6 +4487,16 @@
   line-height: 1.5;
 }
 
+.scheduled-task-recovery-badge {
+  color: var(--omni-accent);
+}
+
+.scheduled-task-recovery-note {
+  margin: 8px 0 0;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
 .scheduled-task-actions {
   display: flex;
   align-items: center;

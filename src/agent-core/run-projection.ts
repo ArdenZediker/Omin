@@ -11,6 +11,16 @@ export type AgentRunSnapshot = AgentRunIdentity & {
   turn: number | null;
   status: AgentRunStatus;
   reason?: AgentTurnEndReason;
+  recoveryAttempts: Array<{
+    attempt: number;
+    acceptanceSeq: number;
+    provider: string;
+    model: string;
+    taskFingerprint?: string;
+    toolSchemaFingerprint: string;
+    systemContextFingerprint: string;
+    authorization: "current-executor-policy";
+  }>;
 };
 
 /**
@@ -33,6 +43,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
           finishedAt: null,
           turn: null,
           status: "queued",
+          recoveryAttempts: [],
         });
       }
       continue;
@@ -50,12 +61,30 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
         finishedAt: null,
         turn: null,
         status: "queued" as const,
+        recoveryAttempts: [],
       };
       run.promptId = event.payload.promptId;
       run.startedAt ??= event.at;
       run.turn = event.payload.turn ?? null;
       run.status = "running";
       runs.set(run.runId, run);
+      continue;
+    }
+
+    if (event.type === "run/recovered") {
+      const run = runs.get(event.payload.runId);
+      if (!run || run.promptId !== event.payload.promptId) continue;
+      if (run.recoveryAttempts.some((attempt) => attempt.attempt === event.payload.attempt)) continue;
+      run.recoveryAttempts.push({
+        attempt: event.payload.attempt,
+        acceptanceSeq: event.payload.acceptanceSeq,
+        provider: event.payload.provider,
+        model: event.payload.model,
+        ...(event.payload.taskFingerprint ? { taskFingerprint: event.payload.taskFingerprint } : {}),
+        toolSchemaFingerprint: event.payload.toolSchemaFingerprint,
+        systemContextFingerprint: event.payload.systemContextFingerprint,
+        authorization: event.payload.authorization,
+      });
       continue;
     }
 
@@ -80,6 +109,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
         finishedAt: null,
         turn: null,
         status: "queued" as const,
+        recoveryAttempts: [],
       };
       run.promptId = event.payload.promptId;
       run.turn = event.payload.turn ?? null;

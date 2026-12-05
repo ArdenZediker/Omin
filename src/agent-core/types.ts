@@ -75,6 +75,8 @@ export interface AgentRunIdentity {
   source: "chat" | "scheduled" | "subagent" | "expert-team";
   parentRunId?: string;
   deliveryId?: string;
+  /** Fingerprint of the scheduled-task definition that authorized this delivery. */
+  taskFingerprint?: string;
 }
 
 export interface AgentUsage {

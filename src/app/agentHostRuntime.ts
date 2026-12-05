@@ -13,6 +13,7 @@ import {
   reasoningBlocks,
   textBlocks,
 } from "../agent-core";
+import type { AgentRunSnapshot } from "../agent-core";
 import type {
   AgentHostTurnMetadata,
   ChatToolCall,
@@ -154,6 +155,7 @@ export async function readAgentHostRunOutcome(
   source?: AgentRunIdentity["source"];
   report?: string;
   error?: string;
+  recovery?: AgentRunSnapshot["recoveryAttempts"][number];
 } | null> {
   const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
   if (!hostSessionId) return null;
@@ -164,29 +166,31 @@ export async function readAgentHostRunOutcome(
   const running = await agentSessionStatus(hostSessionId);
   const run = findAgentRun(events, runId);
   if (!run) return null;
+  const recovery = run.recoveryAttempts[run.recoveryAttempts.length - 1];
   switch (run.status) {
       case "completed": {
         const assistant = [...events].reverse().find((event) => event.type === "assistant/message"
           && event.payload.turn === run.turn);
         const report = assistant?.type === "assistant/message" ? textBlocks(assistant.payload.message).trim() : "";
         return report
-          ? { status: "completed", report }
-          : { status: "failed", error: "运行已结算，但没有有效报告" };
+          ? { status: "completed", report, ...(recovery ? { recovery } : {}) }
+          : { status: "failed", error: "运行已结算，但没有有效报告", ...(recovery ? { recovery } : {}) };
       }
-      case "failed": return { status: "failed", error: run.reason?.kind === "failed" ? run.reason.message : "运行失败" };
+      case "failed": return { status: "failed", error: run.reason?.kind === "failed" ? run.reason.message : "运行失败", ...(recovery ? { recovery } : {}) };
       case "cancelled": return {
         status: "interrupted",
         error: run.reason?.kind === "aborted" ? run.reason.message ?? "任务已中断" : "任务已中断",
+        ...(recovery ? { recovery } : {}),
       };
-      case "outcome_unknown": return { status: "outcome_unknown", error: "运行中断，外部操作结果需要核对" };
+      case "outcome_unknown": return { status: "outcome_unknown", error: "运行中断，外部操作结果需要核对", ...(recovery ? { recovery } : {}) };
       case "running":
         return running.running
-          ? { status: "running" }
-          : { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对" };
+          ? { status: "running", ...(recovery ? { recovery } : {}) }
+          : { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对", ...(recovery ? { recovery } : {}) };
       case "queued":
         return running.running
-          ? { status: "running", promptId: run.promptId, source: run.source }
-          : { status: "queued", promptId: run.promptId, source: run.source };
+          ? { status: "running", promptId: run.promptId, source: run.source, ...(recovery ? { recovery } : {}) }
+          : { status: "queued", promptId: run.promptId, source: run.source, ...(recovery ? { recovery } : {}) };
   }
 }
 

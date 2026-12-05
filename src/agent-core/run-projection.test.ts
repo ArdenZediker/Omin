@@ -6,7 +6,7 @@ const runPrompt = {
   id: "prompt-1",
   content: "scheduled work",
   config: { provider: "mock", model: "mock" },
-  run: { runId: "run-1", source: "scheduled" as const, deliveryId: "delivery-1" },
+  run: { runId: "run-1", source: "scheduled" as const, deliveryId: "delivery-1", taskFingerprint: "task-fingerprint" },
 };
 
 function event<T extends AgentEvent["type"]>(type: T, seq: number, payload: Extract<AgentEvent, { type: T }> ["payload"]): Extract<AgentEvent, { type: T }> {
@@ -25,18 +25,28 @@ describe("projectAgentRuns", () => {
       event("run/started", 2, {
         ...runPrompt.run, promptId: runPrompt.id, turn: 1,
       }),
-      event("turn/completed", 3, { turn: 1, reason: { kind: "completed" } }),
-      event("run/settled", 4, {
+      event("run/recovered", 3, {
+        runId: "run-1", promptId: "prompt-1", attempt: 1, acceptanceSeq: 1,
+        provider: "mock", model: "mock", taskFingerprint: "task-fingerprint",
+        toolSchemaFingerprint: "tools-hash", systemContextFingerprint: "system-hash",
+        authorization: "current-executor-policy",
+      }),
+      event("turn/completed", 4, { turn: 1, reason: { kind: "completed" } }),
+      event("run/settled", 5, {
         runId: "run-1", promptId: "prompt-1", turn: 1, status: "completed", reason: { kind: "completed" },
       }),
     ];
 
     expect(findAgentRun(events, "run-1")).toMatchObject({
-      runId: "run-1", promptId: "prompt-1", source: "scheduled", deliveryId: "delivery-1",
-      acceptedAt: 100, startedAt: 200, finishedAt: 400, turn: 1, status: "completed",
+      runId: "run-1", promptId: "prompt-1", source: "scheduled", deliveryId: "delivery-1", taskFingerprint: "task-fingerprint",
+      acceptedAt: 100, startedAt: 200, finishedAt: 500, turn: 1, status: "completed",
+      recoveryAttempts: [{ attempt: 1, acceptanceSeq: 1, provider: "mock", model: "mock",
+        taskFingerprint: "task-fingerprint", toolSchemaFingerprint: "tools-hash",
+        systemContextFingerprint: "system-hash", authorization: "current-executor-policy" }],
     });
     expect(findAgentRun(events, "child-run")).toMatchObject({
       runId: "child-run", promptId: "child-prompt", source: "subagent", parentRunId: "parent-run", status: "queued",
+      recoveryAttempts: [],
     });
   });
 
@@ -56,5 +66,25 @@ describe("projectAgentRuns", () => {
     }
 
     expect(projectAgentRuns(events)[0]?.status).toBe(expected);
+  });
+
+  it("projects recovery credentials only onto the accepted run and deduplicates repeated event ids", () => {
+    const recovery = event("run/recovered", 2, {
+      runId: "run-1", promptId: "prompt-1", attempt: 1, acceptanceSeq: 1,
+      provider: "openai", model: "model-x", taskFingerprint: "task-fingerprint",
+      toolSchemaFingerprint: "tools-hash", systemContextFingerprint: "system-hash",
+      authorization: "current-executor-policy",
+    });
+    const runs = projectAgentRuns([
+      event("agent/inbox/spliced", 1, { target: "next-turn", start: 0, inserted: [runPrompt] }),
+      recovery,
+      { ...recovery, seq: 3 },
+      event("run/recovered", 4, { ...recovery.payload, promptId: "another-prompt", attempt: 2 }),
+    ]);
+    expect(runs[0]?.recoveryAttempts).toEqual([{
+      attempt: 1, acceptanceSeq: 1, provider: "openai", model: "model-x",
+      taskFingerprint: "task-fingerprint", toolSchemaFingerprint: "tools-hash",
+      systemContextFingerprint: "system-hash", authorization: "current-executor-policy",
+    }]);
   });
 });

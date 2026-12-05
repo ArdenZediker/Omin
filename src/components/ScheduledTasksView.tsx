@@ -529,8 +529,10 @@ export default function ScheduledTasksView({
                       <div className="scheduled-task-meta">
                         <span><History size={13} />{formatTime(entry.occurredAt)}</span>
                         <span>{entry.source === "manual" ? "手动运行" : "定时触发"}</span>
+                        {entry.recovery && <span className="scheduled-task-recovery-badge">已安全恢复</span>}
                       </div>
                       {entry.message && <p className="scheduled-task-issue">{entry.message}</p>}
+                      {entry.recovery && <p className="scheduled-task-recovery-note">从已持久化的排队输入恢复；恢复前未派发外部工具操作。</p>}
                     </article>
                   );
                 }) : (

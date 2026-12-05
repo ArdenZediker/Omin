@@ -2,6 +2,16 @@ import { compareAndSwapScheduleStorage, loadAppKvEntries, removeAppKvEntry, save
 import type { ScheduleOccurrence } from "../chat/scheduledTaskCron";
 
 export type ScheduleDeliveryStatus = "claimed" | "delivered" | "failed" | "unknown";
+export type ScheduleRecoveryAudit = {
+  attempt: number;
+  acceptanceSeq: number;
+  provider: string;
+  model: string;
+  taskFingerprint?: string;
+  toolSchemaFingerprint: string;
+  systemContextFingerprint: string;
+  authorization: "current-executor-policy";
+};
 export type ScheduleDeliveryRecord = ScheduleOccurrence & {
   version: 1;
   taskId: string;
@@ -20,6 +30,7 @@ export type ScheduleDeliveryRecord = ScheduleOccurrence & {
   /** Rust SQLite CAS created this claim; the UI has not yet accepted dispatch ownership. */
   hostReserved?: boolean;
   taskFingerprint?: string;
+  recovery?: ScheduleRecoveryAudit;
 };
 export type ScheduleKvStorage = {
   read(key: string): Promise<string | null>;
@@ -53,7 +64,8 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
     || (value.retryOfClaimId !== undefined && typeof value.retryOfClaimId !== "string")
     || (value.sessionId !== undefined && typeof value.sessionId !== "string")
     || (value.hostReserved !== undefined && typeof value.hostReserved !== "boolean")
-    || (value.taskFingerprint !== undefined && typeof value.taskFingerprint !== "string")) {
+    || (value.taskFingerprint !== undefined && typeof value.taskFingerprint !== "string")
+    || (value.recovery !== undefined && !isValidRecoveryAudit(value.recovery))) {
     throw new Error("提醒投递记录损坏，已停止自动投递以避免重复提醒");
   }
   return value as ScheduleDeliveryRecord;
@@ -117,8 +129,15 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
         return { claimed: true, record };
       });
     },
-    settle(record: ScheduleDeliveryRecord, status: Exclude<ScheduleDeliveryStatus, "claimed">, message?: string, summary?: string) {
-      return updateActiveClaim(record, (current) => ({ ...current, status, message, summary, settledAt: Date.now() }));
+    settle(record: ScheduleDeliveryRecord, status: Exclude<ScheduleDeliveryStatus, "claimed">, message?: string, summary?: string, recovery?: ScheduleRecoveryAudit) {
+      return updateActiveClaim(record, (current) => ({
+        ...current,
+        status,
+        message,
+        summary,
+        ...(recovery ? { recovery } : {}),
+        settledAt: Date.now(),
+      }));
     },
     attachSession(record: ScheduleDeliveryRecord, sessionId: string) {
       return updateActiveClaim(record, (current) => ({ ...current, sessionId }));
@@ -181,6 +200,7 @@ export type ScheduleHistoryEntry = {
   source: "scheduled" | "manual";
   /** 每次运行对应的独立聊天会话；旧记录可能没有该字段。 */
   sessionId?: string;
+  recovery?: ScheduleRecoveryAudit;
 };
 export const SCHEDULE_HISTORY_STORAGE_KEY = "omni_schedule_history_v1";
 const MAX_HISTORY_ENTRIES = 200;
@@ -198,7 +218,8 @@ function decodeHistory(raw: string | null): ScheduleHistoryEntry[] {
       && (entry.source === "scheduled" || entry.source === "manual")
       && (entry.message === undefined || typeof entry.message === "string")
       && (entry.summary === undefined || typeof entry.summary === "string")
-      && (entry.sessionId === undefined || typeof entry.sessionId === "string");
+      && (entry.sessionId === undefined || typeof entry.sessionId === "string")
+      && (entry.recovery === undefined || isValidRecoveryAudit(entry.recovery));
   });
 }
 
@@ -233,7 +254,8 @@ export function createScheduleHistoryStore(storage: ScheduleKvStorage) {
         const existing = previous[index];
         if ((entry.status === "claimed" && existing.status !== "claimed")
           || (existing.status === entry.status && existing.message === entry.message
-            && existing.summary === entry.summary && existing.sessionId === entry.sessionId)) {
+            && existing.summary === entry.summary && existing.sessionId === entry.sessionId
+            && JSON.stringify(existing.recovery) === JSON.stringify(entry.recovery))) {
           return { next: previous, result: existing };
         }
         const result = { ...existing, ...entry, occurredAt: existing.occurredAt };
@@ -263,6 +285,19 @@ export function createScheduleHistoryStore(storage: ScheduleKvStorage) {
       });
     },
   };
+}
+
+function isValidRecoveryAudit(value: unknown): value is ScheduleRecoveryAudit {
+  if (!value || typeof value !== "object") return false;
+  const audit = value as Partial<ScheduleRecoveryAudit>;
+  return Number.isInteger(audit.attempt) && (audit.attempt ?? 0) > 0
+    && Number.isInteger(audit.acceptanceSeq) && (audit.acceptanceSeq ?? -1) >= 0
+    && typeof audit.provider === "string" && audit.provider.length > 0
+    && typeof audit.model === "string" && audit.model.length > 0
+    && (audit.taskFingerprint === undefined || typeof audit.taskFingerprint === "string")
+    && typeof audit.toolSchemaFingerprint === "string" && audit.toolSchemaFingerprint.length > 0
+    && typeof audit.systemContextFingerprint === "string" && audit.systemContextFingerprint.length > 0
+    && audit.authorization === "current-executor-policy";
 }
 
 export type ScheduleHistoryStore = ReturnType<typeof createScheduleHistoryStore>;

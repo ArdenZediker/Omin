@@ -1744,6 +1744,7 @@ export function useChatRuntime({
       expertName?: string | null;
       connectorIds?: string[];
       resumePromptId?: string;
+      taskFingerprint?: string;
     }): Promise<string | undefined> => {
       if (isSessionLoading(sessionId)) {
         return;
@@ -1941,6 +1942,7 @@ export function useChatRuntime({
               runId: options?.runId ?? taskId,
               source: options?.scheduledTaskRun ? "scheduled" : "chat",
               ...(options?.scheduledTaskRun && options.runId ? { deliveryId: options.runId } : {}),
+              ...(options?.scheduledTaskRun && options.taskFingerprint ? { taskFingerprint: options.taskFingerprint } : {}),
             },
             ...(options?.resumePromptId && options.runId ? {
               resumeQueuedRun: { promptId: options.resumePromptId, runId: options.runId },
@@ -2109,6 +2111,7 @@ export function useChatRuntime({
       expertName?: string | null;
       connectorIds?: string[];
       resumePromptId?: string;
+      taskFingerprint?: string;
     }) => {
       return await handlePetThoughtReply(sessionId, prompt, options);
     },

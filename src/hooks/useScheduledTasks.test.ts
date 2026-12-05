@@ -181,7 +181,11 @@ describe("scheduled reminder lifecycle", () => {
     const runScheduledSessionTurn = vi.fn(async () => "恢复后的回答");
     const readScheduledRunOutcome = vi.fn()
       .mockResolvedValueOnce({ status: "queued", promptId: "prompt-1", source: "scheduled" })
-      .mockResolvedValueOnce({ status: "completed", report: "恢复后的回答" });
+      .mockResolvedValueOnce({ status: "completed", report: "恢复后的回答", recovery: {
+        attempt: 1, acceptanceSeq: 1, provider: "mock", model: "mock-model",
+        taskFingerprint: "scheduled-fingerprint", toolSchemaFingerprint: "tools-hash",
+        systemContextFingerprint: "system-hash", authorization: "current-executor-policy",
+      } });
     args.desktopActions = {
       ...actions,
       runScheduledSessionTurn,
@@ -203,13 +207,18 @@ describe("scheduled reminder lifecycle", () => {
       scheduledTaskRun: true,
       runId: claim.claimId,
       resumePromptId: "prompt-1",
+      taskFingerprint: claim.taskFingerprint,
       skillIds: ["skill-a"],
     });
     expect((await args.stateStore!.load(task.id))).toMatchObject({
       status: "delivered",
       summary: "恢复后的回答",
+      recovery: expect.objectContaining({ attempt: 1, authorization: "current-executor-policy" }),
     });
-    expect(result.current.history[claim.claimId]).toMatchObject({ status: "delivered", summary: "恢复后的回答" });
+    expect(result.current.history[claim.claimId]).toMatchObject({
+      status: "delivered", summary: "恢复后的回答",
+      recovery: expect.objectContaining({ attempt: 1, authorization: "current-executor-policy" }),
+    });
     expect(readScheduledRunOutcome).toHaveBeenCalledTimes(2);
   });
 
@@ -450,6 +459,7 @@ describe("scheduled reminder lifecycle", () => {
       background: true,
       scheduledTaskRun: true,
       runId: expect.any(String),
+      taskFingerprint: expect.any(String),
       connectorIds: ["drive"],
     });
     expect(Object.values(result.current.history).find((entry) => entry.sessionId === "run-session-1")?.id)
