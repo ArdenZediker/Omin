@@ -25,7 +25,12 @@ export class FileScheduleTaskStore implements ScheduleTaskStore {
       if (isMissingFile(error)) return [];
       throw error;
     }
-    const parsed = JSON.parse(raw) as Partial<ScheduleTaskSnapshot> | null;
+    let parsed: Partial<ScheduleTaskSnapshot> | null;
+    try {
+      parsed = JSON.parse(raw) as Partial<ScheduleTaskSnapshot> | null;
+    } catch {
+      throw new Error("Agent Host 定时任务快照损坏");
+    }
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.tasks)
       || !isScheduleTaskCatalog(parsed.tasks)) {
       throw new Error("Agent Host 定时任务快照损坏");

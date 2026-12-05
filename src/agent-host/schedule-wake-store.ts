@@ -32,7 +32,12 @@ export class FileScheduleWakeStore implements ScheduleWakeStore {
       if (isMissingFile(error)) return [];
       throw error;
     }
-    const parsed = JSON.parse(raw) as Partial<ScheduleWakeSnapshot> | null;
+    let parsed: Partial<ScheduleWakeSnapshot> | null;
+    try {
+      parsed = JSON.parse(raw) as Partial<ScheduleWakeSnapshot> | null;
+    } catch {
+      throw new Error("Agent Host 定时唤醒账本格式损坏");
+    }
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.records)) {
       throw new Error("Agent Host 定时唤醒账本格式损坏");
     }

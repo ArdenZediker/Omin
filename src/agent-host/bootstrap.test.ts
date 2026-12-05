@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -153,6 +153,43 @@ describe("createPersistentAgentHost", () => {
       "session/created", "agent/status", "turn/started", "step/started",
     ]);
     expect(await resumed.store.read(sessionId)).toEqual(inspected.result.events);
+  });
+
+  it("keeps durable schedules and resumes wakes after catalog snapshot corruption", async () => {
+    const dataDir = await temporaryDirectory();
+    const task: ScheduledTaskRecord = {
+      id: "resilient-schedule", title: "Resilient", prompt: "run", cron: "0 9 * * *",
+      target: "desktop", enabled: true, createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+    };
+    const first = createPersistentAgentHost({ dataDir });
+    await first.scheduleController.sync([task]);
+    await vi.advanceTimersByTimeAsync(1);
+    first.scheduleController.dispose();
+
+    const catalogPath = join(dataDir, "schedule-tasks.json");
+    await writeFile(catalogPath, "{\"version\":1,\"tasks\":[{\"id\"", "utf8");
+    const broken = createPersistentAgentHost({ dataDir });
+    await expect(broken.scheduleController.restore()).rejects.toThrow("定时任务快照损坏");
+    broken.scheduleController.dispose();
+
+    vi.setSystemTime(new Date(2026, 9, 25, 9, 0, 1));
+    const resumed = createPersistentAgentHost({ dataDir });
+    const notifications: unknown[] = [];
+    resumed.host.subscribe((notification) => notifications.push(notification));
+    await resumed.scheduleController.sync([task]);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.runAllTicks();
+    await vi.waitFor(() => expect(notifications.length).toBeGreaterThan(0));
+
+    expect(notifications).toContainEqual({
+      kind: "schedule.due",
+      taskId: task.id,
+      scheduledAt: new Date(2026, 9, 25, 9, 0).getTime(),
+      slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task),
+      taskSnapshot: task,
+    });
+    resumed.scheduleController.dispose();
   });
 
   it("accepts provider configuration without persisting credentials", async () => {

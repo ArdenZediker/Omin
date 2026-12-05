@@ -116,6 +116,7 @@ describe("AgentRuntime", () => {
         acceptanceSeq: 2,
         provider: MODEL.provider,
         model: MODEL.model,
+        source: "scheduled",
         taskFingerprint: "task-fingerprint",
         toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
         systemContextFingerprint: expect.any(String),

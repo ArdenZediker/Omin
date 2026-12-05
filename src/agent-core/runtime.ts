@@ -334,6 +334,8 @@ export class AgentRuntime {
       payload: {
         runId,
         promptId,
+        ...(prompt.run?.source ? { source: prompt.run.source } : {}),
+        ...(prompt.run?.unattended ? { unattended: true } : {}),
         attempt,
         acceptanceSeq: acceptance.seq,
         provider: prompt.config.provider,

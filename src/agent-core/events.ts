@@ -75,6 +75,8 @@ export type AgentEvent =
   | AgentEventBase<"run/recovered", {
       runId: string;
       promptId: string;
+      source?: AgentRunIdentity["source"];
+      unattended?: boolean;
       attempt: number;
       acceptanceSeq: number;
       provider: string;
