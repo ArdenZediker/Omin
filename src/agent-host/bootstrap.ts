@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   AgentRuntime,
   AgentToolRegistry,
@@ -8,6 +9,7 @@ import { AdapterModelProvider } from "./adapter-model-provider";
 import { AgentHost, type HostToolConfigurator } from "./host";
 import { FileEventLogPort } from "./node-event-log";
 import { ScheduledTaskHostController } from "./schedule-controller";
+import { FileScheduleWakeStore } from "./schedule-wake-store";
 
 export interface PersistentAgentHostOptions {
   dataDir: string;
@@ -36,7 +38,11 @@ export function createPersistentAgentHost(
     tools: options.tools ?? new AgentToolRegistry(),
   });
   let host: AgentHost;
-  const scheduleController = new ScheduledTaskHostController((wake) => host.publishScheduleWake(wake));
+  const scheduleController = new ScheduledTaskHostController(
+    (wake) => host.publishScheduleWake(wake),
+    undefined,
+    new FileScheduleWakeStore(join(options.dataDir, "schedule-pending-wakes.json")),
+  );
   host = new AgentHost(runtime, providers, options.toolConfigurator, scheduleController);
   return {
     host,

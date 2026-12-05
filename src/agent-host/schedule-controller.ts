@@ -1,5 +1,6 @@
 import type { ScheduledTaskRecord } from "../chat/types";
 import { findLatestScheduleOccurrence, findNextScheduleAt, localScheduleSlotKey } from "../chat/scheduledTaskCron";
+import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
 
 export type ScheduledTaskWake = {
   taskId: string;
@@ -32,24 +33,46 @@ type ScheduledTimer = {
 export class ScheduledTaskHostController {
   private readonly timers = new Map<string, ScheduledTimer>();
   private disposed = false;
+  private pending: PendingScheduleWake[] = [];
+  private hydration: Promise<void> | null = null;
+  private pendingWrites: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly publish: (wake: ScheduledTaskWake) => void,
     private readonly clock: ScheduleHostClock = systemClock,
+    private readonly store?: ScheduleWakeStore,
   ) {}
 
-  sync(tasks: ScheduledTaskRecord[]): void {
+  async sync(tasks: ScheduledTaskRecord[]): Promise<void> {
+    if (this.disposed) return;
+    await this.hydrate();
     if (this.disposed) return;
     const incoming = new Map(tasks.map((task) => [task.id, task]));
     for (const [taskId, current] of this.timers) {
       const task = incoming.get(taskId);
-      if (!task || fingerprint(task) !== current.fingerprint) {
+      if (!task || !task.enabled || fingerprint(task) !== current.fingerprint
+        || (task.lastRunAt ?? -Infinity) >= current.wake.scheduledAt) {
         this.clock.clearTimeout(current.timer);
         this.timers.delete(taskId);
       }
     }
+    await this.updatePending((records) => {
+      const retained = records.filter((receipt) => {
+        const task = incoming.get(receipt.wake.taskId);
+        return !!task && task.enabled && fingerprint(task) === receipt.fingerprint
+          && (task.lastRunAt ?? -Infinity) < receipt.wake.scheduledAt;
+      });
+      return retained.length === records.length ? records : retained;
+    });
+    for (const receipt of this.pending) {
+      const task = incoming.get(receipt.wake.taskId);
+      if (!task || !task.enabled || fingerprint(task) !== receipt.fingerprint
+        || (task.lastRunAt ?? -Infinity) >= receipt.wake.scheduledAt) continue;
+      if (!this.timers.has(task.id)) this.armReceipt(receipt);
+    }
     for (const task of incoming.values()) {
       if (!task.enabled || this.timers.has(task.id)) continue;
+      if (this.pending.some((receipt) => receipt.wake.taskId === task.id)) continue;
       this.arm(task);
     }
   }
@@ -85,7 +108,17 @@ export class ScheduledTaskHostController {
     this.timers.set(task.id, entry);
   }
 
-  private fire(taskId: string, entry: ScheduledTimer): void {
+  private armReceipt(receipt: PendingScheduleWake): void {
+    const entry: ScheduledTimer = {
+      fingerprint: receipt.fingerprint,
+      timer: undefined,
+      wake: receipt.wake,
+    };
+    entry.timer = this.clock.setTimeout(() => this.fire(entry.wake.taskId, entry), 1);
+    this.timers.set(entry.wake.taskId, entry);
+  }
+
+  private async fire(taskId: string, entry: ScheduledTimer): Promise<void> {
     if (this.disposed || this.timers.get(taskId) !== entry) return;
     const now = this.clock.now();
     if (entry.wake.scheduledAt > now) {
@@ -93,10 +126,42 @@ export class ScheduledTaskHostController {
       entry.timer = this.clock.setTimeout(() => this.fire(taskId, entry), delay);
       return;
     }
-    // Keep retrying this wake until sync acknowledges the slot or replaces the task.
+    // Persist before notifying. After a Host restart sync can re-emit this exact
+    // slot until SQLite-backed task state confirms it was claimed.
+    try {
+      await this.updatePending((records) => {
+        if (this.timers.get(taskId) !== entry) return records;
+        if (records.some((receipt) => receipt.wake.taskId === taskId
+          && receipt.wake.slotKey === entry.wake.slotKey
+          && receipt.fingerprint === entry.fingerprint)) return records;
+        return [...records, { wake: entry.wake, fingerprint: entry.fingerprint }];
+      });
+    } catch {
+      // Never publish an unpersisted wake as though it survived a restart.
+      entry.timer = this.clock.setTimeout(() => this.fire(taskId, entry), WAKE_RETRY_MS);
+      return;
+    }
+    if (this.disposed || this.timers.get(taskId) !== entry) return;
     // SQLite CAS, not the notification counter, grants delivery ownership.
     entry.timer = this.clock.setTimeout(() => this.fire(taskId, entry), WAKE_RETRY_MS);
     this.publish(entry.wake);
+  }
+
+  private async hydrate(): Promise<void> {
+    if (!this.store || this.pending.length > 0) return;
+    this.hydration ??= this.store.load().then((records) => { this.pending = records; });
+    await this.hydration;
+  }
+
+  private updatePending(transform: (records: PendingScheduleWake[]) => PendingScheduleWake[]): Promise<void> {
+    const update = this.pendingWrites.catch(() => undefined).then(async () => {
+      const next = transform(this.pending);
+      if (next === this.pending) return;
+      await this.store?.save(next);
+      this.pending = next;
+    });
+    this.pendingWrites = update;
+    return update;
   }
 }
 
@@ -104,11 +169,17 @@ function fingerprint(task: ScheduledTaskRecord): string {
   return JSON.stringify([
     task.enabled,
     task.cron,
+    task.title,
     task.prompt,
     task.target,
     task.sessionId ?? null,
     task.expiresAt ?? null,
-    task.lastRunAt ?? null,
+    task.skillIds ?? null,
+    task.knowledgeCollectionId ?? null,
+    task.knowledgeCollectionName ?? null,
+    task.expertId ?? null,
+    task.expertName ?? null,
+    task.connectorIds ?? null,
     task.createdAt,
   ]);
 }

@@ -99,7 +99,7 @@ export class AgentHost {
         return {};
       }
       case "schedule.sync":
-        this.scheduleController?.sync(request.params.tasks);
+        await this.scheduleController?.sync(request.params.tasks);
         return {};
       case "session.create": {
         const sessionId = await this.runtime.createSession(request.params);

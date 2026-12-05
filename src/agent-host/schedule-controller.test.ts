@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { ScheduledTaskHostController } from "./schedule-controller";
+import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
 
 const base = new Date(2026, 9, 25, 9, 0).getTime();
 function task(extra: Partial<ScheduledTaskRecord> = {}): ScheduledTaskRecord {
@@ -15,53 +16,95 @@ describe("ScheduledTaskHostController", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(base); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("wakes for a due slot and rearms for the next local slot when acknowledged", () => {
+  it("wakes for a due slot and rearms for the next local slot when acknowledged", async () => {
     const wakes: unknown[] = [];
     const controller = new ScheduledTaskHostController((wake) => wakes.push(wake));
-    controller.sync([task()]);
+    await controller.sync([task()]);
     expect(wakes).toEqual([]);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(wakes).toEqual([{ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" }]);
     vi.setSystemTime(base + 1);
-    controller.sync([task({ lastRunAt: base })]);
-    vi.advanceTimersByTime(24 * 60 * 60_000 - 1);
+    await controller.sync([task({ lastRunAt: base })]);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 - 1);
     expect(wakes).toHaveLength(2);
     expect(wakes[1]).toEqual({ taskId: "task", scheduledAt: new Date(2026, 9, 26, 9).getTime(), slotKey: "2026-10-26T09:00" });
     controller.dispose();
   });
 
-  it("replaces changed tasks and does not wake disabled or invalid schedules", () => {
+  it("replaces changed tasks and does not wake disabled or invalid schedules", async () => {
     const wakes: unknown[] = [];
     const controller = new ScheduledTaskHostController((wake) => wakes.push(wake));
-    controller.sync([task({ cron: "0 10 * * *" })]);
-    controller.sync([task({ cron: "0 10 * * *", prompt: "changed" })]);
-    vi.advanceTimersByTime(30_000);
+    await controller.sync([task({ cron: "0 10 * * *" })]);
+    await controller.sync([task({ cron: "0 10 * * *", prompt: "changed" })]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(wakes).toEqual([]);
-    controller.sync([task({ enabled: false })]);
-    vi.advanceTimersByTime(30_000);
+    await controller.sync([task({ enabled: false })]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(wakes).toEqual([]);
-    controller.sync([{ ...task(), cron: "invalid" }]);
-    vi.advanceTimersByTime(30_000);
+    await controller.sync([{ ...task(), cron: "invalid" }]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(wakes).toEqual([]);
     controller.dispose();
   });
 
-  it("retries a future slot until its claim is acknowledged, then stops retrying it", () => {
+  it("retries a future slot until its claim is acknowledged, then stops retrying it", async () => {
     vi.setSystemTime(base - 10_000);
     const publish = vi.fn();
     const controller = new ScheduledTaskHostController(publish);
-    controller.sync([task()]);
+    await controller.sync([task()]);
 
-    vi.advanceTimersByTime(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(publish).toHaveBeenCalledExactlyOnceWith({ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" });
-    controller.sync([task()]);
-    vi.advanceTimersByTime(30_000);
+    await controller.sync([task()]);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(publish).toHaveBeenCalledTimes(2);
     expect(publish.mock.calls[1]).toEqual(publish.mock.calls[0]);
 
-    controller.sync([task({ lastRunAt: base })]);
-    vi.advanceTimersByTime(60_000);
+    await controller.sync([task({ lastRunAt: base })]);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(publish).toHaveBeenCalledTimes(2);
     controller.dispose();
+  });
+
+  it("restores an unacknowledged due slot after Host reconstruction", async () => {
+    vi.setSystemTime(base - 10_000);
+    let persisted: PendingScheduleWake[] = [];
+    const store: ScheduleWakeStore = {
+      async load() { return persisted; },
+      async save(records) { persisted = [...records]; },
+    };
+    const firstWakes: unknown[] = [];
+    const first = new ScheduledTaskHostController((wake) => firstWakes.push(wake), undefined, store);
+    await first.sync([task()]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(firstWakes).toHaveLength(1));
+    expect(persisted).toHaveLength(1);
+    first.dispose();
+
+    const resumedWakes: unknown[] = [];
+    const resumed = new ScheduledTaskHostController((wake) => resumedWakes.push(wake), undefined, store);
+    await resumed.sync([task()]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resumedWakes).toEqual([{ taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" }]);
+    expect(persisted).toHaveLength(1);
+
+    await resumed.sync([task({ lastRunAt: base })]);
+    expect(persisted).toHaveLength(0);
+    resumed.dispose();
+  });
+
+  it("discards the persisted wake when the task was edited or disabled", async () => {
+    const wake = { taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00" };
+    let persisted: PendingScheduleWake[] = [{ wake, fingerprint: JSON.stringify([
+      true, "0 9 * * *", "执行", "desktop", null, null, base - 60_000,
+    ]) }];
+    const store: ScheduleWakeStore = {
+      async load() { return persisted; },
+      async save(records) { persisted = [...records]; },
+    };
+    const resumed = new ScheduledTaskHostController(vi.fn(), undefined, store);
+    await resumed.sync([task({ enabled: false })]);
+    expect(persisted).toHaveLength(0);
+    resumed.dispose();
   });
 });
