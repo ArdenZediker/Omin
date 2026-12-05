@@ -63,3 +63,52 @@ describe("ScheduledTasksView resource picker", () => {
     expect(screen.getByRole("tab", { name: "连接器" })).toBeInTheDocument();
   });
 });
+
+describe("ScheduledTasksView recovery audit", () => {
+  it("explains the credential and attempt behind a recovered run", () => {
+    render(
+      <ScheduledTasksView
+        tasks={[{
+          id: "task-1", title: "恢复任务", prompt: "执行", cron: "0 9 * * *",
+          target: "session" as const, enabled: true, createdAt: 1, updatedAt: 1,
+        }]}
+        deliveries={{}}
+        runningTaskIds={[]}
+        history={[{
+          version: 1 as const,
+          id: "claim-1",
+          taskId: "task-1",
+          scheduledAt: 1,
+          occurredAt: 1,
+          status: "delivered" as const,
+          source: "scheduled" as const,
+          summary: "恢复后的回答",
+          recovery: {
+            attempt: 2,
+            acceptanceSeq: 12,
+            provider: "openai",
+            model: "gpt-test",
+            toolSchemaFingerprint: "tools",
+            systemContextFingerprint: "context",
+            authorization: "current-executor-policy" as const,
+          },
+        }]}
+        issues={{}}
+        onRetry={vi.fn()}
+        onRunNow={vi.fn()}
+        onDeleteTaskRecords={vi.fn(async () => undefined)}
+        onTasksChange={vi.fn()}
+        onBackToChat={vi.fn()}
+        onOpenKnowledge={vi.fn()}
+        onOpenMarketplace={vi.fn()}
+        onSettingsOpen={vi.fn()}
+      />,
+    );
+
+    const [historyNav] = screen.getAllByRole("button", { name: "运行历史" });
+    fireEvent.click(historyNav);
+
+    expect(screen.getByText(/执行凭据 openai · gpt-test，第 2 次恢复/)).toBeInTheDocument();
+    expect(screen.queryByText(/从已持久化的排队输入恢复；恢复前未派发外部工具操作。$/)).not.toBeInTheDocument();
+  });
+});

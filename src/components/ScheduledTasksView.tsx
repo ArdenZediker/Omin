@@ -532,7 +532,11 @@ export default function ScheduledTasksView({
                         {entry.recovery && <span className="scheduled-task-recovery-badge">已安全恢复</span>}
                       </div>
                       {entry.message && <p className="scheduled-task-issue">{entry.message}</p>}
-                      {entry.recovery && <p className="scheduled-task-recovery-note">从已持久化的排队输入恢复；恢复前未派发外部工具操作。</p>}
+                      {entry.recovery && (
+                        <p className="scheduled-task-recovery-note">
+                          从已持久化的排队输入恢复；恢复前未派发外部工具操作。执行凭据 {entry.recovery.provider} · {entry.recovery.model}，第 {entry.recovery.attempt} 次恢复。
+                        </p>
+                      )}
                     </article>
                   );
                 }) : (
