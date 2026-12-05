@@ -360,16 +360,22 @@ export class AgentRuntime {
     options: CancelOptions = {},
   ): Promise<void> {
     const state = await this.requireState(sessionId);
+    const reason = options.reason ?? "cancelled by caller";
     if (options.keepInbox !== true) {
       state.discardClaimed = true;
-      const removed = await state.inbox.clear();
+      state.wakeRequested = false;
+      const clearing = state.inbox.clear();
+      // Stop dispatch now, not after queued-input receipts finish writing.
+      state.controller?.abort(reason);
+      const removed = await clearing;
       this.rejectQueued(state, removed, new DOMException(
         options.reason ?? "agent inbox cleared",
         "AbortError",
       ));
       await this.settleCancelledRuns(sessionId, removed, options.reason ?? "agent inbox cleared");
+    } else {
+      state.controller?.abort(reason);
     }
-    state.controller?.abort(options.reason ?? "cancelled by caller");
   }
 
   async removePending(sessionId: AgentSessionId, promptId: string): Promise<boolean> {
@@ -640,6 +646,7 @@ export class AgentRuntime {
     let turnConfig: AgentModelConfig | undefined;
     let turnSystem: string | undefined;
     let turnUnattended = false;
+    let hasUnknownToolOutcome = false;
 
     try {
       for (let step = 1; step <= this.maxStepsPerTurn; step += 1) {
@@ -739,7 +746,7 @@ export class AgentRuntime {
           } else if (collected.finish.kind === "stop") {
             stepEnd = { kind: "completed" };
           } else {
-            const concluded = await this.executeToolCalls(
+            const toolBatch = await this.executeToolCalls(
               state.sessionId,
               turn,
               step,
@@ -748,8 +755,10 @@ export class AgentRuntime {
               tools,
               turnUnattended,
             );
+            hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
+            signal.throwIfAborted();
             stepEnd = { kind: "tools", count: collected.finish.calls.length };
-            if (concluded) turnReason = { kind: "completed" };
+            if (toolBatch.concluded) turnReason = { kind: "completed" };
           }
         } catch (error: unknown) {
           if (signal.aborted) {
@@ -803,11 +812,13 @@ export class AgentRuntime {
         type: "turn/completed",
         payload: { turn, reason: turnReason },
       });
-      const runStatus = turnReason.kind === "completed" || turnReason.kind === "max-tokens"
-        ? "completed"
-        : turnReason.kind === "aborted"
-          ? "cancelled"
-          : "failed";
+      const runStatus = hasUnknownToolOutcome
+        ? "outcome_unknown"
+        : turnReason.kind === "completed" || turnReason.kind === "max-tokens"
+          ? "completed"
+          : turnReason.kind === "aborted"
+            ? "cancelled"
+            : "failed";
       for (const prompt of admittedRuns) {
         if (!prompt.run) continue;
         await this.appendEvent(state.sessionId, {
@@ -1009,7 +1020,7 @@ export class AgentRuntime {
     signal: AbortSignal,
     tools: AgentToolRegistry,
     unattended?: boolean,
-  ): Promise<boolean> {
+  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean }> {
     if (isMixedClarificationBatch(calls)) {
       for (const call of calls) {
         signal.throwIfAborted();
@@ -1018,57 +1029,51 @@ export class AgentRuntime {
           content: MIXED_CLARIFICATION_RESULT,
         });
       }
-      return false;
+      return { concluded: false, hasUnknownOutcome: false };
     }
     let next = 0;
     const dispatchUnattended = unattended === true;
     let concluded = false;
-    /** A caller cancellation stops further dispatch but must not erase pending evidence. */
-    let cancelRequested = false;
-    while (next < calls.length) {
-      if (cancelRequested) break;
+    let hasUnknownOutcome = false;
+    while (next < calls.length && !signal.aborted) {
       const mode = await tools.executionMode(
         calls[next].name,
         calls[next].arguments,
       );
-      const group = [calls[next]];
+      const toolGroup = [calls[next]];
       if (mode === "parallel") {
         while (
-          group.length < this.maxParallelToolCalls
-          && next + group.length < calls.length
+          !signal.aborted
+          && toolGroup.length < this.maxParallelToolCalls
+          && next + toolGroup.length < calls.length
           && await tools.executionMode(
-            calls[next + group.length].name,
-            calls[next + group.length].arguments,
+            calls[next + toolGroup.length].name,
+            calls[next + toolGroup.length].arguments,
           ) === "parallel"
         ) {
-          group.push(calls[next + group.length]);
+          toolGroup.push(calls[next + toolGroup.length]);
         }
       }
 
-      const groupConcluded = await this.executeToolGroup(
+      if (signal.aborted) break;
+
+      const groupResult = await this.executeToolGroup(
         sessionId,
         turn,
         step,
-        group,
+        toolGroup,
         signal,
         tools,
         dispatchUnattended,
       );
-      concluded ||= groupConcluded;
-      next += group.length;
-      if (signal.aborted) cancelRequested = true;
+      concluded ||= groupResult.concluded;
+      hasUnknownOutcome ||= groupResult.hasUnknownOutcome;
+      next += toolGroup.length;
     }
-    if (cancelRequested) {
-      for (const call of calls.slice(next)) {
-        await this.appendToolCall(sessionId, turn, step, call);
-        await this.appendToolResult(sessionId, turn, step, call, {
-          content: `执行中断，「${call.name}」尚未派发；Omni 没有自动重试或补跑。`,
-          isError: true,
-        }, "not-dispatched");
-      }
-      signal.throwIfAborted();
+    for (const call of calls.slice(next)) {
+      await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
     }
-    return concluded;
+    return { concluded, hasUnknownOutcome };
   }
 
   private async executeToolGroup(
@@ -1079,32 +1084,42 @@ export class AgentRuntime {
     signal: AbortSignal,
     tools: AgentToolRegistry,
     unattended?: boolean,
-  ): Promise<boolean> {
-    for (const call of calls) {
-      signal.throwIfAborted();
+  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean }> {
+    const results = await Promise.all(calls.map(async (call) => {
+      if (signal.aborted) return { kind: "not-dispatched" as const };
       await this.appendToolCall(sessionId, turn, step, call);
-    }
-    const results = await Promise.all(calls.map((call) =>
-      this.executeTool({ sessionId, turn, step, call, signal, tools, unattended })
-    ));
-    const cancelRequested = signal.aborted;
+      return this.executeTool({ sessionId, turn, step, call, signal, tools, unattended });
+    }));
     let concluded = false;
+    let hasUnknownOutcome = false;
     for (let index = 0; index < calls.length; index += 1) {
-      const result = results[index];
-      if (cancelRequested) {
-        // A cancel is a control event, not evidence that the tool finished,
-        // failed, or even started. Preserve an explicit unknown-outcome receipt.
-        await this.appendToolResult(sessionId, turn, step, calls[index], {
-          content: `已请求停止，「${calls[index].name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
+      const outcome = results[index];
+      const call = calls[index];
+      if (outcome.kind === "result") {
+        // A returned result is authoritative even if cancellation arrived while
+        // another parallel call was still running.
+        await this.appendToolResult(sessionId, turn, step, call, outcome.result);
+        concluded ||= outcome.result.concludesTurn === true;
+      } else if (outcome.kind === "unknown-outcome") {
+        hasUnknownOutcome = true;
+        // A cancelled in-flight tool without a result is not evidence that its
+        // side effect stopped. Keep the outcome explicitly unresolved.
+        await this.appendToolResult(sessionId, turn, step, call, {
+          content: `已请求停止，「${call.name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
           isError: true,
         }, "unknown-outcome");
-        concluded ||= calls[index].name === "ask_user";
-        continue;
+      } else {
+        await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
       }
-      await this.appendToolResult(sessionId, turn, step, calls[index], result);
-      concluded ||= result.concludesTurn === true;
     }
-    return concluded;
+    return { concluded, hasUnknownOutcome };
+  }
+
+  private appendNotDispatchedToolResult(sessionId: string, turn: number, step: number, call: AgentToolCall) {
+    return this.appendToolResult(sessionId, turn, step, call, {
+      content: `执行中断，「${call.name}」尚未派发；Omni 没有自动重试或补跑。`,
+      isError: true,
+    }, "not-dispatched");
   }
 
   private appendToolCall(
@@ -1152,16 +1167,17 @@ export class AgentRuntime {
     signal: AbortSignal;
     tools: AgentToolRegistry;
     unattended?: boolean;
-  }): Promise<ToolExecutionResult> {
+  }): Promise<{ kind: "result"; result: ToolExecutionResult } | { kind: "unknown-outcome" } | { kind: "not-dispatched" }> {
+    if (options.signal.aborted) return { kind: "not-dispatched" };
     const tool = options.tools.get(options.call.name);
     if (!tool) {
       return {
-        content: `Unknown tool: ${options.call.name}`,
-        isError: true,
+        kind: "result",
+        result: { content: `Unknown tool: ${options.call.name}`, isError: true },
       };
     }
     try {
-      return await tool.execute({
+      const result = await tool.execute({
         sessionId: options.sessionId,
         turn: options.turn,
         step: options.step,
@@ -1169,10 +1185,15 @@ export class AgentRuntime {
         signal: options.signal,
         ...(options.unattended ? { unattended: true } : {}),
       });
+      return { kind: "result", result };
     } catch (error: unknown) {
+      if (options.signal.aborted) return { kind: "unknown-outcome" };
       return {
-        content: `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`,
-        isError: true,
+        kind: "result",
+        result: {
+          content: `Tool execution failed: ${error instanceof Error ? error.message : String(error)}`,
+          isError: true,
+        },
       };
     }
   }

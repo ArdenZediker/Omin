@@ -762,59 +762,106 @@ describe("AgentRuntime", () => {
     await runtime.whenIdle(sessionId);
     expect((await store.read(sessionId)).filter((event) => event.type === "turn/started"))
       .toHaveLength(1);
-    expect((await store.read(sessionId)).find((event) => event.type === "run/settled"))
+    expect((await store.read(sessionId)).find((event) => event.type === "run/settled" && event.payload.runId === "queued-run"))
       .toMatchObject({ payload: { runId: "queued-run", status: "cancelled" } });
   });
 
-  it("stops later tool dispatch and records not-dispatched receipts on cancel", async () => {
+  it("preserves completed, unresolved, and unstarted calls in the same cancelled turn", async () => {
     const store = new InMemorySessionEventStore();
-    let firstStarted!: () => void;
-    const firstStartedPromise = new Promise<void>((resolve) => {
-      firstStarted = resolve;
+    const pendingStarted = deferred();
+    const tools = new AgentToolRegistry();
+    const invoked: string[] = [];
+    tools.register({
+      name: "parallel_tool", description: "test parallel tool", parameters: {}, executionMode: "parallel",
+      async execute({ call, signal }) {
+        invoked.push(call.id);
+        if (call.id === "done") return { content: "confirmed output" };
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new DOMException("no receipt", "AbortError")), { once: true });
+          pendingStarted.resolve();
+        });
+        return { content: "not reached" };
+      },
+    });
+    tools.register({
+      name: "later_tool", description: "test exclusive tool", parameters: {},
+      async execute({ call }) {
+        invoked.push(call.id);
+        return { content: "must not run" };
+      },
     });
     const runtime = new AgentRuntime({
       store,
+      tools,
+      maxParallelToolCalls: 2,
       model: scriptedModel([[
         { type: "finish", reason: { kind: "tool-calls", calls: [
-          { id: "first", name: "blocked", arguments: "{}" },
-          { id: "second", name: "blocked", arguments: "{}" },
+          { id: "done", name: "parallel_tool", arguments: "{}" },
+          { id: "pending", name: "parallel_tool", arguments: "{}" },
+          { id: "later", name: "later_tool", arguments: "{}" },
         ] } },
       ]]),
-      tools: (() => {
-        const registry = new AgentToolRegistry();
-        registry.register({
-          name: "blocked",
-          description: "exclusive side effect",
-          parameters: {},
-          async execute() {
-            firstStarted();
-            await new Promise<void>((resolve) => setTimeout(resolve, 10));
-            return { content: "completed" };
-          },
-        });
-        return registry;
-      })(),
       idFactory: fixedIds("cancel"),
     });
     const sessionId = await runtime.createSession({ cwd: "/workspace" });
-    const active = runtime.prompt(sessionId, "run tools", { model: MODEL });
-    await firstStartedPromise;
+    const active = runtime.prompt(sessionId, "run tools", {
+      model: MODEL, run: { runId: "cancel-run", source: "chat" },
+    });
+    await pendingStarted.promise;
     await runtime.cancel(sessionId, { reason: "stop requested" });
     await expect(active).resolves.toMatchObject({
       reason: { kind: "aborted", message: "stop requested" },
     });
 
-    const results = (await store.read(sessionId))
-      .filter((event) => event.type === "tool/result");
-    expect(results).toHaveLength(2);
-    expect(results[0]).toMatchObject({
-      payload: { callId: "first", name: "blocked", recovery: "unknown-outcome" },
+    const events = await store.read(sessionId);
+    const results = events.filter((event) => event.type === "tool/result");
+    expect(invoked).toEqual(["done", "pending"]);
+    expect(results.map(({ payload }) => [payload.callId, payload.recovery])).toEqual([
+      ["done", undefined], ["pending", "unknown-outcome"], ["later", "not-dispatched"],
+    ]);
+    expect(textBlocks(results[0].payload.message)).toBe("confirmed output");
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { runId: "cancel-run", status: "outcome_unknown", reason: { kind: "aborted" } },
     });
-    expect(textBlocks(results[0].payload.message)).toContain("执行结果未知");
-    expect(results[1]).toMatchObject({
-      payload: { callId: "second", name: "blocked", recovery: "not-dispatched" },
+  });
+
+  it("does not dispatch a tool cancelled while its execution mode is being checked", async () => {
+    const store = new InMemorySessionEventStore();
+    const classifying = deferred();
+    const release = deferred();
+    const tools = new AgentToolRegistry();
+    let invocations = 0;
+    tools.register({
+      name: "write_file", description: "test write", parameters: {},
+      async isConcurrencySafe() {
+        classifying.resolve();
+        await release.promise;
+        return false;
+      },
+      async execute() {
+        invocations += 1;
+        return { content: "written" };
+      },
     });
-    expect(textBlocks(results[1].payload.message)).toContain("尚未派发");
+    const runtime = new AgentRuntime({
+      store, tools, model: scriptedModel([[{
+        type: "finish", reason: { kind: "tool-calls", calls: [{ id: "write-1", name: "write_file", arguments: "{}" }] },
+      }]]),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const active = runtime.prompt(sessionId, "write", { model: MODEL, run: { runId: "before-dispatch", source: "chat" } });
+    await classifying.promise;
+    await runtime.cancel(sessionId);
+    release.resolve();
+    await expect(active).resolves.toMatchObject({ reason: { kind: "aborted" } });
+
+    const events = await store.read(sessionId);
+    expect(invocations).toBe(0);
+    expect(events.filter((event) => event.type === "tool/call")).toHaveLength(0);
+    expect(events.filter((event) => event.type === "tool/result")).toMatchObject([
+      { payload: { callId: "write-1", recovery: "not-dispatched" } },
+    ]);
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({ payload: { status: "cancelled" } });
   });
 
   it("restores claimed prompts to the front after a model failure", async () => {
