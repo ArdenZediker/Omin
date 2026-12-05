@@ -74,6 +74,50 @@ describe("AgentRuntime", () => {
     expect(events.filter((event) => event.type === "agent/inbox/recovered")).toHaveLength(1);
   });
 
+  it("persists model retry phases in stream order and excludes them from model content", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([[
+        { type: "retry", attempt: 1, delayMs: 1_250, reason: "rate-limited", phase: "scheduled" },
+        { type: "retry", attempt: 1, delayMs: 1_250, reason: "rate-limited", phase: "started" },
+        { type: "retry", attempt: 1, delayMs: 1_250, reason: "rate-limited", phase: "completed" },
+        { type: "text-delta", text: "answer" },
+        { type: "finish", reason: { kind: "stop" } },
+      ]]),
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    await runtime.configureTools(sessionId, new AgentToolRegistry());
+    await runtime.prompt(sessionId, "retry this", { model: MODEL });
+    await runtime.whenIdle(sessionId);
+
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "model/retry").map((event) => event.payload.phase))
+      .toEqual(["scheduled", "started", "completed"]);
+    const assistant = events.find((event) => event.type === "assistant/message");
+    expect(assistant && assistant.type === "assistant/message" ? textBlocks(assistant.payload.message) : "")
+      .toBe("answer");
+  });
+
+  it("settles a retry left open by a Host crash without issuing a model request", async () => {
+    const store = new InMemorySessionEventStore();
+    const model = scriptedModel([]);
+    const runtime = new AgentRuntime({ store, model, tools: new AgentToolRegistry() });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const retry = { turn: 1, step: 1, attempt: 1, delayMs: 1_000, reason: "server-error" as const };
+    await store.append(sessionId, { type: "turn/started", payload: { turn: 1 } });
+    await store.append(sessionId, { type: "step/started", payload: { turn: 1, step: 1 } });
+    await store.append(sessionId, { type: "model/retry", payload: { ...retry, phase: "scheduled" } });
+
+    const recovered = new AgentRuntime({ store, model, tools: new AgentToolRegistry() });
+    await recovered.readEvents(sessionId);
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "model/retry").map((event) => event.payload.phase))
+      .toEqual(["scheduled", "interrupted"]);
+    expect(events.some((event) => event.type === "request/header" || event.type === "assistant/message")).toBe(false);
+  });
+
   it("resumes only the exact queued run after recovering an unadmitted claim", async () => {
     const store = new InMemorySessionEventStore();
     const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });

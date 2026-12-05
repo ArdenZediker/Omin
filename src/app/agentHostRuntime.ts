@@ -34,6 +34,8 @@ import type { ToolCallOutcome } from "../chat/engine";
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
 import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
 import {
+  projectModelRetry,
+  upsertModelRetryStep,
   projectAgentHostTurns,
   reconcileAgentHostTurns,
   projectAgentHostTurnOutline,
@@ -545,7 +547,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let finalizationStarted = false;
   let closed = false;
   let submissionStarted = false;
-  const toolSteps: ChatStep[] = [];
+  let toolSteps: ChatStep[] = [];
   const toolResults: ChatToolCallResult[] = [];
   const skillUsageMap = new Map<string, SkillUsageRecord>();
   for (const record of options.skillUsage ?? []) {
@@ -706,6 +708,12 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       if (event.sessionId !== hostSessionId) return;
 
       switch (event.type) {
+        case "model/retry": {
+          const retryStep = projectModelRetry(event);
+          toolSteps = upsertModelRetryStep(toolSteps, retryStep);
+          options.onToolStep?.(retryStep);
+          break;
+        }
         case "assistant/chunk":
           if (options.signal?.aborted) break;
           if (event.payload.chunk.type === "text-delta") {

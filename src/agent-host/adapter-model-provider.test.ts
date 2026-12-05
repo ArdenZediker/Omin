@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentMessage,
   ModelRequest,
+  ModelStreamEvent,
 } from "../agent-core";
 import type {
   ChatRequest,
@@ -10,6 +11,7 @@ import type {
   ProviderConfig,
   StreamChunk,
 } from "../adapters/types";
+import { FirstByteTimeoutError, HttpResponseError } from "../adapters/http";
 import { AdapterModelProvider } from "./adapter-model-provider";
 
 const MODEL = {
@@ -79,6 +81,11 @@ class FakeAdapter implements ModelAdapter {
 }
 
 describe("AdapterModelProvider", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("maps Agent messages, stream deltas, usage, and tool calls", async () => {
     const fake = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
     const provider = new AdapterModelProvider(() => fake);
@@ -210,5 +217,120 @@ describe("AdapterModelProvider", () => {
       }
     };
     await expect(consume()).rejects.toThrow('provider "test" is not configured');
+  });
+
+  it("retries a retryable HTTP error before the first output and emits attempt lifecycle", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let calls = 0;
+    const fake = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
+    vi.spyOn(fake, "chatStream").mockImplementation(async (_request, onChunk) => {
+      calls += 1;
+      if (calls === 1) throw new HttpResponseError(429, "HTTP 429", 3_000);
+      onChunk({ content: "recovered", done: false, model: "test-model" });
+      return { content: "recovered", model: "test-model" };
+    });
+    const provider = new AdapterModelProvider(() => fake);
+    provider.configureProvider({ provider: "test", apiKey: "secret", protocol: "openai" });
+    const events: ModelStreamEvent[] = [];
+    const stream = (async () => {
+      for await (const event of provider.stream(request([]))) events.push(event);
+    })();
+
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await stream;
+
+    expect(calls).toBe(2);
+    expect(events.filter((event) => event.type === "retry")).toEqual([
+      { type: "retry", attempt: 1, delayMs: 3_000, reason: "rate-limited", phase: "scheduled" },
+      { type: "retry", attempt: 1, delayMs: 3_000, reason: "rate-limited", phase: "started" },
+      { type: "retry", attempt: 1, delayMs: 3_000, reason: "rate-limited", phase: "completed" },
+    ]);
+    expect(events.filter((event) => event.type === "text-delta")).toEqual([
+      { type: "text-delta", text: "recovered" },
+    ]);
+  });
+
+  it.each(["content", "reasoning"] as const)("does not retry after any %s chunk has been emitted", async (field) => {
+    const fake = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
+    const chatStream = vi.spyOn(fake, "chatStream").mockImplementation(async (_request, onChunk) => {
+      onChunk({ content: "", [field]: "partial", done: false, model: "test-model" });
+      throw new HttpResponseError(503, "HTTP 503");
+    });
+    const provider = new AdapterModelProvider(() => fake);
+    provider.configureProvider({ provider: "test", apiKey: "secret", protocol: "openai" });
+    const events: ModelStreamEvent[] = [];
+    await expect((async () => {
+      for await (const event of provider.stream(request([]))) events.push(event);
+    })()).rejects.toThrow("HTTP 503");
+
+    expect(chatStream).toHaveBeenCalledOnce();
+    expect(events).toEqual([{ type: field === "content" ? "text-delta" : "reasoning-delta", text: "partial" }]);
+  });
+
+  it("stops after two retries across mixed transient failures", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fake = new FakeAdapter({ apiKey: "secret" });
+    const chatStream = vi.spyOn(fake, "chatStream")
+      .mockRejectedValueOnce(new FirstByteTimeoutError(60_000))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValue(new HttpResponseError(503, "HTTP 503"));
+    const provider = new AdapterModelProvider(() => fake);
+    provider.configureProvider({ provider: "test", apiKey: "secret" });
+    const events: ModelStreamEvent[] = [];
+    const result = expect((async () => {
+      for await (const event of provider.stream(request([]))) events.push(event);
+    })()).rejects.toThrow("HTTP 503");
+    await vi.runAllTimersAsync();
+    await result;
+
+    expect(chatStream).toHaveBeenCalledTimes(3);
+    const retries = events.filter((event) => event.type === "retry");
+    expect(retries.filter((event) => event.phase === "scheduled").map((event) => event.reason))
+      .toEqual(["first-byte-timeout", "network-error"]);
+    expect(retries[retries.length - 1]).toMatchObject({ attempt: 2, phase: "failed" });
+  });
+
+  it.each([
+    new HttpResponseError(429, "HTTP 429", 61_000),
+    new HttpResponseError(401, "HTTP 401"),
+    new TypeError("Cannot convert undefined or null to object"),
+  ])("fails immediately for %s without scheduling a retry", async (error) => {
+    const fake = new FakeAdapter({ apiKey: "secret" });
+    const chatStream = vi.spyOn(fake, "chatStream").mockRejectedValue(error);
+    const provider = new AdapterModelProvider(() => fake);
+    provider.configureProvider({ provider: "test", apiKey: "secret" });
+    await expect(provider.stream(request([]))[Symbol.asyncIterator]().next()).rejects.toBe(error);
+    expect(chatStream).toHaveBeenCalledOnce();
+  });
+
+  it("stops a scheduled retry immediately when the request is cancelled", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const fake = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
+    const chatStream = vi.spyOn(fake, "chatStream").mockImplementation(async () => {
+      calls += 1;
+      throw new HttpResponseError(429, "HTTP 429");
+    });
+    const provider = new AdapterModelProvider(() => fake);
+    provider.configureProvider({ provider: "test", apiKey: "secret", protocol: "openai" });
+    const controller = new AbortController();
+    const events: ModelStreamEvent[] = [];
+    const stream = (async () => {
+      for await (const event of provider.stream({ ...request([]), signal: controller.signal })) events.push(event);
+    })();
+    const result = expect(stream).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toContainEqual(expect.objectContaining({ type: "retry", phase: "scheduled" }));
+    controller.abort();
+    await result;
+
+    expect(calls).toBe(1);
+    expect(events).toContainEqual(expect.objectContaining({ type: "retry", phase: "interrupted" }));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(chatStream).toHaveBeenCalledOnce();
   });
 });

@@ -10,7 +10,7 @@ import type {
 import type { SessionEventStore } from "./event-store";
 import { AgentInbox, type AgentInboxTarget } from "./inbox";
 import { latestTurn, projectMessages } from "./message-projection";
-import type { ModelFinishReason, ModelProvider, ModelStreamEvent } from "./model";
+import type { ModelFinishReason, ModelProvider, ModelRetry, ModelStreamEvent } from "./model";
 import {
   addAgentUsage,
   emptyAgentUsage,
@@ -927,6 +927,19 @@ export class AgentRuntime {
     let reasoning = "";
     let rawUsage: import("./types").AgentTokenUsage | undefined;
     let finish: ModelFinishReason | undefined;
+    let activeRetry: ModelRetry | undefined;
+
+    const appendRetry = (retry: ModelRetry) => this.appendEvent(options.sessionId, {
+      type: "model/retry",
+      payload: {
+        turn: options.turn,
+        step: options.step,
+        attempt: retry.attempt,
+        delayMs: retry.delayMs,
+        reason: retry.reason,
+        phase: retry.phase,
+      },
+    });
 
     const appendInterrupted = async () => {
       if (reasoning) content.push({ type: "reasoning", text: reasoning });
@@ -959,6 +972,11 @@ export class AgentRuntime {
         config: options.config,
         signal: options.signal,
       })) {
+        if (event.type === "retry") {
+          await appendRetry(event);
+          activeRetry = event.phase === "scheduled" || event.phase === "started" ? event : undefined;
+          continue;
+        }
         options.signal.throwIfAborted();
         switch (event.type) {
           case "text-delta":
@@ -978,6 +996,7 @@ export class AgentRuntime {
         }
       }
     } catch (error: unknown) {
+      if (activeRetry) await appendRetry({ ...activeRetry, phase: options.signal.aborted ? "interrupted" : "failed" });
       if (options.signal.aborted) await appendInterrupted();
       throw error;
     }
@@ -1272,6 +1291,7 @@ export class AgentRuntime {
     const completedTurnReasons = new Map<number, AgentTurnEndReason>();
     const unknownSideEffectTurns = new Set<number>();
     const openSteps = new Map<string, { turn: number; step: number; chunks: AgentContentBlock[] }>();
+    const pendingRetries = new Map<string, Extract<AgentEvent, { type: "model/retry" }>["payload"]>();
     const pending = new Map<string, { turn: number; step: number; call: AgentToolCall; dispatched: boolean }>();
     const stepKey = (turn: number, step: number) => `${turn}/${step}`;
     const callKey = (turn: number, step: number, id: string) => JSON.stringify([turn, step, id]);
@@ -1308,6 +1328,13 @@ export class AgentRuntime {
         }
         case "step/completed": {
           openSteps.delete(stepKey(event.payload.turn, event.payload.step));
+          break;
+        }
+        case "model/retry": {
+          const { turn, step, attempt, phase } = event.payload;
+          const key = `${stepKey(turn, step)}/${attempt}`;
+          if (phase === "scheduled" || phase === "started") pendingRetries.set(key, event.payload);
+          else pendingRetries.delete(key);
           break;
         }
         case "assistant/chunk": {
@@ -1353,6 +1380,11 @@ export class AgentRuntime {
       code: "HOST_INTERRUPTED",
       message: "Omni 在运行完成前退出，已保留记录。",
     };
+    for (const retry of pendingRetries.values()) {
+      if (openTurns.has(retry.turn)) {
+        await this.appendEvent(sessionId, { type: "model/retry", payload: { ...retry, phase: "interrupted" } });
+      }
+    }
     for (const { turn, step, chunks } of openSteps.values()) {
       if (chunks.length > 0) {
         await this.appendEvent(sessionId, {

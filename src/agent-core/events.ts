@@ -100,6 +100,7 @@ export type AgentEvent =
       system?: string;
       tools: string[];
     }>
+  | AgentEventBase<"model/retry", { turn: number; step: number } & import("./model").ModelRetry>
   | AgentEventBase<"turn/started", {
       turn: number;
     }>

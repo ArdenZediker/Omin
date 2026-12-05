@@ -144,6 +144,61 @@ describe("Agent Host transcript projection", () => {
       .map((step) => step.recovery)).toEqual(["unknown-outcome", "not-dispatched"]);
   });
 
+  it("collapses retry lifecycle events into one stable timeline row per model request attempt", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 2 } }, 1),
+      event({ type: "model/retry", payload: {
+        turn: 2, step: 3, attempt: 1, delayMs: 750, reason: "rate-limited", phase: "scheduled",
+      } }, 2),
+      event({ type: "model/retry", payload: {
+        turn: 2, step: 3, attempt: 1, delayMs: 750, reason: "rate-limited", phase: "started",
+      } }, 3),
+      event({ type: "model/retry", payload: {
+        turn: 2, step: 3, attempt: 1, delayMs: 750, reason: "rate-limited", phase: "completed",
+      } }, 4),
+      event({ type: "assistant/message", payload: {
+        turn: 2, step: 3,
+        message: { id: "assistant-2", role: "assistant", createdAt: 5, content: [{ type: "text", text: "ok" }] },
+      } }, 5),
+      event({ type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } } }, 6),
+    ], "host-1");
+
+    const retries = turns[0].message.steps?.filter((step) => step.type === "model_retry") ?? [];
+    expect(retries).toEqual([{
+      type: "model_retry",
+      id: "host-1:2:3:1",
+      attempt: 1,
+      delayMs: 750,
+      reason: "rate-limited",
+      phase: "completed",
+    }]);
+  });
+
+  it("updates retry rows on an existing Host message without overwriting its content", () => {
+    const events = [
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "model/retry", payload: {
+        turn: 1, step: 1, attempt: 1, delayMs: 500, reason: "network-error", phase: "completed",
+      } }, 2),
+      event({ type: "assistant/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "assistant-1", role: "assistant", createdAt: 3, content: [{ type: "text", text: "answer" }] },
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } }, 4),
+    ];
+    const projected = projectAgentHostTurns(events, "host-1");
+    const existing: Message = {
+      role: "project", content: "locally preserved answer",
+      agentHost: { sessionId: "host-1", turn: 1, completedSeq: 1 },
+    };
+
+    const reconciled = reconcileAgentHostTurns([existing], projected, "host-1");
+    expect(reconciled.messages[0].content).toBe("locally preserved answer");
+    expect(reconciled.messages[0].steps).toEqual(projected[0].message.steps);
+    expect(reconcileAgentHostTurns(reconciled.messages, projected, "host-1").messages)
+      .toEqual(reconciled.messages);
+  });
+
   it("adopts an existing unmarked response before appending", () => {
     const turns = projectAgentHostTurns(completedEvents(), "host-1");
     const existing: Message[] = [

@@ -11,10 +11,22 @@ export type ModelFinishReason =
   | { kind: "tool-calls"; calls: AgentToolCall[] }
   | { kind: "max-tokens" };
 
+export type ModelRetryReason =
+  | "first-byte-timeout" | "rate-limited" | "server-error"
+  | "request-timeout" | "conflict" | "network-error";
+
+export interface ModelRetry {
+  attempt: number;
+  delayMs: number;
+  reason: ModelRetryReason;
+  phase: "scheduled" | "started" | "completed" | "failed" | "interrupted";
+}
+
 export type ModelStreamEvent =
   | { type: "reasoning-delta"; text: string }
   | { type: "text-delta"; text: string }
   | { type: "usage"; usage: AgentTokenUsage }
+  | ({ type: "retry" } & ModelRetry)
   | { type: "finish"; reason: ModelFinishReason };
 
 export interface ModelRequest {

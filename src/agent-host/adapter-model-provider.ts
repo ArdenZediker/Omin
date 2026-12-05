@@ -25,6 +25,14 @@ import {
   type ProviderConfig,
   type StreamChunk,
 } from "../adapters/types";
+import {
+  classifyModelRetry,
+  createModelRetryBudget,
+  HttpResponseError,
+  MAX_RETRY_DELAY_MS,
+  modelRetryDelayMs,
+  waitForRetry,
+} from "../adapters/http";
 import type {
   AgentProviderRegistry,
   AgentProviderSettings,
@@ -109,7 +117,7 @@ function toChatMessage(message: AgentMessage): Message {
   };
 }
 
-function toChatRequest(request: ModelRequest): ChatRequest {
+function toChatRequest(request: ModelRequest, retryBudget: ReturnType<typeof createModelRetryBudget>): ChatRequest {
   const messages: Message[] = [
     ...(request.system ? [{ role: "system" as const, content: request.system }] : []),
     ...request.messages.map(toChatMessage),
@@ -134,6 +142,7 @@ function toChatRequest(request: ModelRequest): ChatRequest {
     messages,
     model: request.config.model,
     signal: request.signal,
+    retryBudget,
     tools: request.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -230,67 +239,108 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
       );
     }
 
-    const queue: QueueItem[] = [];
-    let wake: (() => void) | undefined;
-    let failure: unknown;
-    const notify = () => {
-      const resolve = wake;
-      wake = undefined;
-      resolve?.();
-    };
-    const emit = (event: ModelStreamEvent) => {
-      queue.push({ kind: "event", event });
-      notify();
-    };
-
-    const completion = registration.adapter.chatStream(
-      toChatRequest(request),
-      (chunk: StreamChunk) => {
-        if (chunk.reasoning) {
-          emit({ type: "reasoning-delta", text: chunk.reasoning });
-        }
-        if (chunk.content) {
-          emit({ type: "text-delta", text: chunk.content });
-        }
-      },
-    ).then((response) => {
-      const usage = toUsage(response.usage);
-      if (usage) emit({ type: "usage", usage });
-      const calls: AgentToolCall[] = (response.toolCalls ?? []).map((call) => ({
-        id: call.id || crypto.randomUUID(),
-        name: call.name,
-        arguments: call.arguments,
-      }));
-      emit({
-        type: "finish",
-        reason: calls.length > 0
-          ? { kind: "tool-calls", calls }
-          : { kind: "stop" },
+    const retryBudget = createModelRetryBudget();
+    const runAttempt = async function* (): AsyncGenerator<ModelStreamEvent> {
+      const queue: QueueItem[] = [];
+      let wake: (() => void) | undefined;
+      let failure: unknown;
+      const notify = () => {
+        const resolve = wake;
+        wake = undefined;
+        resolve?.();
+      };
+      const emit = (event: ModelStreamEvent) => {
+        queue.push({ kind: "event", event });
+        notify();
+      };
+      const completion = registration.adapter.chatStream(
+        toChatRequest(request, retryBudget),
+        (chunk: StreamChunk) => {
+          if (chunk.reasoning) emit({ type: "reasoning-delta", text: chunk.reasoning });
+          if (chunk.content) emit({ type: "text-delta", text: chunk.content });
+        },
+      ).then((response) => {
+        const usage = toUsage(response.usage);
+        if (usage) emit({ type: "usage", usage });
+        const calls: AgentToolCall[] = (response.toolCalls ?? []).map((call) => ({
+          id: call.id || crypto.randomUUID(),
+          name: call.name,
+          arguments: call.arguments,
+        }));
+        emit({
+          type: "finish",
+          reason: calls.length > 0 ? { kind: "tool-calls", calls } : { kind: "stop" },
+        });
+      }).catch((error: unknown) => {
+        failure = error;
+      }).finally(() => {
+        queue.push({ kind: "end" });
+        notify();
       });
-    }).catch((error: unknown) => {
-      failure = error;
-    }).finally(() => {
-      queue.push({ kind: "end" });
-      notify();
-    });
 
-    try {
-      for (;;) {
-        if (queue.length === 0) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
+      try {
+        for (;;) {
+          if (queue.length === 0) {
+            await new Promise<void>((resolve) => { wake = resolve; });
+          }
+          const item = queue.shift();
+          if (!item) continue;
+          if (item.kind === "end") break;
+          yield item.event;
         }
-        const item = queue.shift();
-        if (!item) continue;
-        if (item.kind === "end") break;
-        yield item.event;
+        await completion;
+        if (failure) throw failure;
+      } finally {
+        if (request.signal.aborted) void completion.catch(() => undefined);
       }
-      await completion;
-      if (failure) throw failure;
-    } finally {
-      if (request.signal.aborted) {
-        void completion.catch(() => undefined);
+    };
+
+    let retrying: Extract<ModelStreamEvent, { type: "retry" }> | undefined;
+    for (;;) {
+      let outputStarted = false;
+      try {
+        request.signal.throwIfAborted();
+        for await (const event of runAttempt()) {
+          if (event.type === "text-delta" || event.type === "reasoning-delta") outputStarted = true;
+          if (event.type === "finish" && retrying) {
+            yield { ...retrying, phase: "completed" };
+            retrying = undefined;
+          }
+          yield event;
+        }
+        return;
+      } catch (error: unknown) {
+        const reason = classifyModelRetry(error);
+        const retryAfterMs = error instanceof HttpResponseError ? error.retryAfterMs : 0;
+        const canRetry = !outputStarted
+          && !request.signal.aborted
+          && reason !== null
+          && retryAfterMs <= MAX_RETRY_DELAY_MS;
+
+        if (retrying) {
+          yield { ...retrying, phase: request.signal.aborted ? "interrupted" : "failed" };
+          retrying = undefined;
+        }
+        if (!canRetry || reason === null) throw error;
+
+        const attempt = retryBudget.claim();
+        if (attempt === undefined) throw error;
+        retrying = {
+          type: "retry",
+          attempt,
+          delayMs: modelRetryDelayMs(attempt, retryAfterMs),
+          reason,
+          phase: "scheduled",
+        };
+        yield retrying;
+        try {
+          await waitForRetry(retrying.delayMs, request.signal);
+        } catch (waitError: unknown) {
+          yield { ...retrying, phase: "interrupted" };
+          retrying = undefined;
+          throw waitError;
+        }
+        yield { ...retrying, phase: "started" };
       }
     }
   }

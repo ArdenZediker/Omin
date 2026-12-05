@@ -40,6 +40,31 @@ interface PendingTurn {
   reason?: Extract<AgentEvent, { type: "turn/completed" }>["payload"]["reason"];
 }
 
+type ModelRetryStep = Extract<ChatStep, { type: "model_retry" }>;
+
+export function projectModelRetry(event: Extract<AgentEvent, { type: "model/retry" }>): ModelRetryStep {
+  const { turn, step, ...retry } = event.payload;
+  return { type: "model_retry", id: `${event.sessionId}:${turn}:${step}:${retry.attempt}`, ...retry };
+}
+
+export function upsertModelRetryStep(steps: ChatStep[], retry: ModelRetryStep): ChatStep[] {
+  const index = steps.findIndex((step) => step.type === "model_retry" && step.id === retry.id);
+  if (index < 0) return [...steps, retry];
+  const current = steps[index] as ModelRetryStep;
+  if (current.phase === retry.phase && current.reason === retry.reason && current.delayMs === retry.delayMs) return steps;
+  const next = steps.slice();
+  next[index] = retry;
+  return next;
+}
+
+function mergeModelRetrySteps(message: Message, projected: Message): ChatStep[] | undefined {
+  let steps = message.steps;
+  for (const step of projected.steps ?? []) {
+    if (step.type === "model_retry") steps = upsertModelRetryStep(steps ?? [], step);
+  }
+  return steps;
+}
+
 function toolCallKey(step: number, callId: string): string {
   return `${step}:${callId}`;
 }
@@ -84,7 +109,7 @@ function createRecoveredMessage(
 
   return {
     role: "project",
-    content: content || (!turn.steps.length && !reasoning ? fallback : ""),
+    content: content || (failed || (!turn.steps.length && !reasoning) ? fallback : ""),
     ...(reasoning ? { reasoning } : {}),
     ...(turn.toolResults.length ? { toolCallResults: turn.toolResults } : {}),
     ...(turn.steps.length ? { steps: turn.steps } : {}),
@@ -149,6 +174,12 @@ export function projectAgentHostTurns(
       case "request/header": {
         const turn = ensureTurn(event.payload.turn);
         turn.model = event.payload.config.model;
+        turn.completedSeq = Math.max(turn.completedSeq, event.seq);
+        break;
+      }
+      case "model/retry": {
+        const turn = ensureTurn(event.payload.turn);
+        turn.steps = upsertModelRetryStep(turn.steps, projectModelRetry(event));
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }
@@ -286,6 +317,12 @@ export function reconcileAgentHostTurns(
       if (turn.agentHost.interrupted && (current.agentHost?.completedSeq ?? 0) < turn.agentHost.completedSeq) {
         next[existing] = { ...current, ...turn.message };
         recoveredTurns += 1;
+      } else if ((current.agentHost?.completedSeq ?? 0) <= turn.agentHost.completedSeq) {
+        const steps = mergeModelRetrySteps(current, turn.message);
+        if (steps !== current.steps) {
+          next[existing] = { ...current, steps };
+          recoveredTurns += 1;
+        }
       }
       continue;
     }
@@ -294,6 +331,7 @@ export function reconcileAgentHostTurns(
     if (matched !== undefined) {
       next[matched] = {
         ...next[matched],
+        steps: mergeModelRetrySteps(next[matched], turn.message),
         ...(turn.agentHost.interrupted ? turn.message : { agentHost: turn.agentHost }),
       };
       recoveredTurns += 1;
