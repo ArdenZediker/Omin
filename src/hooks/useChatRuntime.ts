@@ -1743,6 +1743,7 @@ export function useChatRuntime({
       expertId?: string | null;
       expertName?: string | null;
       connectorIds?: string[];
+      resumePromptId?: string;
     }): Promise<string | undefined> => {
       if (isSessionLoading(sessionId)) {
         return;
@@ -1941,6 +1942,9 @@ export function useChatRuntime({
               source: options?.scheduledTaskRun ? "scheduled" : "chat",
               ...(options?.scheduledTaskRun && options.runId ? { deliveryId: options.runId } : {}),
             },
+            ...(options?.resumePromptId && options.runId ? {
+              resumeQueuedRun: { promptId: options.resumePromptId, runId: options.runId },
+            } : {}),
           } : undefined,
         });
 
@@ -2104,6 +2108,7 @@ export function useChatRuntime({
       expertId?: string | null;
       expertName?: string | null;
       connectorIds?: string[];
+      resumePromptId?: string;
     }) => {
       return await handlePetThoughtReply(sessionId, prompt, options);
     },

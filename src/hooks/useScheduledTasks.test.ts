@@ -175,6 +175,102 @@ describe("scheduled reminder lifecycle", () => {
     expect(runScheduledSessionTurn).toHaveBeenCalledTimes(1);
   });
 
+  it("resumes a matching scheduled run that is still queued in Agent Host", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", skillIds: ["skill-a"] };
+    const runScheduledSessionTurn = vi.fn(async () => "恢复后的回答");
+    const readScheduledRunOutcome = vi.fn()
+      .mockResolvedValueOnce({ status: "queued", promptId: "prompt-1", source: "scheduled" })
+      .mockResolvedValueOnce({ status: "completed", report: "恢复后的回答" });
+    args.desktopActions = {
+      ...actions,
+      runScheduledSessionTurn,
+      readScheduledRunOutcome,
+    };
+    const claim = (await args.stateStore!.claim(
+      task.id,
+      { scheduledAt: now, slotKey: "2026-10-25T12:00" },
+      now,
+      undefined,
+      scheduledTaskFingerprint(args.scheduledTasks[0]),
+    )).record!;
+    await args.stateStore!.attachSession(claim, "run-session-recover");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-recover", args.scheduledTasks[0].prompt, {
+      background: true,
+      scheduledTaskRun: true,
+      runId: claim.claimId,
+      resumePromptId: "prompt-1",
+      skillIds: ["skill-a"],
+    });
+    expect((await args.stateStore!.load(task.id))).toMatchObject({
+      status: "delivered",
+      summary: "恢复后的回答",
+    });
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "delivered", summary: "恢复后的回答" });
+    expect(readScheduledRunOutcome).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not replay a queued run when its task fingerprint no longer matches", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    const runScheduledSessionTurn = vi.fn(async () => "should not run");
+    args.desktopActions = {
+      ...actions,
+      runScheduledSessionTurn,
+      readScheduledRunOutcome: vi.fn(async () => ({ status: "queued" as const, promptId: "prompt-1", source: "scheduled" as const })),
+    };
+    const original = { ...args.scheduledTasks[0] };
+    const claim = (await args.stateStore!.claim(
+      task.id,
+      { scheduledAt: now, slotKey: "2026-10-25T12:00" },
+      now,
+      undefined,
+      scheduledTaskFingerprint(original),
+    )).record!;
+    await args.stateStore!.attachSession(claim, "run-session-stale");
+    args.scheduledTasks[0] = { ...original, prompt: "changed after queue acceptance" };
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    expect(runScheduledSessionTurn).not.toHaveBeenCalled();
+    expect((await args.stateStore!.load(task.id))).toMatchObject({
+      status: "unknown",
+      message: expect.stringContaining("配置不一致"),
+    });
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "unknown" });
+  });
+
+  it("retires a failed queued-run recovery as unknown instead of retrying every poll", async () => {
+    const { args, actions } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    const runScheduledSessionTurn = vi.fn(async () => { throw new Error("tool catalog changed"); });
+    args.desktopActions = {
+      ...actions,
+      runScheduledSessionTurn,
+      readScheduledRunOutcome: vi.fn()
+        .mockResolvedValueOnce({ status: "queued" as const, promptId: "prompt-1", source: "scheduled" as const })
+        .mockResolvedValue({ status: "queued" as const, promptId: "prompt-1", source: "scheduled" as const }),
+    };
+    const claim = (await args.stateStore!.claim(
+      task.id,
+      { scheduledAt: now, slotKey: "2026-10-25T12:00" },
+      now,
+      undefined,
+      scheduledTaskFingerprint(args.scheduledTasks[0]),
+    )).record!;
+    await args.stateStore!.attachSession(claim, "run-session-failed-recovery");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    expect(runScheduledSessionTurn).toHaveBeenCalledTimes(1);
+    expect((await args.stateStore!.load(task.id))).toMatchObject({ status: "unknown" });
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "unknown" });
+  });
+
   it("repairs a committed one-off run whose terminal history update was interrupted", async () => {
     const { args, actions } = fixture();
     args.scheduledTasks[0] = { ...args.scheduledTasks[0], expiresAt: now };

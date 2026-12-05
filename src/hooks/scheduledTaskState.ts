@@ -82,7 +82,7 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
   };
   return {
     load(taskId: string) { return serialize(keyOf(taskId), () => read(taskId)); },
-    claim(taskId: string, occurrence: ScheduleOccurrence, now: number, retryClaimId?: string) {
+    claim(taskId: string, occurrence: ScheduleOccurrence, now: number, retryClaimId?: string, taskFingerprint?: string) {
       return serialize(keyOf(taskId), async () => {
         const previousRaw = await storage.read(keyOf(taskId));
         const previous = decode(previousRaw, taskId);
@@ -104,6 +104,7 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
           claimedAt: now,
           status: "claimed",
           ...(retryClaimId ? { retryOfClaimId: retryClaimId } : {}),
+          ...(taskFingerprint ? { taskFingerprint } : {}),
         };
         const encoded = JSON.stringify(record);
         if (storage.compareAndSwap) {

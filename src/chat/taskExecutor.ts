@@ -142,6 +142,7 @@ export async function executeTask(options: {
     title?: string;
     prompt?: string;
     runIdentity?: AgentRunIdentity;
+    resumeQueuedRun?: { promptId: string; runId: string };
   };
 }): Promise<TaskExecutionResult> {
   const { model, messages, signal, systemPrompt, project, relatedContext, enabledToolNames, onChunk, onReasoning, onToolStep, knowledgeCollectionId } = options;
@@ -355,6 +356,7 @@ export async function executeInputTask(options: {
     title?: string;
     prompt?: string;
     runIdentity?: AgentRunIdentity;
+    resumeQueuedRun?: { promptId: string; runId: string };
   };
 }): Promise<TaskExecutionResult> {
   const {

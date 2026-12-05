@@ -39,9 +39,12 @@ export type ScheduledReminderActions = {
     expertId?: string | null;
     expertName?: string | null;
     connectorIds?: string[];
+    resumePromptId?: string;
   }) => Promise<string | void>;
   readScheduledRunOutcome?: (sessionId: string, runId: string) => Promise<{
     status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
+    promptId?: string;
+    source?: "chat" | "scheduled" | "subagent" | "expert-team";
     report?: string;
     error?: string;
   } | null>;
@@ -273,7 +276,49 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           if (previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
             try {
               const outcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
-              if (outcome?.status === "queued" || outcome?.status === "running") {
+              if (outcome?.status === "queued") {
+                if (!outcome.promptId || outcome.source !== "scheduled"
+                  || previous.taskFingerprint !== scheduledTaskFingerprint(task)
+                  || task.target !== "session" || !current.current.desktopActions.runScheduledSessionTurn) {
+                  const message = "待执行输入与当前定时任务配置不一致，已停止自动恢复；请核对运行历史后手动重试。";
+                  const reconciled = await store.settle(previous, "unknown", message);
+                  if (!reconciled) return;
+                  previous = reconciled;
+                  await projectDelivery(reconciled);
+                  report({ taskId: task.id, code: "unknown", slotKey: previous.slotKey, message });
+                  return;
+                }
+                const resumed = await current.current.desktopActions.runScheduledSessionTurn(
+                  previous.sessionId,
+                  task.prompt,
+                  {
+                    background: true,
+                    scheduledTaskRun: true,
+                    runId: previous.claimId,
+                    resumePromptId: outcome.promptId,
+                    ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
+                    ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
+                    ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
+                    ...(task.expertId !== undefined ? { expertId: task.expertId } : {}),
+                    ...(task.expertName !== undefined ? { expertName: task.expertName } : {}),
+                    ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
+                  },
+                );
+                const resumedOutcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
+                if (resumedOutcome?.status !== "completed") {
+                  showRecord(previous);
+                  return;
+                }
+                const reconciled = await store.settle(
+                  previous,
+                  "delivered",
+                  undefined,
+                  compactRunSummary(resumedOutcome.report) ?? compactRunSummary(resumed),
+                );
+                if (!reconciled) return;
+                previous = reconciled;
+                await projectDelivery(reconciled);
+              } else if (outcome?.status === "running") {
                 showRecord(previous);
                 clearIssue(task.id);
                 return;
@@ -292,9 +337,23 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 if (!reconciled) return;
                 previous = reconciled;
               }
-            } catch {
-              // Preserve the claim until the Host can be queried; never infer that execution did not start.
-              showRecord(previous);
+            } catch (error) {
+              // A recovery dispatch can fail after the Host boundary. Retire this claim as unknown;
+              // never poll by repeatedly trying a prompt whose admission may be ambiguous.
+              const message = `定时运行恢复未能确认：${errorText(error)}；不会自动重复执行，请核对后手动重试。`;
+              try {
+                const reconciled = await store.settle(previous, "unknown", message);
+                if (reconciled) {
+                  previous = reconciled;
+                  showRecord(reconciled);
+                  await projectDelivery(reconciled);
+                } else {
+                  showRecord(previous);
+                }
+              } catch {
+                showRecord(previous);
+              }
+              report({ taskId: task.id, code: "unknown", slotKey: previous.slotKey, message });
               return;
             }
           }
@@ -340,7 +399,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         try {
           result = hostReservationRecord
             ? { claimed: true, record: hostReservationRecord }
-            : await store.claim(task.id, occurrence, Date.now(), retryClaimId);
+            : await store.claim(task.id, occurrence, Date.now(), retryClaimId, scheduledTaskFingerprint(task));
         }
         catch (error) { report({ taskId: task.id, code: "storage", message: `提醒认领保存失败，未投递：${errorText(error)}` }); return; }
         if (!result.claimed || !result.record) { showRecord(result.record); return; }
