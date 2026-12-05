@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentTokenUsage } from "../agent-core";
+import { findAgentRun, type AgentEvent, type AgentTokenUsage } from "../agent-core";
 import type { BackgroundSubAgentRecord } from "./backgroundSubAgent";
 
 export type BackgroundRunDetailStatus = "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
@@ -38,10 +38,11 @@ function addUsage(target: AgentTokenUsage, source: AgentTokenUsage): void {
 }
 
 function eventStatus(record: BackgroundSubAgentRecord, events: readonly AgentEvent[]): BackgroundRunDetailStatus {
-  const settled = [...events].reverse().find((event) => event.type === "run/settled"
-    && event.payload.runId === record.runId);
-  if (settled?.type === "run/settled") {
-    switch (settled.payload.status) {
+  const run = findAgentRun(events, record.runId);
+  if (run) {
+    switch (run.status) {
+      case "queued": return "queued";
+      case "running": return "running";
       case "completed": return "completed";
       case "failed": return "failed";
       case "cancelled": return "interrupted";
@@ -121,7 +122,10 @@ export function projectBackgroundRunDetail(
   const hasLaterTurn = sessionEvents.some((event) =>
     event.type === "turn/started" && event.payload.turn > turn,
   );
-  const effectiveStatus = status === "running" && (!hostRunning || hasLaterTurn) ? "outcome_unknown" : status;
+  const effectiveStatus = (status === "running" || status === "queued")
+    && (!hostRunning || (status === "running" && hasLaterTurn))
+    ? "outcome_unknown"
+    : status;
   const finishedAt = settlement?.at ?? ending?.at ?? (TERMINAL_STATUSES.has(record.status) ? record.updatedAt : null);
 
   return {

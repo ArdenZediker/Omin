@@ -5,5 +5,6 @@ export * from "./jsonl-event-store";
 export * from "./message-projection";
 export * from "./model";
 export * from "./runtime";
+export * from "./run-projection";
 export * from "./tools";
 export * from "./types";

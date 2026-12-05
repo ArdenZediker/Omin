@@ -9,6 +9,7 @@ import type {
 import {
   addAgentUsage,
   emptyAgentUsage,
+  findAgentRun,
   reasoningBlocks,
   textBlocks,
 } from "../agent-core";
@@ -158,39 +159,32 @@ export async function readAgentHostRunOutcome(
   if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
   const events = snapshot.filter((event) => event.sessionId === hostSessionId);
   const running = await agentSessionStatus(hostSessionId);
-  const accepted = events.some((event) => event.type === "agent/inbox/spliced"
-    && event.payload.inserted.some((prompt) => prompt.run?.runId === runId));
-  const started = [...events].reverse().find((event) => event.type === "run/started" && event.payload.runId === runId);
-  const settled = [...events].reverse().find((event) => event.type === "run/settled" && event.payload.runId === runId);
-  if (settled?.type === "run/settled") {
-    switch (settled.payload.status) {
+  const run = findAgentRun(events, runId);
+  if (!run) return null;
+  switch (run.status) {
       case "completed": {
         const assistant = [...events].reverse().find((event) => event.type === "assistant/message"
-          && event.payload.turn === settled.payload.turn);
+          && event.payload.turn === run.turn);
         const report = assistant?.type === "assistant/message" ? textBlocks(assistant.payload.message).trim() : "";
         return report
           ? { status: "completed", report }
           : { status: "failed", error: "运行已结算，但没有有效报告" };
       }
-      case "failed": return { status: "failed", error: settled.payload.reason.kind === "failed" ? settled.payload.reason.message : "运行失败" };
+      case "failed": return { status: "failed", error: run.reason?.kind === "failed" ? run.reason.message : "运行失败" };
       case "cancelled": return {
         status: "interrupted",
-        error: settled.payload.reason.kind === "aborted" ? settled.payload.reason.message ?? "任务已中断" : "任务已中断",
+        error: run.reason?.kind === "aborted" ? run.reason.message ?? "任务已中断" : "任务已中断",
       };
       case "outcome_unknown": return { status: "outcome_unknown", error: "运行中断，外部操作结果需要核对" };
-    }
+      case "running":
+        return running.running
+          ? { status: "running" }
+          : { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对" };
+      case "queued":
+        return running.running
+          ? { status: "queued" }
+          : { status: "outcome_unknown", error: "运行已接收但尚未留下开始记录；为避免重复执行，状态待核对" };
   }
-  if (started?.type === "run/started") {
-    const turnEnded = events.some((event) => event.type === "turn/completed" && event.payload.turn === started.payload.turn);
-    if (turnEnded || !running.running) return { status: "outcome_unknown", error: "运行缺少结算凭据，结果需要核对" };
-    return { status: "running" };
-  }
-  if (accepted) {
-    return running.running
-      ? { status: "queued" }
-      : { status: "outcome_unknown", error: "运行已接收但尚未留下开始记录；为避免重复执行，状态待核对" };
-  }
-  return null;
 }
 
 interface HostSessionRecord {
