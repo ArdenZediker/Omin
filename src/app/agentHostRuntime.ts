@@ -6,6 +6,7 @@ import type {
   AgentRunIdentity,
   AgentUsage,
 } from "../agent-core";
+import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import {
   addAgentUsage,
   emptyAgentUsage,
@@ -348,6 +349,7 @@ export interface AgentHostTurnOptions {
   tools?: ChatToolParam[];
   executeClientToolCall?: (
     call: ChatToolCall,
+    context: { signal: AbortSignal },
   ) => Promise<string | ToolCallOutcome>;
   signal?: AbortSignal;
   runIdentity?: AgentRunIdentity;
@@ -558,6 +560,9 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     "artifact" | "path" | "fileDiff" | "skillUsage"
   >>();
   const pendingCalls = new Map<string, ChatToolCall>();
+  const clientToolControllers = new Map<string, AbortController>();
+  const seenClientCalls = new Set<string>();
+  const earlyClientCancels = new Set<string>();
   const toolKey = (turn: number, step: number, callId: string) => `${turn}:${step}:${callId}`;
   let resolveTurn!: (result: ChatExecutionResult) => void;
   let rejectTurn!: (error: unknown) => void;
@@ -574,6 +579,8 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    for (const controller of clientToolControllers.values()) controller.abort();
+    clientToolControllers.clear();
     unlisten?.();
     unlistenClientTools?.();
     if (cancelSettleTimer !== undefined) clearTimeout(cancelSettleTimer);
@@ -597,6 +604,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     void cancelAgentSession(hostSessionId, "cancelled by UI").catch(() => {
       settleRejected(terminalError);
     });
+    for (const controller of clientToolControllers.values()) controller.abort(terminalError);
   };
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -661,17 +669,31 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   };
 
   try {
-    if (options.executeClientToolCall) {
+    const executeClientToolCall = options.executeClientToolCall;
+    if (executeClientToolCall) {
       unlistenClientTools = await subscribeAgentHostClientToolCalls((call) => {
-        if (closed || !submissionStarted || options.signal?.aborted || call.sessionId !== hostSessionId) return;
+        if (closed || !submissionStarted || call.sessionId !== hostSessionId) return;
+        if (call.kind === "native-tool-cancel") {
+          const controller = clientToolControllers.get(call.id);
+          if (controller) controller.abort(new DOMException(call.reason || "Tool cancellation requested", "AbortError"));
+          else if (!seenClientCalls.has(call.id)) earlyClientCancels.add(call.id);
+          return;
+        }
+        if (seenClientCalls.has(call.id)) return;
+        seenClientCalls.add(call.id);
+        const controller = new AbortController();
+        if (earlyClientCancels.delete(call.id) || options.signal?.aborted) controller.abort();
+        clientToolControllers.set(call.id, controller);
         void (async () => {
           try {
-            const outcome = await options.executeClientToolCall?.(
+            checkToolDispatch(controller.signal);
+            const outcome = await executeClientToolCall(
               {
                 id: call.id,
                 name: call.tool,
                 arguments: call.arguments,
               },
+              { signal: controller.signal },
             );
             if (outcome === undefined) {
               throw new Error(`客户端工具 ${call.tool} 没有执行器`);
@@ -684,16 +706,25 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
                 ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
               });
             }
-            await respondAgentHostClientToolCall(call.id, {
-              content: typeof outcome === "string"
-                ? outcome
-                : outcome.outputText,
-            });
+            if (!closed) {
+              await respondAgentHostClientToolCall(call.id, {
+                content: typeof outcome === "string"
+                  ? outcome
+                  : outcome.outputText,
+              });
+            }
           } catch (error: unknown) {
-            await failAgentHostClientToolCall(
-              call.id,
-              error instanceof Error ? error.message : String(error),
-            ).catch(() => undefined);
+            if (!closed) {
+              await failAgentHostClientToolCall(
+                call.id,
+                error instanceof Error ? error.message : String(error),
+                error instanceof ToolNotDispatchedError ? "not-dispatched"
+                  : error instanceof ToolOutcomeUnknownError ? "unknown-outcome"
+                    : undefined,
+              ).catch(() => undefined);
+            }
+          } finally {
+            clientToolControllers.delete(call.id);
           }
         })();
       });

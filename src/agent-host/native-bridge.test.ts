@@ -40,7 +40,7 @@ describe("NativeStdioBridge", () => {
     });
   });
 
-  it("sends a cancel frame and rejects when the runtime aborts", async () => {
+  it("waits briefly for a trusted not-dispatched receipt after cancellation", async () => {
     const written: NativeBridgeRequest[] = [];
     const bridge = new NativeStdioBridge((message) => {
       written.push(message);
@@ -50,12 +50,57 @@ describe("NativeStdioBridge", () => {
 
     controller.abort(new Error("stop"));
 
-    await expect(result).rejects.toMatchObject({ name: "AbortError" });
     expect(written[1]).toMatchObject({
       kind: "native-tool-cancel",
       id: written[0].id,
       reason: "stop",
     });
+    expect(bridge.receive({
+      kind: "native-tool-result",
+      id: written[0].id,
+      ok: false,
+      receipt: "not-dispatched",
+      error: { message: "尚未派发" },
+    })).toBe(true);
+    await expect(result).rejects.toMatchObject({ name: "ToolNotDispatchedError" });
+  });
+
+  it("reports unknown outcome when no cancellation receipt arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const written: NativeBridgeRequest[] = [];
+      const bridge = new NativeStdioBridge((message) => { written.push(message); }, 10_000, 100);
+      const controller = new AbortController();
+      const result = bridge.call("write_file", "{}", context(controller.signal));
+      const rejected = expect(result).rejects.toMatchObject({ name: "ToolOutcomeUnknownError" });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(100);
+      await rejected;
+      expect(written[written.length - 1]).toMatchObject({ kind: "native-tool-cancel", abandon: true });
+      const next = bridge.call("read_file", "{}", context());
+      const nextId = written[written.length - 1].id;
+      expect(nextId).not.toBe(written[0].id);
+      bridge.receive({ kind: "native-tool-result", id: written[0].id, ok: true, result: { content: "late" } });
+      bridge.receive({ kind: "native-tool-result", id: nextId, ok: true, result: { content: "next" } });
+      await expect(next).resolves.toEqual({ content: "next" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves an authoritative result that races with cancellation", async () => {
+    const written: NativeBridgeRequest[] = [];
+    const bridge = new NativeStdioBridge((message) => { written.push(message); }, 10_000, 100);
+    const controller = new AbortController();
+    const result = bridge.call("write_file", "{}", context(controller.signal));
+    controller.abort();
+    bridge.receive({
+      kind: "native-tool-result",
+      id: written[0].id,
+      ok: true,
+      result: { content: "write completed" },
+    });
+    await expect(result).resolves.toEqual({ content: "write completed" });
   });
 
   it("returns native failures as structured errors", async () => {
@@ -78,7 +123,7 @@ describe("NativeStdioBridge", () => {
     });
   });
 
-  it("returns a bounded error when an unattended client tool times out", async () => {
+  it("classifies an unattended client tool timeout as an unknown outcome", async () => {
     vi.useFakeTimers();
     try {
       const written: NativeBridgeRequest[] = [];
@@ -89,14 +134,13 @@ describe("NativeStdioBridge", () => {
         ...context(),
         unattended: true,
       });
+      const rejected = expect(result).rejects.toMatchObject({ name: "ToolOutcomeUnknownError" });
 
       await vi.advanceTimersByTimeAsync(1_000);
 
-      await expect(result).resolves.toEqual({
-        content: expect.stringContaining("等待 Omni 界面响应超时"),
-        isError: true,
-      });
-      expect(written).toHaveLength(1);
+      await rejected;
+      expect(written).toHaveLength(2);
+      expect(written[1]).toMatchObject({ kind: "native-tool-cancel", abandon: true });
     } finally {
       vi.useRealTimers();
     }

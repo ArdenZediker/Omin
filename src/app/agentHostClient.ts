@@ -45,6 +45,13 @@ export interface AgentHostClientToolCall {
   step: number;
 }
 
+export interface AgentHostClientToolCancel {
+  kind: "native-tool-cancel";
+  id: string;
+  sessionId: AgentSessionId;
+  reason: string;
+}
+
 export interface AgentHostClientToolResult {
   content: string;
   isError?: boolean;
@@ -142,11 +149,11 @@ export async function subscribeAgentHostStatus(
 }
 
 export async function subscribeAgentHostClientToolCalls(
-  listener: (call: AgentHostClientToolCall) => void,
+  listener: (call: AgentHostClientToolCall | AgentHostClientToolCancel) => void,
 ): Promise<UnlistenFn> {
-  return listen<AgentHostClientToolCall>(AGENT_HOST_CLIENT_TOOL_EVENT, (event) => {
+  return listen<AgentHostClientToolCall | AgentHostClientToolCancel>(AGENT_HOST_CLIENT_TOOL_EVENT, (event) => {
     if (
-      event.payload?.kind === "native-tool-call"
+      (event.payload?.kind === "native-tool-call" || event.payload?.kind === "native-tool-cancel")
       && typeof event.payload.id === "string"
     ) {
       listener(event.payload);
@@ -170,13 +177,14 @@ export async function respondAgentHostClientToolCall(
 export async function failAgentHostClientToolCall(
   id: string,
   message: string,
-  code = "CLIENT_TOOL_ERROR",
+  receipt?: "not-dispatched" | "unknown-outcome",
 ): Promise<void> {
   await invoke("agent_host_client_tool_result", {
     input: {
       id,
       ok: false,
-      error: { message, code },
+      error: { message, code: "CLIENT_TOOL_ERROR" },
+      ...(receipt ? { receipt } : {}),
     },
   });
 }

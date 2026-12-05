@@ -57,10 +57,39 @@ struct AgentHostInner {
     process: Mutex<Option<AgentHostProcess>>,
     pending: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
     session_cwds: Mutex<HashMap<String, String>>,
-    native_calls: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    native_calls: Mutex<HashMap<String, NativeCall>>,
     running: AtomicBool,
     binary_path: Mutex<Option<PathBuf>>,
     data_dir: Mutex<Option<PathBuf>>,
+}
+
+enum NativeCall {
+    Workspace(Arc<AtomicBool>),
+    Client {
+        session_id: String,
+        cancelling: bool,
+    },
+}
+
+impl NativeCall {
+    fn request_cancel(&mut self, id: &str, reason: &str) -> Option<Value> {
+        match self {
+            Self::Workspace(signal) => {
+                signal.store(true, Ordering::SeqCst);
+                None
+            }
+            Self::Client {
+                session_id,
+                cancelling,
+            } if !*cancelling => {
+                *cancelling = true;
+                Some(json!({
+                    "kind": "native-tool-cancel", "id": id, "sessionId": session_id, "reason": reason,
+                }))
+            }
+            Self::Client { .. } => None,
+        }
+    }
 }
 
 struct AgentHostProcess {
@@ -94,6 +123,8 @@ pub(crate) struct AgentHostClientToolResultInput {
     result: Option<Value>,
     #[serde(default)]
     error: Option<Value>,
+    #[serde(default)]
+    receipt: Option<String>,
 }
 
 impl AgentHostInner {
@@ -208,19 +239,36 @@ impl AgentHostInner {
             .cloned()
     }
 
-    fn send_native_result(&self, id: &str, result: Result<Value, String>) {
-        let Some(cancelled) = self
-            .native_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(id)
-        else {
-            return;
+    fn send_native_result(
+        &self,
+        id: &str,
+        result: Result<Value, String>,
+        client: bool,
+        receipt: Option<&str>,
+    ) {
+        let accepted = {
+            let mut calls = self
+                .native_calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let matches_route = match calls.get(id) {
+                // UI-initiated stop can unblock its local approval before the
+                // Host cancel frame reaches Rust. The call's route, not frame
+                // arrival order, determines who can submit its final result.
+                Some(NativeCall::Client { .. }) => client,
+                Some(NativeCall::Workspace(_)) => !client,
+                None => false,
+            };
+            if matches_route {
+                calls.remove(id).is_some()
+            } else {
+                false
+            }
         };
-        if cancelled.load(Ordering::SeqCst) {
+        if !accepted {
             return;
         }
-        let message = match result {
+        let mut message = match result {
             Ok(result) => json!({
                 "kind": "native-tool-result",
                 "id": id,
@@ -234,27 +282,34 @@ impl AgentHostInner {
                 "error": { "message": error, "code": "NATIVE_TOOL_ERROR" },
             }),
         };
+        if let Some(receipt) = receipt.filter(|_| message["ok"] == false) {
+            message["receipt"] = json!(receipt);
+        }
         if let Err(error) = self.write(&message) {
             eprintln!("[Omni] 回传原生工具结果失败：{error}");
         }
     }
 
-    fn cancel_native_call(&self, id: &str) {
-        if let Some(cancelled) = self
-            .native_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(id)
-        {
-            cancelled.store(true, Ordering::SeqCst);
+    fn cancel_native_call(&self, app: &AppHandle, id: &str, reason: &str, abandon: bool) {
+        let notify = {
+            let mut calls = self
+                .native_calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let event = calls
+                .get_mut(id)
+                .and_then(|call| call.request_cancel(id, reason));
+            if abandon {
+                calls.remove(id);
+            }
+            event
+        };
+        if let Some(event) = notify {
+            let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
         }
-        self.native_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(id);
     }
 
-    fn fail_pending(&self, reason: &str) {
+    fn fail_pending(&self, app: &AppHandle, reason: &str) {
         let pending = {
             let mut guard = self
                 .pending
@@ -265,14 +320,16 @@ impl AgentHostInner {
         for sender in pending.into_values() {
             let _ = sender.send(Err(reason.to_string()));
         }
-        for cancelled in self
-            .native_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .drain()
-            .map(|(_, value)| value)
-        {
-            cancelled.store(true, Ordering::SeqCst);
+        let native_calls = std::mem::take(
+            &mut *self
+                .native_calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        for (id, mut call) in native_calls {
+            if let Some(event) = call.request_cancel(&id, reason) {
+                let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
+            }
         }
         self.running.store(false, Ordering::SeqCst);
     }
@@ -282,7 +339,7 @@ impl AgentHostInner {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        self.fail_pending(reason);
+        self.fail_pending(app, reason);
         let _ = app.emit(
             STATUS_EVENT_NAME,
             json!({ "running": false, "reason": reason }),
@@ -525,7 +582,15 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, mut message
         }
         Some("native-tool-cancel") => {
             if let Some(id) = message.get("id").and_then(Value::as_str) {
-                inner.cancel_native_call(id);
+                inner.cancel_native_call(
+                    app,
+                    id,
+                    message
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("工具已请求停止"),
+                    message.get("abandon").and_then(Value::as_bool) == Some(true),
+                );
             }
         }
         Some(other) => {
@@ -550,7 +615,16 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
-        inner.send_native_result(&id, Err("原生工具调用缺少 tool".to_string()));
+        let id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !id.is_empty() {
+            let _ = inner.write(&json!({
+                "kind": "native-tool-result", "id": id, "ok": false,
+                "error": { "message": "原生工具调用缺少 tool", "code": "NATIVE_TOOL_ERROR" },
+            }));
+        }
         return;
     };
     let arguments = message
@@ -564,37 +638,58 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         .unwrap_or_default()
         .to_string();
     let cancelled = Arc::new(AtomicBool::new(false));
-    inner
-        .native_calls
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(id.clone(), Arc::clone(&cancelled));
+    let workspace_tool = is_native_tool_name(&tool);
+    {
+        let mut calls = inner
+            .native_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if calls.contains_key(&id) {
+            return;
+        }
+        let call = if workspace_tool {
+            NativeCall::Workspace(Arc::clone(&cancelled))
+        } else {
+            NativeCall::Client {
+                session_id: session_id.clone(),
+                cancelling: false,
+            }
+        };
+        calls.insert(id.clone(), call);
+    }
 
-    if !is_native_tool_name(&tool) {
+    if !workspace_tool {
         let _ = app.emit(CLIENT_TOOL_EVENT_NAME, message);
         return;
     }
 
     tauri::async_runtime::spawn(async move {
-        let result = if cancelled.load(Ordering::SeqCst) {
-            Err("原生工具调用已取消".to_string())
-        } else {
-            let args = match serde_json::from_str::<Value>(&arguments) {
-                Ok(args) => args,
-                Err(error) => {
-                    inner.send_native_result(
-                        &id,
-                        Err(format!("原生工具参数不是有效 JSON：{error}")),
-                    );
-                    return;
-                }
-            };
-            let session_cwd = inner.session_cwd(&session_id);
-            run_native_tool(&tool, args, session_cwd)
-                .await
-                .map(|value| native_tool_result(&tool, value))
+        let args = match serde_json::from_str::<Value>(&arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                inner.send_native_result(
+                    &id,
+                    Err(format!("原生工具参数不是有效 JSON：{error}")),
+                    false,
+                    None,
+                );
+                return;
+            }
         };
-        inner.send_native_result(&id, result);
+        let session_cwd = inner.session_cwd(&session_id);
+        if cancelled.load(Ordering::SeqCst) {
+            inner.send_native_result(
+                &id,
+                Err("原生工具尚未派发".to_string()),
+                false,
+                Some("not-dispatched"),
+            );
+            return;
+        }
+        let result = run_native_tool(&tool, args, session_cwd)
+            .await
+            .map(|value| native_tool_result(&tool, value));
+        inner.send_native_result(&id, result, false, None);
     });
 }
 
@@ -952,7 +1047,9 @@ pub(crate) fn agent_host_client_tool_result(
         let result = input
             .result
             .ok_or_else(|| "客户端工具成功结果缺少 result".to_string())?;
-        state.inner.send_native_result(&input.id, Ok(result));
+        state
+            .inner
+            .send_native_result(&input.id, Ok(result), true, None);
         return Ok(());
     }
 
@@ -963,7 +1060,15 @@ pub(crate) fn agent_host_client_tool_result(
         .and_then(Value::as_str)
         .unwrap_or("客户端工具执行失败")
         .to_string();
-    state.inner.send_native_result(&input.id, Err(message));
+    state.inner.send_native_result(
+        &input.id,
+        Err(message),
+        true,
+        input
+            .receipt
+            .as_deref()
+            .filter(|value| matches!(*value, "not-dispatched" | "unknown-outcome")),
+    );
     Ok(())
 }
 
@@ -976,6 +1081,30 @@ pub(crate) fn shutdown(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_cancel_emits_once_and_keeps_session_correlation() {
+        let mut call = NativeCall::Client {
+            session_id: "host-1".to_string(),
+            cancelling: false,
+        };
+        let first = call
+            .request_cancel("bridge-1", "stop requested")
+            .expect("first cancel event");
+        assert_eq!(first["kind"], "native-tool-cancel");
+        assert_eq!(first["id"], "bridge-1");
+        assert_eq!(first["sessionId"], "host-1");
+        assert_eq!(first["reason"], "stop requested");
+        assert!(call.request_cancel("bridge-1", "duplicate").is_none());
+    }
+
+    #[test]
+    fn workspace_cancel_sets_the_cooperative_signal_without_a_ui_event() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut call = NativeCall::Workspace(Arc::clone(&cancelled));
+        assert!(call.request_cancel("bridge-2", "stop").is_none());
+        assert!(cancelled.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn sidecar_names_include_target_triple() {

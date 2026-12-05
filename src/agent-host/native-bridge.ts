@@ -3,6 +3,7 @@ import {
   type AgentToolSchema,
   type ToolExecutionResult,
 } from "../agent-core";
+import { ToolNotDispatchedError, ToolOutcomeUnknownError, checkToolDispatch } from "../agent-core/tools";
 
 export interface NativeToolDescriptor extends AgentToolSchema {
   parallelSafe?: boolean;
@@ -42,6 +43,8 @@ export type NativeBridgeRequest =
       kind: "native-tool-cancel";
       id: string;
       reason: string;
+      /** No further results can be delivered to this caller. */
+      abandon?: true;
     };
 
 export type NativeBridgeResult =
@@ -56,6 +59,7 @@ export type NativeBridgeResult =
       id: string;
       ok: false;
       error: { message: string; code?: string };
+      receipt?: "not-dispatched" | "unknown-outcome";
     };
 
 interface PendingCall {
@@ -82,6 +86,7 @@ export class NativeStdioBridge implements NativeToolBridge {
       message: NativeBridgeRequest,
     ) => void | Promise<void>,
     private readonly timeoutMs = 5 * 60_000,
+    private readonly cancelReceiptTimeoutMs = 2_000,
   ) {}
 
   async call(
@@ -89,32 +94,36 @@ export class NativeStdioBridge implements NativeToolBridge {
     argumentsText: string,
     context: NativeToolExecutionContext,
   ): Promise<ToolExecutionResult> {
-    context.signal.throwIfAborted();
+    checkToolDispatch(context.signal);
     const id = crypto.randomUUID();
-    let promise: Promise<ToolExecutionResult>;
-    promise = new Promise<ToolExecutionResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        if (context.unattended) {
-          resolve({
-            content: `客户端工具「${tool}」等待 Omni 界面响应超时。为避免无人值守运行长时间挂起，本次执行已停止；该工具可能未执行，需要人工核对后再继续。`,
-            isError: true,
-          });
-          return;
-        }
-        reject(new Error(`native tool "${tool}" timed out after ${this.timeoutMs}ms`));
+    const failWrite = (cause: unknown) => {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      this.takePending(id)?.reject(new ToolOutcomeUnknownError(`Native tool request write failed: ${message}`));
+    };
+    const sendCancel = (reason: string, abandon?: true) => {
+      // The line writer orders these after the original call, including when
+      // its write callback has not returned yet.
+      try {
+        void Promise.resolve(this.write({ kind: "native-tool-cancel", id, reason, ...(abandon ? { abandon } : {}) }))
+          .catch(() => undefined);
+      } catch {
+        // A transport failure cannot confirm cancellation.
+      }
+    };
+    const promise = new Promise<ToolExecutionResult>((resolve, reject) => {
+      let timer = setTimeout(() => {
+        this.takePending(id);
+        sendCancel("tool response timed out", true);
+        reject(new ToolOutcomeUnknownError(`工具「${tool}」等待执行端响应超时；执行结果未知，需要人工核对。`));
       }, this.timeoutMs);
       const onAbort = () => {
-        this.pending.delete(id);
         clearTimeout(timer);
-        void Promise.resolve(this.write({
-          kind: "native-tool-cancel",
-          id,
-          reason: context.signal.reason instanceof Error
-            ? context.signal.reason.message
-            : "cancelled by caller",
-        })).catch(() => undefined);
-        reject(new DOMException("Native tool call aborted", "AbortError"));
+        timer = setTimeout(() => {
+          this.takePending(id);
+          sendCancel("cancel receipt timed out", true);
+          reject(new ToolOutcomeUnknownError("Native tool stop was not confirmed"));
+        }, this.cancelReceiptTimeoutMs);
+        sendCancel(context.signal.reason instanceof Error ? context.signal.reason.message : "cancelled by caller");
       };
       context.signal.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
@@ -128,7 +137,7 @@ export class NativeStdioBridge implements NativeToolBridge {
     });
 
     try {
-      await this.write({
+      void Promise.resolve(this.write({
         kind: "native-tool-call",
         id,
         tool,
@@ -136,17 +145,20 @@ export class NativeStdioBridge implements NativeToolBridge {
         sessionId: context.sessionId,
         turn: context.turn,
         step: context.step,
-      });
-      return await promise;
+      })).catch(failWrite);
     } catch (error: unknown) {
-      const pending = this.pending.get(id);
-      if (pending) {
-        this.pending.delete(id);
-        pending.cleanup();
-      }
-      pending?.reject(error);
-      throw error;
+      failWrite(error);
     }
+    return promise;
+  }
+
+  private takePending(id: string): PendingCall | undefined {
+    const pending = this.pending.get(id);
+    if (pending) {
+      this.pending.delete(id);
+      pending.cleanup();
+    }
+    return pending;
   }
 
   receive(message: unknown): boolean {
@@ -154,10 +166,8 @@ export class NativeStdioBridge implements NativeToolBridge {
       return false;
     }
     if (typeof message.id !== "string") return false;
-    const pending = this.pending.get(message.id);
+    const pending = this.takePending(message.id);
     if (!pending) return true;
-    this.pending.delete(message.id);
-    pending.cleanup();
 
     if (message.ok === true) {
       if (!isRecord(message.result) || typeof message.result.content !== "string") {
@@ -172,9 +182,17 @@ export class NativeStdioBridge implements NativeToolBridge {
       return true;
     }
     if (message.ok === false && isRecord(message.error)) {
+      if (message.receipt === "not-dispatched") {
+        pending.reject(new ToolNotDispatchedError());
+        return true;
+      }
       const errorMessage = typeof message.error.message === "string"
         ? message.error.message
         : "native tool failed";
+      if (message.receipt === "unknown-outcome") {
+        pending.reject(new ToolOutcomeUnknownError(errorMessage));
+        return true;
+      }
       const code = typeof message.error.code === "string"
         ? message.error.code
         : "NATIVE_TOOL_ERROR";
@@ -190,7 +208,7 @@ export class NativeStdioBridge implements NativeToolBridge {
   close(reason = "native bridge closed"): void {
     for (const pending of this.pending.values()) {
       pending.cleanup();
-      pending.reject(new Error(reason));
+      pending.reject(new ToolOutcomeUnknownError(reason));
     }
     this.pending.clear();
   }
@@ -242,27 +260,17 @@ export class NativeToolController {
         description: tool.description,
         parameters: tool.parameters,
         executionMode: tool.parallelSafe === true ? "parallel" : "exclusive",
-        execute: async (context) => {
-          try {
-            return await this.requireBridge().call(
-              tool.name,
-              context.call.arguments,
-              {
-                sessionId: context.sessionId,
-                turn: context.turn,
-                step: context.step,
-                signal: context.signal,
-                ...(context.unattended ? { unattended: true } : {}),
-              },
-            );
-          } catch (error) {
-            if (!context.unattended || !isNativeToolTimeout(error)) throw error;
-          }
-          return {
-            content: `客户端工具「${tool.name}」等待 Omni 界面响应超时。为避免无人值守运行长时间挂起，本次执行已停止；该工具可能未执行，需要人工核对后再继续。`,
-            isError: true,
-          };
-        },
+        execute: (context) => this.requireBridge().call(
+          tool.name,
+          context.call.arguments,
+          {
+            sessionId: context.sessionId,
+            turn: context.turn,
+            step: context.step,
+            signal: context.signal,
+            ...(context.unattended ? { unattended: true } : {}),
+          },
+        ),
       });
     }
     return registry;
@@ -280,9 +288,4 @@ export class NativeToolController {
     if (!this.bridge) throw new Error("native bridge is not connected");
     return this.bridge;
   }
-}
-
-function isNativeToolTimeout(error: unknown): boolean {
-  return error instanceof Error
-    && /^native tool ".*" timed out after \d+ms$/.test(error.message);
 }

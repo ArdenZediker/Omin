@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../agent-core";
+import { ToolNotDispatchedError } from "../agent-core/tools";
 
 const mocks = vi.hoisted(() => ({
   agentSessionStatus: vi.fn(),
@@ -445,6 +446,60 @@ describe("runAgentHostTurn", () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  it("forwards per-call cancellation and returns a not-dispatched receipt", async () => {
+    let clientToolListener: ((message: unknown) => void) | undefined;
+    let eventListener: ((message: unknown) => void) | undefined;
+    let executionSignal: AbortSignal | undefined;
+    let rejectExecution!: (error: unknown) => void;
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.subscribeAgentHostClientToolCalls.mockImplementation(async (listener) => {
+      clientToolListener = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => clientToolListener?.({
+        kind: "native-tool-call", id: "client-call-cancel", tool: "write_file", arguments: "{}",
+        sessionId: "host-new", turn: 1, step: 1,
+      }));
+      return "prompt-cancel";
+    });
+    mocks.cancelAgentSession.mockResolvedValue(undefined);
+    mocks.failAgentHostClientToolCall.mockResolvedValue(undefined);
+    const executeClientToolCall = vi.fn((_call, context: { signal: AbortSignal }) => {
+      executionSignal = context.signal;
+      return new Promise<string>((_resolve, reject) => { rejectExecution = reject; });
+    });
+    const turnController = new AbortController();
+    const result = runAgentHostTurn({
+      omniSessionId: "omni-cancel-client", cwd: "D:/workspace", history: [],
+      prompt: "write", modelId: "mock-model", signal: turnController.signal,
+      executeClientToolCall,
+    });
+    const resultAssertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(executionSignal).toBeInstanceOf(AbortSignal));
+
+    clientToolListener?.({
+      kind: "native-tool-cancel", id: "client-call-cancel", reason: "stop",
+      sessionId: "host-new",
+    });
+    expect(executionSignal?.aborted).toBe(true);
+    rejectExecution(new ToolNotDispatchedError());
+    await vi.waitFor(() => expect(mocks.failAgentHostClientToolCall).toHaveBeenCalledWith(
+      "client-call-cancel", expect.any(String), "not-dispatched",
+    ));
+
+    turnController.abort();
+    eventListener?.({ kind: "event", event: {
+      seq: 1, sessionId: "host-new", at: 1, type: "turn/completed",
+      payload: { turn: 1, reason: { kind: "aborted" } },
+    } });
+    await resultAssertion;
+    expect(mocks.respondAgentHostClientToolCall).not.toHaveBeenCalled();
+  });
+
   it("uses the full session tool catalog and delegates client tools", async () => {
     let eventListener: ((message: unknown) => void) | undefined;
     let clientToolListener: ((call: unknown) => void) | undefined;
@@ -560,7 +615,7 @@ describe("runAgentHostTurn", () => {
       id: "client-call-1",
       name: "todo_write",
       arguments: "{\"todos\":[]}",
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(mocks.respondAgentHostClientToolCall).toHaveBeenCalledWith(
       "client-call-1",
       { content: "todos updated" },
