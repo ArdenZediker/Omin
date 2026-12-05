@@ -11,6 +11,7 @@ import { cancelAgentHostTurn, getAgentHostTurnStatus, readAgentHostTurnOutcome, 
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
 import { buildAttachmentContext } from "../chat/attachmentContext";
+import { buildWorkspaceFileMentions } from "../chat/workspaceFileMention";
 import { MAX_SUB_AGENT_DISPATCHES_PER_TURN, runExpertTeamMembers, runSubAgent, type SubAgentRunContext } from "../chat/subAgent";
 import { formatExpertTeamReports, runExpertTeamRound } from "../chat/expertTeamRuntime";
 import type { ToolCallOutcome } from "../chat/engine";
@@ -2189,6 +2190,8 @@ export function useChatRuntime({
       const selectedMode = options.selectedMode ?? null;
       // let：发送前会落快照，把路径改写成会话产物目录下的快照路径（见下方 try 内）
       let attachments = options.attachments ?? [];
+      // 会话未创建时先按当前项目/兜底目录解析；@文件 只需要路径引用，不读取正文。
+      const taskWorkspacePath = getWorkspacePathForSession(activeChatId);
 
       if (isSessionLoading(activeChatId)) {
         if (clarificationStore.get(activeChatId)) {
@@ -2208,6 +2211,7 @@ export function useChatRuntime({
           ...(selectedExpert ? { selectedExpert } : {}),
           ...(selectedExpertTeam ? { selectedExpertTeam } : {}),
           ...(selectedMode ? { selectedMode } : {}),
+          ...(options.workspaceFileMentions?.length ? { workspaceFileMentions: options.workspaceFileMentions } : {}),
         };
         const pending = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
         pendingAgentHostFollowUpsRef.current.set(activeChatId, [
@@ -2217,9 +2221,10 @@ export function useChatRuntime({
 
         try {
           const attachmentContext = await buildAttachmentContext(attachments);
+          const followUpMentionContext = buildWorkspaceFileMentions(content, taskWorkspacePath).context;
           await steerAgentHostTurn({
             omniSessionId: activeChatId,
-            content: [content, attachmentContext].filter(Boolean).join("\n\n"),
+            content: [content, attachmentContext, followUpMentionContext].filter(Boolean).join("\n\n"),
             images,
             modelId: executionModel,
           });
@@ -2508,6 +2513,7 @@ export function useChatRuntime({
           onTaskState: (task) => persistTaskState(task, sessionId),
           images,
           hiddenContext: [hiddenContext, attachmentContext].filter(Boolean).join("\n\n") || undefined,
+          workspaceFileMentions: options.workspaceFileMentions,
           attachments,
           currentMessages: scopedCurrentMessages,
           model: executionModel,

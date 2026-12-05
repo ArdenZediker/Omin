@@ -93,6 +93,8 @@ export interface Message {
   skillUsage?: SkillUsageRecord[];
   /** 用户随消息附带的本地文件（仅 user 消息有）；内容不内联，只记路径 */
   attachments?: ChatAttachment[];
+  /** 本轮显式 @ 的工作区文件路径；只记录引用，不读取内容。 */
+  workspaceFileMentions?: import("../chat/workspaceFileMention").WorkspaceFileMention[];
   /** Host 事件投影标记，用于应用重启后幂等恢复，避免重复补回同一轮。 */
   agentHost?: AgentHostTurnMetadata;
 }

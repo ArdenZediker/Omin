@@ -2758,6 +2758,7 @@ export default function MainChatView({
                     canStartNewTopic={Boolean(activeProject)}
                     contextPresetText={composerContextPresetText}
                     knowledgeCollections={knowledgeCollections}
+                    workspacePath={activeProject?.workspacePath}
                     presetKnowledgeCollectionId={presetKnowledgeCollectionId}
                     presetExpertTeamId={presetExpertTeamId}
                     presetSignal={presetStarterSignal}

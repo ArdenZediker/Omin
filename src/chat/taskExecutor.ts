@@ -327,6 +327,10 @@ export async function executeInputTask(options: {
   images?: ChatImage[];
   /** 用户随消息附带的本地文件（绝对路径引用）；写入 user 消息，供历史渲染与模型按需读取 */
   attachments?: import("./types").ChatAttachment[];
+  /** 用户 @ 的工作区文件路径；只注入引用提示，不读取内容。 */
+  workspaceFileMentionContext?: string;
+  /** 用户显式 @ 的工作区文件路径；写入 user 消息供历史/展示区分。 */
+  workspaceFileMentions?: import("./workspaceFileMention").WorkspaceFileMention[];
   hiddenContext?: string;
   currentMessages: Message[];
   preparedMessages?: Message[];
@@ -375,6 +379,8 @@ export async function executeInputTask(options: {
     images,
     attachments,
     hiddenContext,
+    workspaceFileMentionContext,
+    workspaceFileMentions,
     currentMessages,
     preparedMessages: preparedMessagesOverride,
     model,
@@ -406,6 +412,7 @@ export async function executeInputTask(options: {
       content: input,
       images,
       attachments,
+      ...(workspaceFileMentions?.length ? { workspaceFileMentions } : {}),
       selectedKnowledgeCollection: selectedKnowledgeCollection ?? undefined,
       selectedExpert: selectedExpert ?? undefined,
       selectedExpertTeam: selectedExpertTeam ? { id: selectedExpertTeam.id, name: selectedExpertTeam.name } : undefined,
@@ -523,7 +530,12 @@ export async function executeInputTask(options: {
     model,
     messages: preparedMessages,
     signal,
-    systemPrompt: [systemPrompt, hiddenContext?.trim(), teamDispatchHint].filter(Boolean).join("\n\n") || undefined,
+    systemPrompt: [
+      systemPrompt,
+      hiddenContext?.trim(),
+      workspaceFileMentionContext?.trim(),
+      teamDispatchHint,
+    ].filter(Boolean).join("\n\n") || undefined,
     project,
     relatedContext,
     enabledToolNames,
