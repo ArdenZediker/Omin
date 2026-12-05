@@ -166,11 +166,18 @@ export function useMainWindowController({
     }).then((cleanup) => {
       usagePreferencesCleanup = cleanup;
     });
+    let providerConfigsCleanup: (() => void) | undefined;
+    void listen("omni-provider-configs-changed", () => {
+      void configureAgentHostProviders().catch(() => undefined);
+    }).then((cleanup) => {
+      providerConfigsCleanup = cleanup;
+    });
     window.addEventListener("storage", onThemeStorage);
     media.addEventListener("change", onSystemThemeChange);
     return () => {
       cancelled = true;
       usagePreferencesCleanup?.();
+      providerConfigsCleanup?.();
       window.removeEventListener("storage", onThemeStorage);
       media.removeEventListener("change", onSystemThemeChange);
     };
@@ -532,3 +539,4 @@ export function useMainWindowController({
     handleRestoreMain,
   };
 }
+import { configureAgentHostProviders } from "../app/agentHostClient";
