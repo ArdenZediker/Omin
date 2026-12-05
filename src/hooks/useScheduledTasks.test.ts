@@ -451,7 +451,7 @@ describe("scheduled reminder lifecycle", () => {
     const dueAt = now + 60_000;
     const previousAt = dueAt - 24 * 60 * 60_000;
     const scheduled = { ...task, createdAt: previousAt - 60_000, lastRunAt: previousAt, cron: "1 12 * * *" };
-    const { args, actions } = fixture({ scheduledTasks: [scheduled] });
+    const { args, actions, data } = fixture({ scheduledTasks: [scheduled] });
     const previous = (await args.stateStore!.claim(task.id, { scheduledAt: previousAt, slotKey: "2026-10-24T12:01" }, previousAt)).record!;
     await args.stateStore!.settle(previous, "unknown");
     const { result } = renderHook(() => useScheduledTasks(args));
@@ -473,7 +473,7 @@ describe("scheduled reminder lifecycle", () => {
           taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed" as const, hostReserved: true as const,
         },
       };
-      localStorage.setItem(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(task.id)}`, JSON.stringify({
+      data.set(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(task.id)}`, JSON.stringify({
         version: 1, taskId: task.id, scheduledAt: dueAt, slotKey: notice.slotKey,
         taskFingerprint, claimId: "host-claim", claimedAt: dueAt, status: "claimed",
         hostReserved: true,

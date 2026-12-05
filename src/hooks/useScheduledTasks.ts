@@ -249,7 +249,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         try { previous = await store.load(task.id); }
         catch (error) { report({ taskId: task.id, code: "storage", message: `无法读取提醒状态：${errorText(error)}` }); return; }
         if (!owns()) return;
-        let acceptedHostReservation: ScheduleDeliveryRecord | null = null;
+        let hostReservationRecord: ScheduleDeliveryRecord | null = null;
         const matchesHostReservation = !!hostReservation
           && hostReservation.hostReserved === true
           && hostReservation.taskId === task.id
@@ -265,13 +265,11 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           if (!latest?.enabled || scheduledTaskFingerprint(latest) !== hostReservation.taskFingerprint) return;
           try { deliveryFor(latest, current.current.desktopActions); }
           catch (error) { report({ taskId: task.id, code: "unavailable", message: errorText(error) }); return; }
-          acceptedHostReservation = await store.acceptHostReservation(previous);
-          if (!acceptedHostReservation) return;
-          previous = acceptedHostReservation;
+          hostReservationRecord = previous;
         } else if (hostReservation && (!matchesHostReservation || hostReservation.status !== "claimed")) {
           return;
         }
-        if (previous?.status === "claimed" && !acceptedHostReservation) {
+        if (previous?.status === "claimed" && !hostReservationRecord) {
           if (previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
             try {
               const outcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
@@ -327,9 +325,9 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         }
         if (!owns() || !task.enabled) return;
         let occurrence;
-        try { occurrence = retryClaimId && previous ? previous : acceptedHostReservation ?? findLatestScheduleOccurrence(task, Date.now()); }
+        try { occurrence = retryClaimId && previous ? previous : hostReservationRecord ?? findLatestScheduleOccurrence(task, Date.now()); }
         catch (error) { report({ taskId: task.id, code: "invalid", message: errorText(error) }); return; }
-        if (!occurrence || (!retryClaimId && !acceptedHostReservation && previous && occurrence.slotKey <= previous.slotKey)) return;
+        if (!occurrence || (!retryClaimId && !hostReservationRecord && previous && occurrence.slotKey <= previous.slotKey)) return;
         clearIssue(task.id);
         let deliver: () => Promise<string | void>;
         try { deliver = deliveryFor(task, current.current.desktopActions); }
@@ -337,20 +335,18 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         const latest = current.current.scheduledTasks.find((item) => item.id === task.id);
         if (!latest?.enabled || latest.cron !== task.cron || latest.target !== task.target
           || latest.sessionId !== task.sessionId || latest.prompt !== task.prompt) return;
+        if ("__TAURI_INTERNALS__" in window && !hostReservationRecord && !retryClaimId) return;
         let result;
         try {
-          result = acceptedHostReservation
-            ? { claimed: true, record: acceptedHostReservation }
+          result = hostReservationRecord
+            ? { claimed: true, record: hostReservationRecord }
             : await store.claim(task.id, occurrence, Date.now(), retryClaimId);
         }
         catch (error) { report({ taskId: task.id, code: "storage", message: `提醒认领保存失败，未投递：${errorText(error)}` }); return; }
         if (!result.claimed || !result.record) { showRecord(result.record); return; }
-        const record = result.record;
+        let record = result.record;
         await projectDelivery(record);
         setDeliveries((old) => ({ ...old, [record.taskId]: record }));
-        current.current.setScheduledTasks((old) => old.map((item) => item.id === record.taskId
-          && (item.lastRunAt ?? -Infinity) < record.scheduledAt
-          ? { ...item, lastRunAt: record.scheduledAt } : item));
         const stillCurrent = current.current.scheduledTasks.find((item) => item.id === task.id);
         let summary: string | undefined;
         let status: "delivered" | "unknown" = "unknown";
@@ -361,7 +357,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         } else {
           try {
             if (task.target === "session" && current.current.desktopActions.createScheduledRunSession) {
-              const runSessionId = await current.current.desktopActions.createScheduledRunSession({
+              const runSessionId = record.sessionId ?? await current.current.desktopActions.createScheduledRunSession({
                 taskId: task.id,
                 taskTitle: task.title,
                 scheduledAt: record.scheduledAt,
@@ -370,7 +366,10 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
               if (!runSessionId) throw new Error("运行会话创建失败");
               const attached = await store.attachSession(record, runSessionId);
               if (!attached) throw new Error("运行会话关联失败，任务未启动");
-              await projectDelivery(attached);
+              record = attached.hostReserved
+                ? await store.acceptHostReservation(attached) ?? (() => { throw new Error("Host 认领接管失败，任务未启动"); })()
+                : attached;
+              await projectDelivery(record);
               if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
               deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId, task.prompt, {
                 background: true,
@@ -383,7 +382,13 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 ...(task.expertName !== undefined ? { expertName: task.expertName } : {}),
                 ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
               });
+            } else if (record.hostReserved) {
+              record = await store.acceptHostReservation(record)
+                ?? (() => { throw new Error("Host 认领接管失败，任务未启动"); })();
             }
+            current.current.setScheduledTasks((old) => old.map((item) => item.id === record.taskId
+              && (item.lastRunAt ?? -Infinity) < record.scheduledAt
+              ? { ...item, lastRunAt: record.scheduledAt } : item));
             summary = compactRunSummary(await deliver());
             status = "delivered";
           }
