@@ -19,6 +19,7 @@ import type {
   ChatToolCall,
   ChatToolParam,
   Message,
+  SkillUsageRecord,
   TokenUsage,
 } from "../adapters/types";
 import { getModelPricing } from "../adapters/modelCatalog";
@@ -339,6 +340,8 @@ export interface AgentHostTurnOptions {
   modelId: string;
   system?: string;
   knowledgeContext?: KnowledgeContextResult | null;
+  /** 本轮目录可见技能证据；由 buildAgentHostContext 传入。 */
+  skillUsage?: SkillUsageRecord[];
   tools?: ChatToolParam[];
   executeClientToolCall?: (
     call: ChatToolCall,
@@ -540,9 +543,13 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let closed = false;
   const toolSteps: ChatStep[] = [];
   const toolResults: ChatToolCallResult[] = [];
+  const skillUsageMap = new Map<string, SkillUsageRecord>();
+  for (const record of options.skillUsage ?? []) {
+    skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}`, record);
+  }
   const clientToolMetadata = new Map<string, Pick<
     ToolCallOutcome,
-    "artifact" | "path" | "fileDiff"
+    "artifact" | "path" | "fileDiff" | "skillUsage"
   >>();
   const pendingCalls = new Map<string, { name: string; arguments: string }>();
   let resolveTurn!: (result: ChatExecutionResult) => void;
@@ -618,6 +625,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       usage: tokenUsage,
       estimated: !usage.exact,
       costUsd: estimateCostUsd(options.modelId, tokenUsage),
+      ...(skillUsageMap.size ? { skillUsage: [...skillUsageMap.values()] } : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(toolRounds > 0 ? { toolRounds } : {}),
       ...(toolResults.length ? { toolCallResults: toolResults } : {}),
@@ -652,6 +660,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
                 ...(outcome.artifact ? { artifact: outcome.artifact } : {}),
                 ...(outcome.path ? { path: outcome.path } : {}),
                 ...(outcome.fileDiff ? { fileDiff: outcome.fileDiff } : {}),
+                ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
               });
             }
             await respondAgentHostClientToolCall(call.id, {
@@ -696,6 +705,13 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
           const call = pendingCalls.get(event.payload.callId);
           const text = eventMessageText(event);
           const clientMetadata = clientToolMetadata.get(event.payload.callId);
+          if (event.payload.name === "use_skill" && clientMetadata?.skillUsage) {
+            const record = clientMetadata.skillUsage;
+            skillUsageMap.set(
+              `${record.state}:${record.skillId}:${record.contentHash}:${record.failureReason ?? ""}`,
+              record,
+            );
+          }
           toolResults.push({
             id: event.payload.callId,
             name: event.payload.name,
@@ -707,6 +723,9 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             ...(clientMetadata?.fileDiff
               ? { fileDiff: clientMetadata.fileDiff }
               : {}),
+            ...(event.payload.name === "use_skill" && clientMetadata?.skillUsage
+              ? { skillUsage: clientMetadata.skillUsage }
+              : {}),
           });
           const step: ChatStep = {
             type: "tool_call",
@@ -717,6 +736,9 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             ...(clientMetadata?.path ? { path: clientMetadata.path } : {}),
             ...(clientMetadata?.fileDiff
               ? { fileDiff: clientMetadata.fileDiff }
+              : {}),
+            ...(event.payload.name === "use_skill" && clientMetadata?.skillUsage
+              ? { skillUsage: clientMetadata.skillUsage }
               : {}),
           };
           toolSteps.push(step);

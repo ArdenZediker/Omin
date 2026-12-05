@@ -1208,6 +1208,9 @@ export function useChatRuntime({
             artifacts: pendingArtifacts.length ? pendingArtifacts : undefined,
             toolCallResults: finalToolResults?.length ? finalToolResults : undefined,
             steps: finalSteps?.length ? finalSteps : undefined,
+            ...(taskResult.finalResult.skillUsage?.length
+              ? { skillUsage: taskResult.finalResult.skillUsage }
+              : {}),
             ...(turnUsage ? { turnUsage } : {}),
             ...(taskResult.finalResult.agentHost
               ? { agentHost: taskResult.finalResult.agentHost }
@@ -1641,7 +1644,13 @@ export function useChatRuntime({
         signal,
         project: resolvedActiveProject,
       });
-      return { outputText: formatToolCallResult(result), artifact: result?.savedArtifact, path: result?.path, fileDiff: result?.fileDiff };
+      return {
+        outputText: formatToolCallResult(result),
+        artifact: result?.savedArtifact,
+        path: result?.path,
+        fileDiff: result?.fileDiff,
+        skillUsage: result?.skillUsage,
+      };
     },
     [executeTool]
   );

@@ -6,6 +6,7 @@ import { buildOmniSystemPrompt } from "./promptModules";
 import { assembleSkillCatalog, buildEnabledSkillPrompts } from "./skillCatalog";
 import { loadPersonaConfig } from "./storage";
 import type {
+  SkillUsageRecord,
   ChatStep,
   Project,
   ProjectMemoryRecord,
@@ -33,6 +34,7 @@ export interface AgentHostContext {
   system?: string;
   knowledgeContext: KnowledgeContextResult | null;
   steps: ChatStep[];
+  skillUsage: SkillUsageRecord[];
 }
 
 /**
@@ -106,5 +108,6 @@ export async function buildAgentHostContext(
     ...(system ? { system } : {}),
     knowledgeContext,
     steps,
+    skillUsage: skillCatalog.catalogEvidence,
   };
 }
