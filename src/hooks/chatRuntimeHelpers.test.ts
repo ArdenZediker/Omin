@@ -8,6 +8,7 @@ import {
   resolveChatToolAssembly,
   resolveEnabledToolNames,
   stripStructuredOutputBlocks,
+  resolveRunReply,
 } from "./chatRuntimeHelpers";
 import { BUILTIN_TOOL_IDS, DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from "../config/manifests/tools";
 import type { Project } from "../chat/types";
@@ -148,6 +149,33 @@ describe("stripStructuredOutputBlocks", () => {
 
   it("没有结构标签时保持原文", () => {
     expect(stripStructuredOutputBlocks("普通回答")).toBe("普通回答");
+  });
+});
+
+describe("resolveRunReply", () => {
+  it("uses durable tool steps as a valid run even without model prose", () => {
+    const outcome = resolveRunReply({
+      finalResult: {
+        steps: [{ type: "tool_call" }, { type: "artifact" }],
+        toolCallResults: [{ id: "call-1", result: "saved" }],
+      },
+      toolOutput: undefined,
+    }, "");
+    expect(outcome.hasStructuredOutput).toBe(true);
+    expect(outcome.reply).toBe("");
+  });
+
+  it("still reports an empty response when there is no durable evidence", () => {
+    const outcome = resolveRunReply({ finalResult: {} }, "");
+    expect(outcome.hasStructuredOutput).toBe(false);
+    expect(outcome.reply).toBe("");
+  });
+
+  it("prefers final content and falls back to tool output after stripping hidden blocks", () => {
+    expect(resolveRunReply({ finalResult: { content: "回答<omni_memory>[]</omni_memory>" } }, "").reply)
+      .toBe("回答");
+    expect(resolveRunReply({ finalResult: {}, toolOutput: "工具结果" }, "").reply)
+      .toBe("工具结果");
   });
 });
 

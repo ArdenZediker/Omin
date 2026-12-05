@@ -52,7 +52,7 @@ import {
   type PetThoughtSyncResponsePayload,
   createPreviewThrottler,
   createStructuredOutputFilter,
-  stripStructuredOutputBlocks,
+  resolveRunReply,
   safelyEmitPetThoughtEvent,
   safelyEmitPetThoughtEventTo,
   canUseTauriEvents,
@@ -102,26 +102,6 @@ type PendingAgentHostFollowUp = {
   id: string;
   message: Message;
 };
-
-/** 兜底生成 assistant 最终展示文本：优先用模型正式 content，其次流式累积内容，
- * 再次工具输出；若全部为空但收集到 reasoning，则用 reasoning 作为内容并附加提示，
- * 避免模型只思考不答复时 UI 出现空白消息。 */
-function resolveProjectReply(
-  finalContent: string | undefined,
-  streamedReply: string,
-  toolOutput: string | undefined,
-  reasoning: string
-): string {
-  const trimmed = [finalContent, streamedReply, toolOutput]
-    .map((value) => stripStructuredOutputBlocks(value ?? "").trim())
-    .find(Boolean) ?? "";
-  if (trimmed) return trimmed;
-  const trimmedReasoning = reasoning.trim();
-  if (trimmedReasoning) {
-    return `模型已完成思考，但未生成最终答复。可展开上方「深度思考」查看完整思考过程。\n\n---\n\n${trimmedReasoning}`;
-  }
-  return "";
-}
 
 type UseChatRuntimeArgs = {
   activeChatId: string | null;
@@ -1433,16 +1413,10 @@ export function useChatRuntime({
           return;
         }
 
-        const projectReply = resolveProjectReply(taskResult.finalResult?.content, streamedProjectReply, taskResult.toolResult?.outputText, streamedReasoning);
-        // 模型「成功返回」但完全没有产出（无正文 / 无工具结果 / 无思考链）时不能静默通过：
-        // 空回复会作为 assistant 占位留在会话里并落盘，重启后 UI 把它当成仍在流式，
-        // 表现为输入框锁死 + 永远「正在思考」。这里显式报错并回滚，让用户看到真正原因。
-        // 但「只有工具步骤 / 只有产物、没有正文」是合法结果，不能误判。
-        const hasStructuredOutput = Boolean(
-          taskResult.finalResult?.steps?.length ||
-            taskResult.finalResult?.toolCallResults?.length ||
-            taskResult.toolResult?.artifact
-        );
+        const { reply: projectReply, hasStructuredOutput } = resolveRunReply({
+          finalResult: taskResult.finalResult,
+          toolOutput: taskResult.toolResult?.outputText,
+        }, streamedProjectReply);
         if (!projectReply.trim() && !hasStructuredOutput) {
           const emptyMessage = taskResult.error || "模型没有返回任何内容：请检查该模型的接口地址、密钥或额度后重试";
           setError(emptyMessage);
@@ -2026,7 +2000,10 @@ export function useChatRuntime({
           return;
         }
 
-        const projectReply = resolveProjectReply(taskResult.finalResult?.content, streamedProjectReply, taskResult.toolResult?.outputText, streamedReasoning);
+        const { reply: projectReply } = resolveRunReply({
+          finalResult: taskResult.finalResult,
+          toolOutput: taskResult.toolResult?.outputText,
+        }, streamedProjectReply);
         updateStreamPreview(true);
         updateThoughtPreview(true);
         if (isCurrentPetThought(petThoughtId, session.id)) {
@@ -2644,7 +2621,10 @@ export function useChatRuntime({
           return;
         }
 
-        const projectReply = resolveProjectReply(taskResult.finalResult?.content, streamedProjectReply, taskResult.toolResult?.outputText, streamedReasoning);
+        const { reply: projectReply } = resolveRunReply({
+          finalResult: taskResult.finalResult,
+          toolOutput: taskResult.toolResult?.outputText,
+        }, streamedProjectReply);
         const completedConversationMessages = [
           ...conversationMessages,
           ...takePendingAgentHostFollowUps(sessionId),

@@ -308,6 +308,42 @@ export function stripStructuredOutputBlocks(text: string): string {
   return structuredStart < 0 ? text : text.slice(0, structuredStart).trimEnd();
 }
 
+/**
+ * A run with durable tool steps or artifacts is not empty even when the model
+ * returned no prose. Keep the tool output visible instead of reporting an empty
+ * model response, and never clear artifacts that were already persisted.
+ */
+export function resolveRunReply(
+  taskResult: {
+    finalResult?: {
+      content?: string;
+      reasoning?: string;
+      steps?: Array<{ type: string }>;
+      toolCallResults?: unknown[];
+    };
+    toolOutput?: string;
+  },
+  streamedReply: string,
+): { reply: string; hasStructuredOutput: boolean } {
+  const finalResult = taskResult.finalResult;
+  const reply = [finalResult?.content, streamedReply, taskResult.toolOutput]
+    .map((value) => stripStructuredOutputBlocks(value ?? "").trim())
+    .find(Boolean) ?? "";
+  const hasStructuredOutput = Boolean(
+    finalResult?.steps?.length || finalResult?.toolCallResults?.length,
+  );
+  if (!reply && !hasStructuredOutput) {
+    const reasoning = finalResult?.reasoning?.trim();
+    return {
+      reply: reasoning
+        ? `模型已完成思考，但未生成最终答复。可展开上方「深度思考」查看完整思考过程。\n\n---\n\n${reasoning}`
+        : "",
+      hasStructuredOutput,
+    };
+  }
+  return { reply, hasStructuredOutput };
+}
+
 export function canUseTauriEvents() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
