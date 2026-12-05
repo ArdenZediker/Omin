@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../agent-core";
 import type { Message } from "../adapters/types";
 import {
+  projectAgentHostTurnOutline,
   projectAgentHostTurns,
   reconcileAgentHostTurns,
 } from "./agentHostProjection";
@@ -157,5 +158,65 @@ describe("Agent Host transcript projection", () => {
         completedSeq: 20,
       },
     });
+  });
+});
+
+describe("Agent Host turn outline", () => {
+  it("summarizes started turns with load-through seq and settled response only", () => {
+    const outline = projectAgentHostTurnOutline([
+      event({ type: "turn/started", payload: { turn: 2 } }, 1),
+      event({ type: "user/message", payload: {
+        turn: 2, step: 1,
+        message: { id: "u1", role: "user", createdAt: 1, content: [
+          { type: "text", text: "第一段很长的提问  ".repeat(10) },
+        ] },
+      } }, 2),
+      event({ type: "assistant/message", payload: {
+        turn: 2, step: 1,
+        message: { id: "a1", role: "assistant", createdAt: 2, content: [
+          { type: "reasoning", text: "secret reasoning" },
+          { type: "text", text: "完成第二轮" },
+        ] },
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } } }, 4),
+      event({ type: "turn/started", payload: { turn: 3 } }, 5),
+      event({ type: "user/message", payload: {
+        turn: 3, step: 1,
+        message: { id: "u2", role: "user", createdAt: 5, content: [{ type: "text", text: "未完成提问" }] },
+      } }, 6),
+    ]);
+
+    expect(outline).toEqual([
+      {
+        turn: 2,
+        seq: 1,
+        prompt: "第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问 第一段很长的提问…",
+        response: "完成第二轮",
+      },
+      { turn: 3, seq: 5, prompt: "未完成提问", response: "" },
+    ]);
+    expect(JSON.stringify(outline)).not.toContain("secret reasoning");
+  });
+
+  it("uses the latest assistant text in the same turn and excludes tool results", () => {
+    const outline = projectAgentHostTurnOutline([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "c1", name: "read_file", isError: false,
+        message: { id: "t1", role: "tool", createdAt: 1, content: [{ type: "text", text: "secret tool body" }] },
+      } }, 2),
+      event({ type: "assistant/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "a1", role: "assistant", createdAt: 2, content: [{ type: "text", text: "中间草稿" }] },
+      } }, 3),
+      event({ type: "assistant/message", payload: {
+        turn: 1, step: 2,
+        message: { id: "a2", role: "assistant", createdAt: 3, content: [{ type: "text", text: "最终回答" }] },
+      } }, 4),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } }, 5),
+    ]);
+
+    expect(outline).toEqual([{ turn: 1, seq: 1, prompt: "", response: "最终回答" }]);
+    expect(JSON.stringify(outline)).not.toContain("secret tool body");
   });
 });

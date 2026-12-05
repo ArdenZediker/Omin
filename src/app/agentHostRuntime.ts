@@ -34,7 +34,11 @@ import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
 import {
   projectAgentHostTurns,
   reconcileAgentHostTurns,
+  projectAgentHostTurnOutline,
+  type AgentHostTurnOutlineEntry,
 } from "../chat/agentHostProjection";
+
+export type { AgentHostTurnOutlineEntry };
 import { readSqliteBackedJson, saveSqliteBackedValue } from "./sqliteStorage";
 import {
   agentSessionStatus,
@@ -68,6 +72,19 @@ export async function inspectAgentHostRun(omniSessionId: string): Promise<{ host
   return readSessionMap()[omniSessionId]?.hostSessionId === sessionId
     ? { ...snapshot, hostSessionId: sessionId }
     : { hostSessionId: "", events: [], running: false };
+}
+
+/**
+ * Read-only turn outline for long-session navigation. It uses Host inspect, so
+ * an old or crashed session is summarized from durable events without starting
+ * a model turn.
+ */
+export async function readAgentHostTurnOutline(
+  omniSessionId: string,
+): Promise<AgentHostTurnOutlineEntry[]> {
+  const snapshot = await inspectAgentHostRun(omniSessionId);
+  if (!snapshot.hostSessionId) return [];
+  return projectAgentHostTurnOutline(snapshot.events);
 }
 
 export async function cancelAgentHostTurn(omniSessionId: string, reason = "cancelled by user"): Promise<boolean> {

@@ -14,6 +14,7 @@ import {
   Cable,
   Clock,
   Clock3,
+  ListOrdered,
   FolderOpen,
   LayoutTemplate,
   MessageSquare,
@@ -81,6 +82,8 @@ import {
 } from "../app/sqliteStorage";
 import ChatInput from "./ChatInput";
 import ChatMessage from "./ChatMessage";
+import { readAgentHostTurnOutline } from "../app/agentHostRuntime";
+import type { AgentHostTurnOutlineEntry } from "../app/agentHostRuntime";
 import CreateProjectDialog from "./CreateProjectDialog";
 import CreateExpertDialog from "./CreateExpertDialog";
 import OpenWorkspaceMenu from "./OpenWorkspaceMenu";
@@ -124,7 +127,7 @@ type SessionGroup = {
   sessions: ChatSession[];
 };
 
-type SidePanelTab = "history" | "artifacts" | "changes" | "runs";
+type SidePanelTab = "history" | "outline" | "artifacts" | "changes" | "runs";
 
 type ProjectDeleteConfirmState = {
   projectId: string;
@@ -422,6 +425,9 @@ export default function MainChatView({
   );
   const [artifactCount, setArtifactCount] = useState(0);
   const prevArtifactCountRef = useRef(0);
+  const [turnOutline, setTurnOutline] = useState<AgentHostTurnOutlineEntry[]>([]);
+  const [turnOutlineLoading, setTurnOutlineLoading] = useState(false);
+  const [turnOutlineError, setTurnOutlineError] = useState<string | null>(null);
   const [marketplaceFilter, setMarketplaceFilter] = useState<{
     kind: PluginKind;
     category: string;
@@ -518,6 +524,28 @@ export default function MainChatView({
     return () =>
       window.removeEventListener(ARTIFACTS_CHANGED_EVENT, onArtifactsChanged);
   }, [activeProject, activeChatId]);
+
+  // Long-session outline is read-only Host evidence. Load it when the tab is
+  // opened, not on every transcript change, and never mutate the transcript.
+  useEffect(() => {
+    if (!activeChatId || sidePanelTab !== "outline") return;
+    let cancelled = false;
+    setTurnOutlineLoading(true);
+    setTurnOutlineError(null);
+    readAgentHostTurnOutline(activeChatId)
+      .then((entries) => {
+        if (!cancelled) setTurnOutline(entries);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setTurnOutlineError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        if (!cancelled) setTurnOutlineLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatId, sidePanelTab]);
 
   // 点击消息中的产物卡片时：展开右侧边栏并切换到产物 tab，让产物在面板中打开。
   // ArtifactsPanel 自己监听同事件；这里同时保证面板可见。
@@ -2765,7 +2793,70 @@ export default function MainChatView({
             >
               <span>历史提问</span>
             </button>
+            <button
+              type="button"
+              className={`chat-topic-panel__tab ${sidePanelTab === "outline" ? "chat-topic-panel__tab--active" : ""}`}
+              onClick={() => setSidePanelTab("outline")}
+            >
+              <span>轮次大纲</span>
+            </button>
           </div>
+
+          {sidePanelTab === "outline" ? (
+            <div className="chat-topic-panel__section">
+              <div className="chat-topic-panel__section-title">
+                <ListOrdered size={13} strokeWidth={1.8} />
+                <span>Host 轮次大纲</span>
+                <span className="chat-topic-panel__section-count">{turnOutline.length}</span>
+              </div>
+              {turnOutlineLoading ? (
+                <div className="chat-topic-panel__empty">正在读取持久轮次…</div>
+              ) : turnOutlineError ? (
+                <div className="chat-topic-panel__empty">{turnOutlineError}</div>
+              ) : turnOutline.length === 0 ? (
+                <div className="chat-topic-panel__empty">当前会话还没有 Host 轮次</div>
+              ) : (
+                <div className="chat-topic-panel__list">
+                  {turnOutline.map((entry) => {
+                    const messageIndex = messages.findIndex((message) =>
+                      message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
+                    );
+                    const jump = () => {
+                      if (messageIndex < 0) return;
+                      const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
+                      if (!(target instanceof HTMLElement)) return;
+                      target.scrollIntoView({ behavior: "smooth", block: "center" });
+                      target.classList.add("chat-message--pulse-highlight");
+                      window.setTimeout(() => target.classList.remove("chat-message--pulse-highlight"), 1600);
+                    };
+                    return (
+                      <button
+                        key={`${entry.turn}-${entry.seq}`}
+                        type="button"
+                        className="chat-topic-panel__item"
+                        onClick={jump}
+                        disabled={messageIndex < 0}
+                        title={[entry.prompt, entry.response].filter(Boolean).join("\n") || `第 ${entry.turn} 轮`}
+                      >
+                        <span className="chat-topic-panel__item-copy">
+                          <span className="chat-topic-panel__item-title">
+                            #{entry.turn} {truncateQuestionPreview(entry.prompt || `第 ${entry.turn} 轮`, 44)}
+                          </span>
+                          {entry.response ? (
+                            <span className="chat-topic-panel__item-meta">
+                              {truncateQuestionPreview(entry.response, 52)}
+                            </span>
+                          ) : (
+                            <span className="chat-topic-panel__item-meta">未结算</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
 
           {sidePanelTab === "history" &&
             (() => {

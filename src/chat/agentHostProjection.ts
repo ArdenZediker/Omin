@@ -18,6 +18,13 @@ export interface RecoveredAgentHostTurn {
   message: Message;
 }
 
+export type AgentHostTurnOutlineEntry = {
+  turn: number;
+  seq: number;
+  prompt: string;
+  response: string;
+};
+
 interface PendingTurn {
   turn: number;
   model: string;
@@ -273,4 +280,74 @@ export function reconcileAgentHostTurns(
   }
 
   return { messages: next, recoveredTurns };
+}
+
+/** Host turn numbers are user-visible; CJK/ASCII should fit one rail line. */
+const PROMPT_PREVIEW_LIMIT = 80;
+const RESPONSE_PREVIEW_LIMIT = 160;
+
+function boundedPreview(message: AgentMessage, limit: number): string {
+  let text = "";
+  let truncated = false;
+  for (const block of message.content) {
+    if (block.type !== "text" || !block.text) continue;
+    if (text.length >= limit * 2) {
+      truncated = true;
+      break;
+    }
+    const chunk = block.text.length > limit * 2
+      ? block.text.slice(0, limit * 2)
+      : block.text;
+    text += text ? ` ${chunk}` : chunk;
+    if (block.text.length > limit * 2) truncated = true;
+  }
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length > limit) return `${normalized.slice(0, limit).trimEnd()}…`;
+  return truncated ? `${normalized}…` : normalized;
+}
+
+/**
+ * A compact whole-session outline for navigation. Prompts only include the
+ * first message committed by the Host; previews exclude tool results and
+ * reasoning. A response appears only after its turn completes, so unfinished
+ * turns cannot advertise an answer.
+ */
+export function projectAgentHostTurnOutline(
+  events: readonly AgentEvent[],
+): AgentHostTurnOutlineEntry[] {
+  const entries = new Map<number, AgentHostTurnOutlineEntry>();
+  let draft = "";
+  let openTurn: number | null = null;
+
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (event.type === "turn/started") {
+      const turn = event.payload.turn;
+      if (!entries.has(turn)) {
+        entries.set(turn, { turn, seq: event.seq, prompt: "", response: "" });
+      }
+      openTurn = turn;
+      draft = "";
+      continue;
+    }
+    if (openTurn === null) continue;
+    const current = entries.get(openTurn);
+    if (!current) continue;
+    if (event.type === "user/message" && current.prompt === "") {
+      const prompt = boundedPreview(event.payload.message, PROMPT_PREVIEW_LIMIT);
+      if (prompt) current.prompt = prompt;
+      continue;
+    }
+    if (event.type === "assistant/message") {
+      const preview = boundedPreview(event.payload.message, RESPONSE_PREVIEW_LIMIT);
+      if (preview) draft = preview;
+      continue;
+    }
+    if (event.type === "turn/completed") {
+      if (draft) current.response = draft;
+      openTurn = null;
+      draft = "";
+    }
+  }
+
+  return [...entries.values()].sort((left, right) => left.turn - right.turn);
 }
