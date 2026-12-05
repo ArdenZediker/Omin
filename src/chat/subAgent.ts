@@ -264,7 +264,7 @@ export type SubAgentRunContext = {
   /** 父运行的完整工具声明集（专家继承；通用调研 Agent 另按只读白名单过滤） */
   tools: ChatToolParam[];
   /** 父运行的工具执行器（子 Agent 复用同一执行器，写类操作仍走 HITL 确认门） */
-  executeToolCall: (toolCall: ChatToolCall) => Promise<string | ToolCallOutcome>;
+  executeToolCall: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | ToolCallOutcome>;
   /** 按 id 解析专家 manifest（非专家 kind 返回 null）；由运行时注入以隔离 pluginRegistry */
   resolveExpert?: (id: string) => PluginManifest | null;
   /** Optional durable per-expert session runner, used by explicitly selected teams. */

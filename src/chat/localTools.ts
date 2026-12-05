@@ -23,6 +23,7 @@ import {
 } from "./todoWrite";
 import { DEFAULT_MAX_DEPTH, buildOutline, renderOutline } from "./codeOutline";
 import { requestConfirmation as requestToolConfirmation, type ConfirmationScope, type ConfirmationRequest } from "./confirmationGate";
+import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import { scanBashWriteSemantics, findNoGoZoneTarget } from "./bashWriteScan";
 import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
 import { skillContentFingerprint } from "./skillEvidence";
@@ -609,8 +610,12 @@ function numberLines(content: string, startLine?: number): string {
 }
 
 export function createLocalToolRegistry(runtime: LocalToolRuntime) {
-  const requestConfirmation = (request: ConfirmationRequest) =>
-    requestToolConfirmation(request, runtime.confirmationScope);
+  const requestConfirmation = async (request: ConfirmationRequest) => {
+    checkToolDispatch(runtime.confirmationScope?.signal);
+    const approved = await requestToolConfirmation(request, runtime.confirmationScope);
+    checkToolDispatch(runtime.confirmationScope?.signal);
+    return approved;
+  };
   const registry = new ToolRegistry();
 
   const searchSessionsTool = requireTool("search_sessions");
@@ -1208,6 +1213,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           },
         };
       } catch (error) {
+        if (error instanceof ToolNotDispatchedError) throw error;
         return {
           ok: false,
           error: error instanceof Error ? error.message : "专家定义校验失败",
@@ -1262,6 +1268,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           artifact: { type: "expert-team", title: `专家团：${saved.name}（${saved.id}）`, path: null },
         };
       } catch (error) {
+        if (error instanceof ToolNotDispatchedError) throw error;
         return { ok: false, error: error instanceof Error ? error.message : "专家团定义校验失败" };
       }
     },
@@ -2550,6 +2557,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       }
       const effectiveSandboxMode = sandboxResolution.mode;
       const sandboxEnabled = effectiveSandboxMode !== "danger-full-access";
+      const signal = runtime.confirmationScope?.signal;
 
       try {
         let approved = autoApproved || sandboxResolution.escalated;
@@ -2590,6 +2598,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         if (!approved) {
           return { ok: false, error: "已取消：未确认执行本地命令" };
         }
+        checkToolDispatch(signal);
 
         // 持久 shell 会话：按聊天会话隔离（同会话复用同一常驻 bash，cwd/env 跨调用保留）。
         // 只读/工作区写入模式跳过持久会话（PTY 无法注入受限 token），走一次性受限执行。
@@ -2600,6 +2609,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           } catch {
             // 会话不存在时重置失败无妨，后续 exec 会新建
           }
+          if (signal?.aborted) throw new ToolOutcomeUnknownError();
         }
 
         let result: {
@@ -2637,6 +2647,9 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
               input: { sessionId, command, cwd, shellPath, timeoutMs: 120_000 },
             });
           } catch {
+            // Once the first IPC was sent, do not replay a possibly executed
+            // command via the fallback in response to a stop request.
+            if (signal?.aborted) throw new ToolOutcomeUnknownError();
             // 持久会话不可用（未找到 bash / 自定义 Shell 非 bash 族）→ 回落一次性执行。
             result = await invoke<{
               exitCode: number;
@@ -2677,6 +2690,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           ? "（持久 shell 已自动重置：旧会话已失效，本次在全新会话中执行，cwd/环境变量回到初始状态）\n"
           : "";
         if (result.timedOut) {
+          if (signal?.aborted) throw new ToolOutcomeUnknownError();
           const note =
             typeof result.shellReset === "boolean"
               ? '（命令超时，持久会话仍存活；长命令可在末尾加 " &" 转后台，稍后用 echo $! / jobs 查询）'
@@ -2716,6 +2730,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           },
         };
       } catch (error) {
+        if (error instanceof ToolNotDispatchedError || error instanceof ToolOutcomeUnknownError) throw error;
         return {
           ok: false,
           error: error instanceof Error ? error.message : String(error),
@@ -2769,6 +2784,7 @@ export async function executeLocalTool(
     rawObject?: Record<string, unknown> | null;
   },
 ): Promise<ToolExecutionResult | void> {
+  checkToolDispatch(runtime.confirmationScope?.signal);
   const registry = createLocalToolRegistry(runtime);
   const tool = registry.get(command.command);
   if (!tool) {
@@ -2792,6 +2808,7 @@ export async function executeLocalTool(
     return { ok: false, error: `${tool.title}：${argsError}` };
   }
 
+  checkToolDispatch(runtime.confirmationScope?.signal);
   return registry.execute(command, {
     activeChatId: runtime.activeChatId,
     confirmationScope: runtime.confirmationScope,

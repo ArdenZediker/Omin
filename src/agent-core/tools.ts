@@ -21,6 +21,50 @@ export interface ToolExecutionResult {
   concludesTurn?: boolean;
 }
 
+/** Use only at an execution boundary that can prove the tool did not run. */
+export class ToolNotDispatchedError extends Error {
+  constructor() {
+    super("Tool was cancelled before dispatch");
+    this.name = "ToolNotDispatchedError";
+  }
+}
+
+export class ToolOutcomeUnknownError extends Error {
+  constructor(message = "Tool execution outcome could not be confirmed") {
+    super(message);
+    this.name = "ToolOutcomeUnknownError";
+  }
+}
+
+export function checkToolDispatch(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new ToolNotDispatchedError();
+}
+
+/** Abort only while queued; once admitted the executor owns the outcome. */
+export async function waitForToolDispatch(previous: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  checkToolDispatch(signal);
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ToolNotDispatchedError());
+    };
+    const onSettled = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // The ordering barrier releases on failure as well as success.
+    void previous.then(onSettled, onSettled);
+  });
+  checkToolDispatch(signal);
+}
+
 export interface AgentToolDefinition {
   name: string;
   description: string;

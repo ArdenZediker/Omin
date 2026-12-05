@@ -11,6 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { pluginRegistry } from "./registry";
 import type { ChatToolParam } from "../adapters/types";
+import { checkToolDispatch, ToolOutcomeUnknownError } from "../agent-core/tools";
 import type { PluginManifest } from "./types";
 
 export interface McpToolInfo {
@@ -445,7 +446,9 @@ export async function executeMcpToolCall(
   argumentsJson: string,
   allowedConnectorIds?: string[],
   selectedConnectorIds?: string[],
+  signal?: AbortSignal,
 ): Promise<string> {
+  checkToolDispatch(signal);
   const parts = name.split("__");
   if (parts.length < 3 || parts[0] !== "mcp") {
     return `未知的 MCP 工具：${name}`;
@@ -477,6 +480,7 @@ export async function executeMcpToolCall(
       parsed = { raw: argumentsJson };
     }
   }
+  checkToolDispatch(signal);
   try {
     const result = await callMcpTool(serverId, toolName, parsed);
     if (!result.ok) {
@@ -484,6 +488,9 @@ export async function executeMcpToolCall(
     }
     return result.text || "工具执行完成（无输出）";
   } catch (error) {
+    if (signal?.aborted) {
+      throw new ToolOutcomeUnknownError(`MCP 工具「${toolName}」已派发，但停止后没有收到可信结果。`);
+    }
     return `MCP 工具调用出错：${error instanceof Error ? error.message : String(error)}`;
   }
 }

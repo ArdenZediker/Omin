@@ -13,6 +13,7 @@ import type { ChatResponse, ChatToolCall, ChatStep, Message, ModelConfig, Stream
 import { modelRegistry } from "../adapters/registry";
 import { estimatePromptTokens } from "./tokenEstimator";
 import { FirstByteTimeoutError } from "../adapters/http";
+import { ToolOutcomeUnknownError } from "../agent-core/tools";
 import { OpenAIAdapter } from "../adapters/openai";
 import { CLARIFICATION_TOOL, createClarificationHandler, createClarificationStore } from "./clarification";
 
@@ -78,6 +79,31 @@ describe("executeChatTurn", () => {
     } finally {
       controller.abort();
     }
+  });
+
+  it("stops later legacy tool dispatch after an unknown side effect", async () => {
+    setupRegistry();
+    vi.spyOn(modelRegistry, "chatStream").mockResolvedValue({
+      model: "gpt-test",
+      content: "",
+      toolCalls: [
+        { id: "remote-write", name: "mcp__server__write", arguments: "{}" },
+        { id: "next-write", name: "write_file", arguments: "{}" },
+      ],
+    });
+    const executeToolCall = vi.fn(async (call: ChatToolCall) => {
+      if (call.id === "remote-write") throw new ToolOutcomeUnknownError("remote timed out");
+      return "must not dispatch";
+    });
+
+    await expect(executeChatTurn({
+      model: "gpt-test",
+      messages: [{ role: "user", content: "更新远端" }],
+      tools: [{ name: "mcp__server__write" }, { name: "write_file" }],
+      executeToolCall,
+    })).rejects.toBeInstanceOf(ToolOutcomeUnknownError);
+
+    expect(executeToolCall.mock.calls.map(([call]) => call.id)).toEqual(["remote-write"]);
   });
 
   it("有工具调用时，正文延迟到本批工具执行完成后再输出", async () => {

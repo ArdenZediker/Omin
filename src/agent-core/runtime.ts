@@ -28,7 +28,7 @@ import {
   type AgentToolSchema,
   type AgentUsage,
 } from "./types";
-import { AgentToolRegistry, type ToolExecutionResult } from "./tools";
+import { AgentToolRegistry, ToolNotDispatchedError, ToolOutcomeUnknownError, type ToolExecutionResult } from "./tools";
 
 export function fingerprintAgentToolSchemas(schemas: readonly AgentToolSchema[]): string {
   const source = JSON.stringify([...schemas].sort((left, right) => left.name.localeCompare(right.name)));
@@ -757,8 +757,16 @@ export class AgentRuntime {
             );
             hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
             signal.throwIfAborted();
-            stepEnd = { kind: "tools", count: collected.finish.calls.length };
-            if (toolBatch.concluded) turnReason = { kind: "completed" };
+            if (toolBatch.hasUnknownOutcome) {
+              stepEnd = { kind: "failed", code: "TOOL_OUTCOME_UNKNOWN", message: "工具执行结果待核对，未继续派发或重试。" };
+              turnReason = stepEnd;
+            } else if (toolBatch.cancelled) {
+              stepEnd = { kind: "aborted", message: "工具在派发前已取消。" };
+              turnReason = stepEnd;
+            } else {
+              stepEnd = { kind: "tools", count: collected.finish.calls.length };
+              if (toolBatch.concluded) turnReason = { kind: "completed" };
+            }
           }
         } catch (error: unknown) {
           if (signal.aborted) {
@@ -778,7 +786,7 @@ export class AgentRuntime {
         }
 
         await this.completeStep(state.sessionId, turn, step, stepEnd);
-        if (stepEnd.kind === "max-tokens") break;
+        if (stepEnd.kind === "max-tokens" || stepEnd.kind === "failed" || stepEnd.kind === "aborted") break;
         if (
           stepEnd.kind === "completed"
           && state.inbox.nextStep.length === 0
@@ -1039,7 +1047,7 @@ export class AgentRuntime {
     signal: AbortSignal,
     tools: AgentToolRegistry,
     unattended?: boolean,
-  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean }> {
+  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean; cancelled: boolean }> {
     if (isMixedClarificationBatch(calls)) {
       for (const call of calls) {
         signal.throwIfAborted();
@@ -1048,12 +1056,13 @@ export class AgentRuntime {
           content: MIXED_CLARIFICATION_RESULT,
         });
       }
-      return { concluded: false, hasUnknownOutcome: false };
+      return { concluded: false, hasUnknownOutcome: false, cancelled: false };
     }
     let next = 0;
     const dispatchUnattended = unattended === true;
     let concluded = false;
     let hasUnknownOutcome = false;
+    let cancelled = false;
     while (next < calls.length && !signal.aborted) {
       const mode = await tools.executionMode(
         calls[next].name,
@@ -1087,12 +1096,14 @@ export class AgentRuntime {
       );
       concluded ||= groupResult.concluded;
       hasUnknownOutcome ||= groupResult.hasUnknownOutcome;
+      cancelled ||= groupResult.cancelled;
       next += toolGroup.length;
+      if (hasUnknownOutcome || cancelled) break;
     }
     for (const call of calls.slice(next)) {
       await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
     }
-    return { concluded, hasUnknownOutcome };
+    return { concluded, hasUnknownOutcome, cancelled };
   }
 
   private async executeToolGroup(
@@ -1103,7 +1114,7 @@ export class AgentRuntime {
     signal: AbortSignal,
     tools: AgentToolRegistry,
     unattended?: boolean,
-  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean }> {
+  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean; cancelled: boolean }> {
     const results = await Promise.all(calls.map(async (call) => {
       if (signal.aborted) return { kind: "not-dispatched" as const };
       await this.appendToolCall(sessionId, turn, step, call);
@@ -1111,6 +1122,7 @@ export class AgentRuntime {
     }));
     let concluded = false;
     let hasUnknownOutcome = false;
+    let cancelled = false;
     for (let index = 0; index < calls.length; index += 1) {
       const outcome = results[index];
       const call = calls[index];
@@ -1124,14 +1136,15 @@ export class AgentRuntime {
         // A cancelled in-flight tool without a result is not evidence that its
         // side effect stopped. Keep the outcome explicitly unresolved.
         await this.appendToolResult(sessionId, turn, step, call, {
-          content: `已请求停止，「${call.name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
+          content: `${signal.aborted ? "已请求停止；" : ""}「${call.name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
           isError: true,
         }, "unknown-outcome");
       } else {
+        cancelled = true;
         await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
       }
     }
-    return { concluded, hasUnknownOutcome };
+    return { concluded, hasUnknownOutcome, cancelled };
   }
 
   private appendNotDispatchedToolResult(sessionId: string, turn: number, step: number, call: AgentToolCall) {
@@ -1206,6 +1219,8 @@ export class AgentRuntime {
       });
       return { kind: "result", result };
     } catch (error: unknown) {
+      if (error instanceof ToolNotDispatchedError) return { kind: "not-dispatched" };
+      if (error instanceof ToolOutcomeUnknownError) return { kind: "unknown-outcome" };
       if (options.signal.aborted) return { kind: "unknown-outcome" };
       return {
         kind: "result",

@@ -4,7 +4,7 @@ import { projectMessages } from "./message-projection";
 import type { ModelProvider, ModelRequest, ModelStreamEvent } from "./model";
 import { AgentRuntime, fingerprintAgentToolSchemas } from "./runtime";
 import { AgentInbox } from "./inbox";
-import { AgentToolRegistry, type AgentToolDefinition } from "./tools";
+import { AgentToolRegistry, ToolNotDispatchedError, ToolOutcomeUnknownError, waitForToolDispatch, type AgentToolDefinition } from "./tools";
 import { reasoningBlocks, textBlocks } from "./types";
 import { CLARIFICATION_TOOL, createClarificationHandler, createClarificationStore } from "../chat/clarification";
 
@@ -35,6 +35,23 @@ function deferred<T = void>() {
 }
 
 const MODEL = { provider: "test", model: "test-model" };
+
+it("cancels a queued tool without waiting for the active write to finish", async () => {
+  const active = deferred();
+  const controller = new AbortController();
+  const queued = waitForToolDispatch(active.promise, controller.signal);
+  controller.abort();
+  await expect(queued).rejects.toBeInstanceOf(ToolNotDispatchedError);
+
+  // The next waiter still uses the original ordering barrier.
+  let nextAdmitted = false;
+  const next = waitForToolDispatch(active.promise).then(() => { nextAdmitted = true; });
+  await Promise.resolve();
+  expect(nextAdmitted).toBe(false);
+  active.resolve();
+  await next;
+  expect(nextAdmitted).toBe(true);
+});
 
 describe("AgentRuntime", () => {
   it("recovers a prompt claimed before durable step admission after host restart", async () => {
@@ -906,6 +923,77 @@ describe("AgentRuntime", () => {
       { payload: { callId: "write-1", recovery: "not-dispatched" } },
     ]);
     expect(events.find((event) => event.type === "run/settled")).toMatchObject({ payload: { status: "cancelled" } });
+  });
+
+  it("records an execution boundary cancellation receipt as not dispatched", async () => {
+    const store = new InMemorySessionEventStore();
+    const tools = new AgentToolRegistry();
+    const executing = deferred();
+    tools.register({
+      name: "write_file", description: "test write", parameters: {},
+      async execute({ signal }) {
+        executing.resolve();
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new ToolNotDispatchedError()), { once: true });
+        });
+        return { content: "unexpected dispatch" };
+      },
+    });
+    const runtime = new AgentRuntime({
+      store, tools, model: scriptedModel([[{
+        type: "finish", reason: { kind: "tool-calls", calls: [{ id: "write-1", name: "write_file", arguments: "{}" }] },
+      }]]),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const active = runtime.prompt(sessionId, "write", { model: MODEL, run: { runId: "receipt-run", source: "chat" } });
+    await executing.promise;
+    await runtime.cancel(sessionId, { reason: "stop" });
+    await expect(active).resolves.toMatchObject({ reason: { kind: "aborted" } });
+
+    const events = await store.read(sessionId);
+    expect(events.find((event) => event.type === "tool/result")).toMatchObject({
+      payload: { callId: "write-1", recovery: "not-dispatched" },
+    });
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { status: "cancelled" },
+    });
+  });
+
+  it("does not dispatch later tool calls after an unknown outcome", async () => {
+    const store = new InMemorySessionEventStore();
+    const tools = new AgentToolRegistry();
+    const invoked: string[] = [];
+    tools.register({
+      name: "remote_write", description: "remote write", parameters: {},
+      async execute() {
+        invoked.push("remote_write");
+        throw new ToolOutcomeUnknownError("remote receipt lost");
+      },
+    });
+    tools.register({
+      name: "later_write", description: "later write", parameters: {},
+      async execute() { invoked.push("later_write"); return { content: "must not dispatch" }; },
+    });
+    const runtime = new AgentRuntime({
+      store, tools, model: scriptedModel([[{
+        type: "finish", reason: { kind: "tool-calls", calls: [
+          { id: "remote-1", name: "remote_write", arguments: "{}" },
+          { id: "later-1", name: "later_write", arguments: "{}" },
+        ] },
+      }]]),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    await runtime.prompt(sessionId, "update remote state", { model: MODEL, run: { runId: "unknown-run", source: "chat" } });
+
+    const events = await store.read(sessionId);
+    expect(invoked).toEqual(["remote_write"]);
+    expect(events.filter((event) => event.type === "tool/result").map((event) => [event.payload.callId, event.payload.recovery])).toEqual([
+      ["remote-1", "unknown-outcome"],
+      ["later-1", "not-dispatched"],
+    ]);
+    expect(events.find((event) => event.type === "run/settled")).toMatchObject({
+      payload: { runId: "unknown-run", status: "outcome_unknown" },
+    });
   });
 
   it("restores claimed prompts to the front after a model failure", async () => {

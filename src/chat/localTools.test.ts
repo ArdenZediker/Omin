@@ -7,6 +7,7 @@ import { extractToolCallArgs, extractToolCallArgsDetailed } from "../hooks/chatR
 import { pluginRegistry } from "../plugins/registry";
 import { expertTeamRegistry } from "../plugins/expertTeams";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
+import { ToolNotDispatchedError } from "../agent-core/tools";
 
 const mockedInvoke = vi.hoisted(() => vi.fn());
 
@@ -1363,6 +1364,25 @@ describe("/write_file /edit_file（文件修改工具）", () => {
     });
 
     expect(result?.ok).toBe(false);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it("审批期间停止时明确回执未派发且不写盘", async () => {
+    const { requestConfirmation } = await import("./confirmationGate");
+    const controller = new AbortController();
+    vi.mocked(requestConfirmation).mockImplementationOnce(async () => {
+      controller.abort("stop");
+      return false;
+    });
+    const runtime = createRuntime({
+      activeProject: createProject({ workspacePath: "D:/ws" }),
+      confirmationScope: { sessionId: "session-1", workspacePath: "D:/ws", signal: controller.signal },
+    });
+
+    await expect(executeLocalTool(runtime, {
+      command: "/write_file",
+      args: JSON.stringify({ path: "D:/other/notes.md", content: "must not write" }),
+    })).rejects.toBeInstanceOf(ToolNotDispatchedError);
     expect(mockedInvoke).not.toHaveBeenCalled();
   });
 

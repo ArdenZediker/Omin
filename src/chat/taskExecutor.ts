@@ -132,7 +132,7 @@ export async function executeTask(options: {
   /** function calling：工具声明（透传给 executeChatTurn） */
   tools?: ChatToolParam[];
   /** 执行一次模型发起的工具调用（透传给 executeChatTurn） */
-  executeToolCall?: (toolCall: ChatToolCall) => Promise<string | import("./engine").ToolCallOutcome>;
+  executeToolCall?: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | import("./engine").ToolCallOutcome>;
   /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤）；透传给 executeChatTurn */
   enabledSkillIds?: string[];
   /**
@@ -222,7 +222,7 @@ export async function executeTask(options: {
                 system: hostContext.system,
                 knowledgeContext: hostContext.knowledgeContext,
                 tools: options.tools,
-                executeClientToolCall: options.executeToolCall,
+                executeClientToolCall: (call, context) => options.executeToolCall!(call, context.signal),
                 signal,
                 runIdentity: agentHost.runIdentity ?? { runId: plan.taskId, source: "chat" },
                 onChunk: onModelChunk,
@@ -364,7 +364,7 @@ export async function executeInputTask(options: {
   /** function calling：工具声明（透传给 executeTask） */
   tools?: ChatToolParam[];
   /** 执行一次模型发起的工具调用（透传给 executeTask） */
-  executeToolCall?: (toolCall: ChatToolCall) => Promise<string | import("./engine").ToolCallOutcome>;
+  executeToolCall?: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | import("./engine").ToolCallOutcome>;
   /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤）；透传给 executeTask */
   enabledSkillIds?: string[];
   agentHost?: {

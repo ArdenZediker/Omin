@@ -191,7 +191,7 @@ export function createClarificationHandler(
 ) {
   let batches = 0;
   let declined = false;
-  return async (call: ChatToolCall): Promise<string> => {
+  return async (call: ChatToolCall, callSignal?: AbortSignal): Promise<string> => {
     const run = getRun();
     if (!run) return JSON.stringify({ status: "unavailable", instruction: NOT_ANSWERS });
     if (declined || batches >= MAX_BATCHES_PER_TURN) {
@@ -205,7 +205,7 @@ export function createClarificationHandler(
     }
     batches++;
     const { signal, ...identity } = run;
-    const result = await store.request({ ...identity, callId: call.id, questions }, signal);
+    const result = await store.request({ ...identity, callId: call.id, questions }, callSignal ?? signal);
     if (!("answers" in result)) declined = true;
     return JSON.stringify(result);
   };

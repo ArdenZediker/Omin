@@ -4,6 +4,7 @@ import type { ResolvedLocalSlashCommand } from "./skills";
 import type { ArtifactSpec } from "./artifacts";
 import type { FileDiff } from "./fileDiff";
 import { requestConfirmation, type ConfirmationRequest, type ConfirmationScope } from "./confirmationGate";
+import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 
 export type ToolExecutionCommand = Pick<ResolvedLocalSlashCommand, "command" | "args">;
 
@@ -73,11 +74,24 @@ export class ToolRegistry {
       if (request) {
         const approved = await requestConfirmation({ ...request, source: tool.id }, context.confirmationScope);
         if (!approved) {
+          checkToolDispatch(context.confirmationScope?.signal);
           return { ok: false, error: `用户取消了本次「${tool.title}」操作，未执行任何改动。` };
         }
       }
     }
-    context.confirmationScope?.signal?.throwIfAborted();
-    return tool.execute(command, context);
+    checkToolDispatch(context.confirmationScope?.signal);
+    try {
+      const result = await tool.execute(command, context);
+      if (context.confirmationScope?.signal?.aborted && result?.ok !== true) {
+        throw new ToolOutcomeUnknownError(`工具「${tool.title}」在停止请求期间结束，但没有可确认的完整结果。`);
+      }
+      return result;
+    } catch (error: unknown) {
+      if (error instanceof ToolNotDispatchedError) throw error;
+      if (context.confirmationScope?.signal?.aborted) {
+        throw new ToolOutcomeUnknownError(`工具「${tool.title}」已派发，但停止后没有收到可信结果。`);
+      }
+      throw error;
+    }
   }
 }

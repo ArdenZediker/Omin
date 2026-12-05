@@ -1,4 +1,5 @@
 import type { ChatToolParam } from "../adapters/types";
+import { checkToolDispatch } from "../agent-core/tools";
 import { requestPlanReview, type ConfirmationScope } from "./confirmationGate";
 
 export const SUBMIT_PLAN_FOR_APPROVAL = "submit_plan_for_approval";
@@ -59,15 +60,17 @@ export function createPlanApprovalRun(active: boolean, getScope: () => Confirmat
 
   return {
     assertToolAllowed(name: string) {
-      getScope().signal?.throwIfAborted();
+      checkToolDispatch(getScope().signal);
       if (closed) throw new Error("当前运行已结束");
       if (active && name !== SUBMIT_PLAN_FOR_APPROVAL && approvedVersion !== version && !isPlanReadOnlyTool(name)) {
         throw new Error("计划尚未批准；请仅使用只读工具并提交计划审阅。未执行此工具。");
       }
     },
-    async submit(argumentsText: string): Promise<string> {
-      const scope = getScope();
-      scope.signal?.throwIfAborted();
+    async submit(argumentsText: string, callSignal?: AbortSignal): Promise<string> {
+      const currentScope = getScope();
+      checkToolDispatch(currentScope.signal);
+      const scope = callSignal ? { ...currentScope, signal: callSignal } : currentScope;
+      checkToolDispatch(scope.signal);
       if (!active || closed || !scope.sessionId || scope.unattended) throw new Error("当前运行不能提交计划审阅");
       const plan = parsePlanForApproval(argumentsText);
       const submittedVersion = ++version;
@@ -81,7 +84,8 @@ export function createPlanApprovalRun(active: boolean, getScope: () => Confirmat
         warning: "批准只适用于本次运行。需要单独确认的操作仍会询问。",
         plan,
       }, scope);
-      scope.signal?.throwIfAborted();
+      checkToolDispatch(scope.signal);
+      checkToolDispatch(currentScope.signal);
       if (closed || version !== submittedVersion || scope.sessionId !== getScope().sessionId) {
         return "此版本已失效；不得执行。";
       }

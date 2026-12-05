@@ -24,6 +24,7 @@ import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { settleInterruptedSteps } from "../chat/stepSettlement";
 import { createTurnUsage } from "../chat/turnUsage";
 import { executeLocalTool } from "../chat/localTools";
+import { checkToolDispatch, waitForToolDispatch } from "../agent-core/tools";
 import { createExpertSessionBinding } from "../chat/expertSession";
 import { pluginRegistry } from "../plugins/registry";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
@@ -579,12 +580,13 @@ export function useChatRuntime({
           ...(options.expertTeamId ? { expertTeamId: options.expertTeamId } : {}),
           ...(options.expertTeamName ? { expertTeamName: options.expertTeamName } : {}),
         },
-        executeClientToolCall: async (call) => {
+        executeClientToolCall: async (call, { signal }) => {
+          signal.throwIfAborted();
           if (!allowedTools.has(call.name) || call.name === "agent") {
             throw new Error("后台子 Agent 无权调用此工具。");
           }
           if (call.name.startsWith("mcp__")) {
-            return executeMcpToolCall(call.name, call.arguments, options.project?.allowedConnectorIds);
+            return executeMcpToolCall(call.name, call.arguments, options.project?.allowedConnectorIds, undefined, signal);
           }
           const { args, rawObject } = extractToolCallArgsDetailed(call.arguments);
           const result = await executeLocalTool({
@@ -593,7 +595,7 @@ export function useChatRuntime({
             confirmationScope: {
               sessionId: childSessionId,
               workspacePath: options.cwd,
-              signal: childAbortController.signal,
+              signal,
             },
             getChatSessionById,
             searchChatSessions,
@@ -1355,8 +1357,8 @@ export function useChatRuntime({
           onToolStep: handleToolStep,
         };
         const turnSubAgentContext = subAgentContextRef.current;
-        turnSubAgentContext.executeToolCall = (toolCall) =>
-          executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope);
+        turnSubAgentContext.executeToolCall = (toolCall, callSignal) =>
+          executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope, callSignal);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
         if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
@@ -1387,8 +1389,8 @@ export function useChatRuntime({
           enabledToolDescriptions: resolvedToolDescriptions,
           knowledgeCollectionId,
           tools: [...runTools, ...(canAsk ? [CLARIFICATION_TOOL] : []), ...(builtin?.planMode ? [PLAN_APPROVAL_TOOL] : [])],
-          executeToolCall: (toolCall) => toolCall.name === CLARIFICATION_TOOL_NAME
-            ? ask(toolCall) : turnSubAgentContext.executeToolCall(toolCall),
+          executeToolCall: (toolCall, callSignal) => toolCall.name === CLARIFICATION_TOOL_NAME
+            ? ask(toolCall, callSignal) : turnSubAgentContext.executeToolCall(toolCall, callSignal),
           onChunk: (chunk) => {
             if (!isCurrentSessionRun(sessionId, runId, abortController)) {
               return;
@@ -1637,12 +1639,14 @@ export function useChatRuntime({
       sessionId?: string | null,
       signal?: AbortSignal,
       toolRunScope?: ToolRunScope,
+      callSignal?: AbortSignal,
     ): Promise<string | ToolCallOutcome> => {
+      checkToolDispatch(callSignal);
       if (toolCall.name === SUBMIT_PLAN_FOR_APPROVAL) {
         if (!toolRunScope?.plan) throw new Error("计划审批工具只能在计划运行上下文中使用");
-        return toolRunScope.plan.submit(toolCall.arguments ?? "");
+        return toolRunScope.plan.submit(toolCall.arguments ?? "", callSignal);
       }
-      toolRunScope?.signal?.throwIfAborted();
+      (callSignal ?? toolRunScope?.signal ?? signal)?.throwIfAborted();
       toolRunScope?.plan?.assertToolAllowed(toolCall.name);
       if (toolCall.name === CLARIFICATION_TOOL_NAME) {
         throw new Error("当前执行环境不支持交互式追问，请报告无法自行确定的信息。");
@@ -1653,11 +1657,11 @@ export function useChatRuntime({
         if (!context) {
           return "子 Agent 不可用：当前没有正在运行的对话任务上下文";
         }
-        return runSubAgent({ args: toolCall.arguments, context });
+        return runSubAgent({ args: toolCall.arguments, context: callSignal ? { ...context, signal: callSignal } : context });
       }
       // MCP 连接器工具：mcp__{serverId}__{toolName}
       if (toolCall.name.startsWith("mcp__")) {
-        return executeMcpToolCall(toolCall.name, toolCall.arguments, allowedConnectorIds, selectedConnectorIds);
+        return executeMcpToolCall(toolCall.name, toolCall.arguments, allowedConnectorIds, selectedConnectorIds, callSignal ?? toolRunScope?.signal ?? signal);
       }
       // 校验用未经变换的原始对象：args 在上游被有意拆过（单字段拆成裸值、manifest 拆包），
       // 拿它比对 schema 会误判；执行仍用 args，行为完全不变。
@@ -1666,11 +1670,13 @@ export function useChatRuntime({
         command: toolCallNameToCommand(toolCall.name),
         args,
         rawObject,
-      }, allowedSkillIds, toolRunScope ?? {
+      }, allowedSkillIds, {
+        ...(toolRunScope ?? {
         sessionId: sessionId ?? activeChatIdRef.current,
         workspacePath: workspacePathResolverRef.current(sessionId ?? activeChatIdRef.current),
-        signal,
         project: resolvedActiveProject,
+        }),
+        signal: callSignal ?? toolRunScope?.signal ?? signal,
       });
       return {
         outputText: formatToolCallResult(result),
@@ -1713,10 +1719,14 @@ export function useChatRuntime({
       selectedConnectorIds?: string[],
       toolRunScope?: ToolRunScope,
     ) =>
-      async (toolCall: ChatToolCall): Promise<string | ToolCallOutcome> => {
+      async (toolCall: ChatToolCall, callSignal?: AbortSignal): Promise<string | ToolCallOutcome> => {
+        checkToolDispatch(callSignal);
         const command = toolCallNameToCommand(toolCall.name);
         const currentSessionId = typeof sessionId === "function" ? sessionId() : sessionId;
-        toolRunScope?.plan?.assertToolAllowed(toolCall.name);
+        const scopedToolRun = toolRunScope
+          ? { ...toolRunScope, signal: callSignal ?? toolRunScope.signal }
+          : undefined;
+        scopedToolRun?.plan?.assertToolAllowed(toolCall.name);
         if (WRITE_TOOL_IDS.has(command)) {
           const wsKey = workspacePath || "__no_project__";
           const liveTaskId = currentTaskIdRef.current.get(currentSessionId ?? "") ?? taskId ?? wsKey;
@@ -1736,24 +1746,33 @@ export function useChatRuntime({
               warning:
                 "两个任务同时写同一工作区会互相覆盖文件。确认后本任务仍可写入；取消则本次写操作被跳过。",
               confirmLabel: "仍要写入",
-            }, toolRunScope);
+            }, scopedToolRun);
             if (!approved) {
+              checkToolDispatch(callSignal ?? scopedToolRun?.signal);
               throw new Error("已取消：检测到并发任务写入同一工作区");
             }
           }
-          workspaceWriteOwnerRef.current.set(wsKey, liveTaskId);
           const prev = workspaceWriteQueueRef.current.get(wsKey) ?? Promise.resolve();
-          const run = prev
-            .then(() => executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, toolRunScope?.signal, toolRunScope))
-            .finally(() => {
+          const run = waitForToolDispatch(prev, callSignal ?? scopedToolRun?.signal)
+            .then(() => {
+              checkToolDispatch(callSignal ?? scopedToolRun?.signal);
+              workspaceWriteOwnerRef.current.set(wsKey, liveTaskId);
+              return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
+            });
+          // A stopped queued call can report immediately, but it cannot let
+          // the next call bypass the write that is still in progress.
+          const tail = Promise.allSettled([prev, run]).then(() => {
+            if (workspaceWriteQueueRef.current.get(wsKey) === tail) {
+              workspaceWriteQueueRef.current.delete(wsKey);
               if (workspaceWriteOwnerRef.current.get(wsKey) === liveTaskId) {
                 workspaceWriteOwnerRef.current.delete(wsKey);
               }
-            });
-          workspaceWriteQueueRef.current.set(wsKey, run);
+            }
+          });
+          workspaceWriteQueueRef.current.set(wsKey, tail);
           return run;
         }
-        return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, toolRunScope?.signal, toolRunScope);
+        return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
       },
     [executeToolCall, requestConfirmation]
   );
@@ -1884,11 +1903,11 @@ export function useChatRuntime({
           appendLastProjectStep(session.id, step);
         };
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
-        const executeRunToolCall = (toolCall: ChatToolCall, context?: SubAgentRunContext) => {
+        const executeRunToolCall = (toolCall: ChatToolCall, context?: SubAgentRunContext, callSignal?: AbortSignal) => {
           if (options?.scheduledTaskRun && toolCall.name === "save_scheduled_task") {
             throw new Error("这是一轮已存在定时任务的运行，不能在运行过程中再创建或修改定时任务。");
           }
-          return makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, enabledSkillIds, context, selectedConnectorIds, toolScope)(toolCall);
+          return makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, enabledSkillIds, context, selectedConnectorIds, toolScope)(toolCall, callSignal);
         };
         subAgentContextRef.current = {
           model: resolvedModelId,
@@ -1959,7 +1978,7 @@ export function useChatRuntime({
           onToolStep: handleToolStep,
           executeTool: (command) => executeTool(command, enabledSkillIds, toolScope),
           tools: [...runTools, ...(builtin.planMode ? [PLAN_APPROVAL_TOOL] : [])],
-          executeToolCall: (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext),
+          executeToolCall: (toolCall, callSignal) => executeRunToolCall(toolCall, turnSubAgentContext, callSignal),
           enabledSkillIds,
           agentHost: ENABLE_AGENT_HOST_TURNS ? {
             omniSessionId: session.id,
@@ -2509,9 +2528,12 @@ export function useChatRuntime({
                 modelId: model,
                 system: systemPrompt,
                 tools,
-                executeClientToolCall: (toolCall) => toolCall.name === "agent"
-                  ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前成员任务内完成并汇报。")
-                  : teamSubAgentContext.executeToolCall(toolCall),
+                executeClientToolCall: (toolCall, { signal }) => {
+                  signal.throwIfAborted();
+                  return toolCall.name === "agent"
+                    ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前成员任务内完成并汇报。")
+                    : teamSubAgentContext.executeToolCall(toolCall, signal);
+                },
                 signal,
                 onToolStep,
               });
@@ -2597,7 +2619,7 @@ export function useChatRuntime({
           onToolStep: handleToolStep,
           executeTool: (command) => executeTool(command, undefined, toolScope),
           tools: [...runTools, ...(canAsk ? [CLARIFICATION_TOOL] : []), ...(planning ? [PLAN_APPROVAL_TOOL] : [])],
-          executeToolCall: (toolCall) => toolCall.name === CLARIFICATION_TOOL_NAME ? ask(toolCall) : runTool(toolCall),
+          executeToolCall: (toolCall, signal) => toolCall.name === CLARIFICATION_TOOL_NAME ? ask(toolCall, signal) : runTool(toolCall, signal),
           enabledSkillIds: activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
           agentHost: agentHostOptions && {
             ...agentHostOptions,

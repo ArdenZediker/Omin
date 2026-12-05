@@ -1,4 +1,5 @@
 import { modelRegistry } from "../adapters/registry";
+import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import { getToolManifestById } from "../config/manifests/tools";
 import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "./clarificationProtocol";
 import type {
@@ -114,6 +115,11 @@ export interface ToolCallOutcome {
   /** use_skill 工具回传的技能证据；目录可见不算加载成功。 */
   skillUsage?: SkillUsageRecord;
 }
+
+type SettledChatToolOutcome = Omit<ToolCallOutcome, "outputText"> & {
+  text: string;
+  recovery?: ChatToolCallResult["recovery"];
+};
 
 /** 上下文窗口占用超过该比例触发历史压缩 */
 const CONTEXT_BUDGET_RATIO = 0.75;
@@ -866,13 +872,25 @@ async function runToolLoop(options: {
     // 写类/shell/子 Agent 独占执行、与其余调用串行），结果顺序与 tool_calls 一致。
     const executionChunks = partitionToolCallsForExecution(response.toolCalls, isConcurrencySafeTool);
     const mixedClarification = isMixedClarificationBatch(response.toolCalls);
-    const outcomes = new Array<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number; skillUsage?: SkillUsageRecord }>(response.toolCalls.length);
+    const outcomes = new Array<SettledChatToolOutcome>(response.toolCalls.length);
     let chunkCursor = 0;
+    let stopDispatch = false;
     for (const chunk of executionChunks) {
+      if (stopDispatch || signal?.aborted) {
+        chunk.forEach((toolCall, index) => {
+          outcomes[chunkCursor + index] = {
+            text: `执行中断，「${toolCall.name}」尚未派发；没有自动补跑。`,
+            recovery: "not-dispatched",
+          };
+        });
+        chunkCursor += chunk.length;
+        stopDispatch = true;
+        continue;
+      }
       const settled = await Promise.all(
-        chunk.map(async (toolCall): Promise<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number; skillUsage?: SkillUsageRecord }> => {
+        chunk.map(async (toolCall): Promise<SettledChatToolOutcome> => {
           try {
-            signal?.throwIfAborted();
+            if (signal?.aborted) throw new ToolNotDispatchedError();
             if (mixedClarification) return { text: MIXED_CLARIFICATION_RESULT };
             const raw = await executeToolCall(toolCall);
             if (typeof raw === "string") {
@@ -888,16 +906,22 @@ async function runToolLoop(options: {
             skillUsage: raw.skillUsage,
           };
           } catch (error) {
+            if (error instanceof ToolNotDispatchedError) {
+              return { text: `执行中断，「${toolCall.name}」尚未派发；没有自动补跑。`, recovery: "not-dispatched" };
+            }
+            if (error instanceof ToolOutcomeUnknownError || signal?.aborted) {
+              return { text: `「${toolCall.name}」的执行结果未知，需要人工核对；没有自动重试。`, recovery: "unknown-outcome" };
+            }
             return { text: `工具执行失败：${error instanceof Error ? error.message : String(error)}` };
           }
         })
       );
       settled.forEach((outcome, index) => {
         outcomes[chunkCursor + index] = outcome;
+        if (outcome.recovery) stopDispatch = true;
       });
       chunkCursor += chunk.length;
     }
-    signal?.throwIfAborted();
     // 工具内部产生的额外模型用量（子 Agent 委派）并入父循环统计：
     // token 直接累加；estimated 标记污染 allReal（会话统计的「估算」徽标随之点亮）。
     for (const outcome of outcomes) {
@@ -915,7 +939,7 @@ async function runToolLoop(options: {
     response.toolCalls.forEach((toolCall, index) => {
       const outcome = outcomes[index];
       const result = outcome.text;
-      const isError = result.startsWith("工具执行失败");
+      const isError = Boolean(outcome.recovery) || result.startsWith("工具执行失败");
       const stepRecord: ChatToolCallResult = {
         id: toolCall.id,
         name: toolCall.name,
@@ -926,11 +950,13 @@ async function runToolLoop(options: {
         path: outcome.path,
         fileDiff: outcome.fileDiff,
         ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
+        ...(outcome.recovery ? { recovery: outcome.recovery } : {}),
       };
       allToolCallResults.push(stepRecord);
       // steps 流：本轮工具调用按执行顺序追加
       const step: ChatStep = {
         type: "tool_call",
+        ...(outcome.recovery ? { id: toolCall.id } : {}),
         name: toolCall.name,
         arguments: toolCall.arguments,
         result,
@@ -938,6 +964,7 @@ async function runToolLoop(options: {
         path: outcome.path,
         fileDiff: outcome.fileDiff,
         ...(outcome.skillUsage ? { skillUsage: outcome.skillUsage } : {}),
+        ...(outcome.recovery ? { recovery: outcome.recovery } : {}),
       };
       steps.push(step);
       // 实时上屏：每完成一个工具调用立刻通知 UI（WorkBuddy 式「边执行边看到步骤」体验）
@@ -968,6 +995,13 @@ async function runToolLoop(options: {
       toolCallName: toolCall.name,
     }));
     workingMessages = [...workingMessages, assistantMsg, ...toolMessages];
+    signal?.throwIfAborted();
+    if (stopDispatch) {
+      if (outcomes.some((outcome) => outcome.recovery === "unknown-outcome")) {
+        throw new ToolOutcomeUnknownError("工具执行结果未知，已停止本轮后续派发；请核对副作用后再继续。");
+      }
+      throw new DOMException("工具在派发前已取消。", "AbortError");
+    }
 
     // 步间压力预检（改造4 触发双保险·二）：工具结果回填后上下文可能再次超预算。
     // 1) **先过会话级预算门**（shouldPruneToolResults）：没接近超窗就不剪——既避免「压缩」步骤

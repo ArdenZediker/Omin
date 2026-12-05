@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { ToolNotDispatchedError } from "../agent-core/tools";
 import {
   getPendingConfirmation,
   resolveConfirmation,
@@ -67,6 +68,24 @@ describe("plan approval execution gate", () => {
     await expect(revised).resolves.toContain("未获批准");
     expect(() => run.assertToolAllowed("run_tests")).toThrow("计划尚未批准");
     unsubscribe();
+  });
+
+  it("withdraws the review when only the delegated call is stopped", async () => {
+    const unsubscribe = subscribeConfirmation(() => undefined);
+    try {
+      const run = createRun();
+      const callController = new AbortController();
+      const approval = run.submit(JSON.stringify({ plan: planText }), callController.signal);
+      const requestId = getPendingConfirmation()?.id;
+      expect(requestId).toBeTruthy();
+      callController.abort();
+      await expect(approval).rejects.toBeInstanceOf(ToolNotDispatchedError);
+      expect(getPendingConfirmation()).toBeNull();
+      resolveConfirmation(requestId!, true);
+      expect(() => run.assertToolAllowed("write_file")).toThrow("计划尚未批准");
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("closes the gate when the run ends and rejects unattended approval", async () => {
