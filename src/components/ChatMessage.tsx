@@ -17,6 +17,7 @@ import { BUILTIN_SLASH_COMMANDS } from "../chat/builtinCommands";
 import KnowledgeSourceCard from "./knowledge/KnowledgeSourceCard";
 import { renderMarkdown } from "../app/renderMarkdown";
 import { stripStructuredOutputBlocks } from "../hooks/chatRuntimeHelpers";
+import { formatCompactionTrace, type CompactionTrace } from "../chat/compactionTrace";
 import { getToolActionMeta, isFileProducingTool, getFileBadgeLabel, extractToolFilePath, type ChangeEntry } from "../chat/toolActionMap";
 import { countIncompleteToolSteps, isResolvedAsSuccess } from "../chat/stepSettlement";
 import { ExecutionTimeline, formatToolArgs, formatToolResult } from "./ExecutionTimeline";
@@ -511,6 +512,7 @@ export default function ChatMessage({
           <div className={isStreaming && visibleProjectContent.trim() ? "cursor-blink" : ""}>
             {renderMarkdown(visibleProjectContent)}
           </div>
+          <CompactionTraceList traces={message.compactionTraces} />
           {knowledgeSources.length || documentInventory ? (
             <section className="message-knowledge-sources">
               <details className="message-knowledge-sources__disclosure">
@@ -629,6 +631,30 @@ function MessageActionButton({ label, onClick, children }: { label: string; onCl
       <span className="sr-only">{label}</span>
       <span className="h-4 w-4">{children}</span>
     </button>
+  );
+}
+
+function CompactionTraceList({ traces }: { traces?: CompactionTrace[] }) {
+  if (!traces?.length) return null;
+  return (
+    <details className="message-compaction-trace">
+      <summary className="message-compaction-trace__summary">
+        <span>上下文压缩记录</span>
+        <span className="message-compaction-trace__count">{traces.length}</span>
+      </summary>
+      <ul className="message-compaction-trace__list">
+        {traces.map((trace) => (
+          <li key={trace.id} title={trace.summaryFingerprint ? `摘要指纹：${trace.summaryFingerprint}` : undefined}>
+            <span className="message-compaction-trace__time">
+              {new Date(trace.at).toLocaleTimeString()}
+            </span>
+            <span className="message-compaction-trace__detail">
+              {formatCompactionTrace(trace)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

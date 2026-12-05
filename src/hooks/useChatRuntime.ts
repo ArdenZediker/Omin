@@ -1211,6 +1211,9 @@ export function useChatRuntime({
             ...(taskResult.finalResult.skillUsage?.length
               ? { skillUsage: taskResult.finalResult.skillUsage }
               : {}),
+            ...(taskResult.finalResult.compactionTraces?.length
+              ? { compactionTraces: taskResult.finalResult.compactionTraces }
+              : {}),
             ...(turnUsage ? { turnUsage } : {}),
             ...(taskResult.finalResult.agentHost
               ? { agentHost: taskResult.finalResult.agentHost }

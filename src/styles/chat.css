@@ -6255,6 +6255,51 @@
   color: color-mix(in srgb, #dc5050 76%, var(--omni-message-muted, #646a73));
 }
 
+/* 上下文压缩轨迹：只暴露可核对的事实，不展开被压缩正文。 */
+.message-compaction-trace {
+  margin: 6px 0 10px;
+  border-top: 1px dashed color-mix(in srgb, var(--omni-panel-border, #e5e7eb) 72%, transparent);
+  padding-top: 6px;
+}
+
+.message-compaction-trace__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--omni-message-muted, #646a73);
+}
+
+.message-compaction-trace__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--omni-accent, #2563eb) 12%, transparent);
+  font-size: 11px;
+}
+
+.message-compaction-trace__list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.message-compaction-trace__time {
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--omni-message-muted, #646a73);
+}
+
+.message-compaction-trace__detail {
+  color: var(--omni-message-muted, #646a73);
+}
+
 /* ===== WorkBuddy 式深度思考时间线（ExecutionTimeline） ===== */
 .exec-timeline {
   position: relative;
