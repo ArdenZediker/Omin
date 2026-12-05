@@ -27,6 +27,21 @@ describe("ExecutionTimeline（共享组件）", () => {
     expect(screen.getByText("报告.docx")).toBeTruthy();
   });
 
+  it("shows retry reason, wait, completion, and an accessible live retry state", () => {
+    const { container, rerender } = render(<ExecutionTimeline isStreaming steps={[
+      { type: "model_retry", id: "retry-1", attempt: 1, delayMs: 1_500, reason: "rate-limited", phase: "scheduled" },
+    ]} />);
+    expect(screen.getByText("第 1 次模型重试")).toBeTruthy();
+    expect(screen.getByText("服务限流 · 等待 2 秒后重试")).toBeTruthy();
+    expect(screen.getByRole("status")).toBeTruthy();
+
+    rerender(<ExecutionTimeline steps={[
+      { type: "model_retry", id: "retry-1", attempt: 1, delayMs: 1_500, reason: "rate-limited", phase: "completed" },
+    ]} />);
+    expect(screen.getByText("服务限流 · 重试成功 · 退避设为 2 秒")).toBeTruthy();
+    expect(container.querySelector(".exec-retry__icon--spin")).toBeNull();
+  });
+
   it("无 steps 时回退到 legacy reasoning + toolCallResults 渲染", () => {
     const { container } = render(
       <ExecutionTimeline

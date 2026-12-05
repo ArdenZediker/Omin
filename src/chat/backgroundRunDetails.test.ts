@@ -19,6 +19,19 @@ function event<T extends AgentEvent["type"]>(type: T, at: number, payload: Extra
 }
 
 describe("projectBackgroundRunDetail", () => {
+  it("counts unique model retries and failures only for the dispatch turn", () => {
+    const retry = { turn: 1, step: 1, attempt: 1, delayMs: 1_000, reason: "server-error" as const };
+    const events = [
+      event("turn/started", 1_000, { turn: 1 }),
+      event("model/retry", 1_100, { ...retry, phase: "scheduled" }),
+      event("model/retry", 2_100, { ...retry, phase: "started" }),
+      event("model/retry", 2_200, { ...retry, phase: "failed" }),
+      event("model/retry", 2_300, { ...retry, step: 2, phase: "completed" }),
+      event("turn/completed", 2_400, { turn: 1, reason: { kind: "completed" } }),
+      event("model/retry", 3_100, { ...retry, turn: 2, phase: "completed" }),
+    ];
+    expect(projectBackgroundRunDetail(record, events)).toMatchObject({ modelRetries: 2, failedModelRetries: 1 });
+  });
   it("projects lifecycle, tool settlement and exact usage without exposing content", () => {
     const events: AgentEvent[] = [
       event("session/created", 1_000, { cwd: "D:/work" }),

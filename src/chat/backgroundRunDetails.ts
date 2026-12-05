@@ -16,6 +16,8 @@ export type BackgroundRunDetail = {
   toolCalls: number;
   toolResults: number;
   toolFailures: number;
+  modelRetries: number;
+  failedModelRetries: number;
   notDispatchedTools: number;
   pendingToolCalls: number;
   unknownToolOutcomes: number;
@@ -121,6 +123,11 @@ export function projectBackgroundRunDetail(
   const stepEnds = runEvents.filter((event) => event.type === "step/completed");
   const calls = runEvents.filter((event) => event.type === "tool/call");
   const results = runEvents.filter((event) => event.type === "tool/result");
+  const retryAttempts = new Map<string, Extract<AgentEvent, { type: "model/retry" }>["payload"]>();
+  for (const event of runEvents) {
+    if (event.type !== "model/retry") continue;
+    retryAttempts.set(`${event.payload.step}:${event.payload.attempt}`, event.payload);
+  }
   const callIds = new Set(calls.flatMap((event) => event.type === "tool/call" ? [event.payload.call.id] : []));
   const resultIds = new Set(results.flatMap((event) => event.type === "tool/result" ? [event.payload.callId] : []));
   const toolNames = [...new Set(calls.flatMap((event) => event.type === "tool/call" ? [event.payload.call.name] : []))];
@@ -166,6 +173,8 @@ export function projectBackgroundRunDetail(
     toolCalls: calls.length,
     toolResults: results.length,
     toolFailures: results.filter((event) => event.type === "tool/result" && event.payload.recovery === undefined && event.payload.isError).length,
+    modelRetries: retryAttempts.size,
+    failedModelRetries: [...retryAttempts.values()].filter((retry) => retry.phase === "failed").length,
     notDispatchedTools: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "not-dispatched").length,
     pendingToolCalls: [...callIds].filter((id) => !resultIds.has(id)).length,
     unknownToolOutcomes: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "unknown-outcome").length,
@@ -196,6 +205,8 @@ function emptyDetail(record: BackgroundSubAgentRecord, status: BackgroundRunDeta
     toolCalls: 0,
     toolResults: 0,
     toolFailures: 0,
+    modelRetries: 0,
+    failedModelRetries: 0,
     notDispatchedTools: 0,
     pendingToolCalls: 0,
     unknownToolOutcomes: 0,

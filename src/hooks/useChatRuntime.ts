@@ -8,6 +8,7 @@ import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { loadBasicSettings } from "../app/settingsStore";
 import { snapshotAttachments } from "../app/outputStorage";
 import { cancelAgentHostTurn, getAgentHostTurnStatus, readAgentHostTurnOutcome, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
+import { upsertModelRetryStep } from "../chat/agentHostProjection";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
 import { buildAttachmentContext } from "../chat/attachmentContext";
@@ -289,7 +290,9 @@ export function useChatRuntime({
     // The Host continues to emit durable tool receipts after a stop request.
     // Allow them only while this is still the run that owns the transcript.
     if (sessionId && sessionRunIdsRef.current.get(sessionId) !== runId) return false;
-    return !controller.signal.aborted || (step.type === "tool_call" && step.id !== undefined);
+    return !controller.signal.aborted
+      || (step.type === "tool_call" && step.id !== undefined)
+      || (step.type === "model_retry" && ["completed", "failed", "interrupted"].includes(step.phase));
   }, []);
 
   const finishSessionRun = useCallback(
@@ -446,6 +449,9 @@ export function useChatRuntime({
           } else {
             nextSteps = [...existing, step];
           }
+        } else if (step.type === "model_retry") {
+          nextSteps = upsertModelRetryStep(existing, step);
+          if (nextSteps === existing) return prev;
         } else {
           // artifact 等其他类型：按 artifactId 幂等去重
           if (step.type === "artifact" && existing.some((s) => s.type === "artifact" && s.artifactId === step.artifactId)) {

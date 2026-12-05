@@ -330,7 +330,7 @@ export function resolveRunReply(
     .map((value) => stripStructuredOutputBlocks(value ?? "").trim())
     .find(Boolean) ?? "";
   const hasStructuredOutput = Boolean(
-    finalResult?.steps?.length || finalResult?.toolCallResults?.length,
+    finalResult?.steps?.some((step) => step.type !== "model_retry") || finalResult?.toolCallResults?.length,
   );
   if (!reply && !hasStructuredOutput) {
     const reasoning = finalResult?.reasoning?.trim();

@@ -765,7 +765,7 @@ function ProcessBlock({
   /** 引擎级动作（知识检索/历史压缩）与产物步骤也计入「动作」，避免只有这些步骤时被误判为空态 */
   const actionTotal =
     tools.length +
-    (useSteps ? (steps as ChatStep[]).filter((s) => s.type === "action" || s.type === "artifact").length : 0);
+    (useSteps ? (steps as ChatStep[]).filter((s) => s.type === "action" || s.type === "artifact" || s.type === "model_retry").length : 0);
   const isThinking = Boolean(isStreaming) && !hasReasoning && actionTotal === 0;
   const hasProcess = hasReasoning || actionTotal > 0 || Boolean(isStreaming) || interrupted;
   /** 未完成（running 过渡态或已中断定案）的工具步骤数：>0 说明本轮被中断。 */
@@ -803,8 +803,14 @@ function ProcessBlock({
       0
     );
   const subAgentCount = countSubAgentDispatches(steps as ChatStep[] | undefined);
+  const modelRetryCount = useSteps
+    ? new Set((steps as ChatStep[]).filter((step) => step.type === "model_retry").map((step) => step.id)).size
+    : 0;
   const summaryWithSubAgents =
-    subAgentCount > 0 ? `${summaryText} · ${subAgentCount} 次子智能体` : summaryText;
+    [
+      subAgentCount > 0 ? `${subAgentCount} 次子智能体` : "",
+      modelRetryCount > 0 ? `模型重试 ${modelRetryCount} 次` : "",
+    ].filter(Boolean).reduce((summary, detail) => `${summary} · ${detail}`, summaryText);
 
   return (
     <div

@@ -171,6 +171,14 @@ describe("resolveRunReply", () => {
     expect(outcome.reply).toBe("");
   });
 
+  it("does not treat retry metadata as model or tool output", () => {
+    const outcome = resolveRunReply({
+      finalResult: { steps: [{ type: "model_retry" }] },
+    }, "");
+    expect(outcome.hasStructuredOutput).toBe(false);
+    expect(outcome.reply).toBe("");
+  });
+
   it("prefers final content and falls back to tool output after stripping hidden blocks", () => {
     expect(resolveRunReply({ finalResult: { content: "回答<omni_memory>[]</omni_memory>" } }, "").reply)
       .toBe("回答");

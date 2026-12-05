@@ -5,6 +5,10 @@
 import { useState } from "react";
 import {
   ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
+  Clock3,
   File,
   FolderSearch,
   Loader2,
@@ -146,6 +150,53 @@ export function ExecutionTimeline({
   return (
     <div className="exec-timeline">
       {items.map((step, index) => {
+        if (step.type === "model_retry" && (mode === "all" || mode === "execution")) {
+          const pending = step.phase === "scheduled" || step.phase === "started";
+          const waitSeconds = Math.max(1, Math.ceil(step.delayMs / 1000));
+          const reasonLabels = {
+            "first-byte-timeout": "首包超时",
+            "rate-limited": "服务限流",
+            "server-error": "服务端错误",
+            "request-timeout": "请求超时",
+            conflict: "请求冲突",
+            "network-error": "网络连接失败",
+          } as const;
+          const phaseLabels = {
+            scheduled: `等待 ${waitSeconds} 秒后重试`,
+            started: "正在重试",
+            completed: "重试成功",
+            failed: "重试失败",
+            interrupted: "重试已取消",
+          } as const;
+          const RetryIcon = step.phase === "scheduled"
+            ? Clock3
+            : step.phase === "started"
+              ? Loader2
+              : step.phase === "completed"
+                ? CircleCheck
+                : step.phase === "interrupted"
+                  ? CircleX
+                  : CircleAlert;
+          return (
+            <div
+              key={`retry-${step.id}`}
+              className={`exec-retry exec-retry--${step.phase}`}
+              role={isStreaming ? "status" : undefined}
+            >
+              <RetryIcon
+                size={13}
+                strokeWidth={1.8}
+                aria-hidden="true"
+                className={`exec-retry__icon ${isStreaming && step.phase === "started" ? "exec-retry__icon--spin" : ""}`}
+              />
+              <span className="exec-retry__label">第 {step.attempt} 次模型重试</span>
+              <span className="exec-retry__detail">
+                {reasonLabels[step.reason]} · {pending && !isStreaming ? "重试未结算" : phaseLabels[step.phase]}
+                {step.phase !== "scheduled" && ` · 退避设为 ${waitSeconds} 秒`}
+              </span>
+            </div>
+          );
+        }
         if (step.type === "reasoning") {
           const text = step.text.trim();
           if (!text) return null;
