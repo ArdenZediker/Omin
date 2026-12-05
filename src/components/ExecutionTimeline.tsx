@@ -30,6 +30,7 @@ import {
 import { requestOpenArtifactInPanel } from "../chat/artifacts";
 import { openArtifactPath, revealArtifactPath, openArtifactUrl } from "./ArtifactCards";
 import { renderMarkdown } from "../app/renderMarkdown";
+import BackgroundRunDetails from "./BackgroundRunDetails";
 
 /** 从工具参数 JSON 提取一句简短摘要（取首个关键字段值），截断 60 字 */
 export function formatToolArgs(args: string): string {
@@ -87,6 +88,7 @@ export function ExecutionTimeline({
   isStreaming,
   mode = "all",
   onOpenFileLocation,
+  onOpenBackgroundSession,
 }: {
   steps?: ChatStep[];
   legacyReasoning?: string;
@@ -101,6 +103,7 @@ export function ExecutionTimeline({
   mode?: "all" | "reasoning" | "execution";
   /** 点击 /search_files 命中行回调：参数为匹配路径（相对工作区或绝对路径）与行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
+  onOpenBackgroundSession?: (runId: string) => void;
 }) {
   const items: ChatStep[] =
     steps && steps.length > 0
@@ -205,6 +208,8 @@ export function ExecutionTimeline({
               subSteps={step.subSteps}
               dispatchStatus={step.status}
               teamReport={step.teamReport}
+              backgroundRunId={step.backgroundRunId}
+              onOpenBackgroundSession={onOpenBackgroundSession}
             />
           );
         }
@@ -287,6 +292,8 @@ function ActionStep({
   subSteps,
   dispatchStatus,
   teamReport,
+  backgroundRunId,
+  onOpenBackgroundSession,
 }: {
   icon: LucideIcon;
   verb: string;
@@ -320,8 +327,11 @@ function ActionStep({
       }>;
     }>;
   };
+  backgroundRunId?: string;
+  onOpenBackgroundSession?: (runId: string) => void;
 }) {
   const [subOpen, setSubOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const fileName = file ? file.path.split(/[\\/]/).pop() || file.path : "";
   // 有 result 但 status 字段仍为 running/interrupted（race 兜底）：按完成态渲染，不显示「已中断」。
   const effectivelyResolved = hasSuccessResult && !isError;
@@ -350,6 +360,25 @@ function ActionStep({
           </span>
           <span className="exec-action__title">{title}</span>
           {argsSummary ? <span className="exec-action__args" title={argsSummary}>{argsSummary}</span> : null}
+          {backgroundRunId && onOpenBackgroundSession ? (
+            <>
+              <button
+                type="button"
+                className="exec-action__background-open"
+                onClick={() => setDetailsOpen((current) => !current)}
+                aria-expanded={detailsOpen}
+              >
+                {detailsOpen ? "收起详情" : "运行详情"}
+              </button>
+              <button
+                type="button"
+                className="exec-action__background-open exec-action__background-open--quiet"
+                onClick={() => onOpenBackgroundSession(backgroundRunId)}
+              >
+                打开会话
+              </button>
+            </>
+          ) : null}
         </div>
         {!isRunning && !isInterrupted && file ? (
           <div className="exec-action__file-wrap">
@@ -396,6 +425,7 @@ function ActionStep({
             )}
           </div>
         ) : null}
+        {backgroundRunId && detailsOpen ? <BackgroundRunDetails runId={backgroundRunId} /> : null}
         {searchMatches && searchMatches.length > 0 ? (
           <div className="exec-search-matches">
             {searchMatches.map((match, matchIndex) => (

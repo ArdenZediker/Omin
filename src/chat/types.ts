@@ -164,6 +164,14 @@ export type ScheduledTaskRecord = {
   cron: string;
   target: "desktop" | "notification" | "session";
   sessionId?: string | null;
+  /** 定时会话固定使用的能力资源；未设置的类别沿用项目默认配置。 */
+  skillIds?: string[];
+  knowledgeCollectionId?: string | null;
+  knowledgeCollectionName?: string | null;
+  expertId?: string | null;
+  expertName?: string | null;
+  /** 已选 MCP 连接器 ID；空数组表示本任务不允许使用 MCP 连接器。 */
+  connectorIds?: string[];
   enabled: boolean;
   /** 到期时间戳（ms）。单次任务触发或到达该时间后不再运行；长期任务为空。 */
   expiresAt?: number | null;
@@ -230,6 +238,8 @@ export type ChatExecutionResult = {
 
 export type ChatSendOptions = {
   hiddenContext?: string;
+  permissionDraftScope?: string;
+  planMode?: boolean;
   knowledgeCollectionId?: string | null;
   knowledgeCollectionName?: string | null;
   /** 本次对话指定专家（@专家角色切换）：用专家提示词/工具/技能集驱动本轮 */

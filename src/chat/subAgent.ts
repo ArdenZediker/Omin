@@ -275,6 +275,22 @@ export type SubAgentRunContext = {
     signal?: AbortSignal;
     onToolStep?: (step: ChatStep) => void;
   }) => Promise<Pick<ChatExecutionResult, "content" | "usage" | "estimated" | "toolRounds">>;
+  /** Starts a durable child session and returns immediately with its stable run id. */
+  startBackgroundSubAgent?: (options: {
+    runId: string;
+    task: string;
+    model: string;
+    systemPrompt: string;
+    tools: ChatToolParam[];
+    expertId?: string;
+    onToolStep: (step: ChatStep) => void;
+    onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
+  }) => Promise<void>;
+  manageBackgroundSubAgent?: (options: {
+    action: "list" | "status" | "message" | "interrupt";
+    runId?: string;
+    message?: string;
+  }) => Promise<string>;
   /**
    * 全局放宽开关（设置 → 子 Agent 模型 → 允许模型指派任意专家）。
    * 缺省 false = 只允许委派**当前项目绑定**的专家 —— 专家是项目级工作角色，
@@ -466,6 +482,33 @@ export async function runSubAgent(options: {
   context: SubAgentRunContext;
 }): Promise<SubAgentResult> {
   const { args, context } = options;
+  try {
+    const value = JSON.parse(args) as Record<string, unknown>;
+    if (value && typeof value === "object" && typeof value.action === "string") {
+      const action = value.action;
+      if (!["list", "status", "message", "interrupt"].includes(action)) {
+        return { status: "rejected", outputText: "后台任务操作仅支持 list、status、message、interrupt。" };
+      }
+      if (!context.manageBackgroundSubAgent) {
+        return { status: "rejected", outputText: "后台子 Agent 控制服务尚未就绪。" };
+      }
+      const runId = typeof value.runId === "string" ? value.runId.trim() : undefined;
+      const message = typeof value.message === "string" ? value.message.trim() : undefined;
+      if (action !== "list" && !runId) {
+        return { status: "rejected", outputText: `${action} 操作需要 runId。` };
+      }
+      if (action === "message" && !message) {
+        return { status: "rejected", outputText: "message 操作需要非空 message。" };
+      }
+      return { status: "completed", outputText: await context.manageBackgroundSubAgent({
+        action: action as "list" | "status" | "message" | "interrupt",
+        ...(runId ? { runId } : {}),
+        ...(message ? { message } : {}),
+      }) };
+    }
+  } catch {
+    // Existing free-form task arguments remain valid.
+  }
   const parsed = parseSubAgentArgs(args);
   if ("error" in parsed) {
     return { status: "rejected", outputText: parsed.error };
@@ -514,11 +557,87 @@ export async function runSubAgent(options: {
   }
 
   const specs = parsed.tasks;
+  const backgroundRequest = (() => {
+    try {
+      const value = JSON.parse(args) as Record<string, unknown>;
+      return value && typeof value === "object" && value.background === true;
+    } catch {
+      return false;
+    }
+  })();
   const available = context.dispatchBudget.max - context.dispatchBudget.used;
   if (specs.length > available) {
     return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次需要 ${specs.length} 个。请基于已有结果继续，或明确告知用户预算已用尽。` };
   }
   context.dispatchBudget.used += specs.length;
+
+  if (backgroundRequest) {
+    if (!context.startBackgroundSubAgent) {
+      context.dispatchBudget.used -= specs.length;
+      return { status: "rejected", outputText: "后台子 Agent 服务尚未就绪，本次未派遣。" };
+    }
+    if (specs.some((spec) => spec.expertId)) {
+      context.dispatchBudget.used -= specs.length;
+      return { status: "rejected", outputText: "后台模式当前只支持通用只读子 Agent；专家委派仍使用同步模式。" };
+    }
+    const queued: string[] = [];
+    for (const spec of specs) {
+      const taskTools = filterSubAgentTools(context.tools);
+      if (taskTools.length === 0) {
+        context.dispatchBudget.used -= specs.length;
+        return { status: "rejected", outputText: "后台子 Agent 无可用只读工具，本次未派遣。" };
+      }
+      const runId = crypto.randomUUID();
+      const model = resolveSubAgentModel(context, spec);
+      const subSteps: ChatStep[] = [];
+      const publish = (status: "running" | "completed" | "interrupted", detail: string) => {
+        context.onToolStep?.({
+          type: "action",
+          label: status === "completed" ? "后台子 Agent 完成" : status === "interrupted" ? "后台子 Agent 失败" : "后台子 Agent 运行中",
+          title: "Sub Agent",
+          icon: "UserCog",
+          detail,
+          dispatchId: runId,
+          backgroundRunId: runId,
+          status,
+          subSteps: [...subSteps],
+        });
+      };
+      publish("running", `${summarizeTask(spec.task)} · ${model} · 正在启动`);
+      try {
+        await context.startBackgroundSubAgent({
+          runId,
+          task: spec.task,
+          model,
+          systemPrompt: SUB_AGENT_RESEARCH_PROMPT,
+          tools: taskTools,
+          onToolStep: (step) => {
+            subSteps.push(step);
+            publish("running", `${summarizeTask(spec.task)} · ${model}`);
+          },
+          onComplete: (result) => {
+            publish(
+              result.status === "completed" ? "completed" : "interrupted",
+              result.status === "completed"
+                ? `${summarizeTask(spec.task)} · ${result.report?.length ?? 0} 字符 · 已完成`
+                : `${summarizeTask(spec.task)} · ${result.error ?? "任务未完成"}`,
+            );
+          },
+        });
+        queued.push(runId);
+      } catch (error) {
+        publish("interrupted", error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (queued.length === 0) {
+      context.dispatchBudget.used -= specs.length;
+      return { status: "failed", outputText: "后台子 Agent 启动失败，请直接完成任务或稍后重试。" };
+    }
+    return {
+      status: "completed",
+      outputText: `已派遣 ${queued.length} 个后台子 Agent，任务仍会独立运行。runId：${queued.join("、")}。稍后可查看会话中的后台任务状态。`,
+    };
+  }
 
   // 深度计数按批量整体预留：嵌套的 agent 调用（内层 runSubAgent）会被拒绝
   activeSubAgentRuns += specs.length;

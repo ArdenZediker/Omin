@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ChatInput from "./ChatInput";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
@@ -7,6 +7,7 @@ import { modelRegistry } from "../adapters/registry";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
 import { setPermissionMode } from "../chat/permissionMode";
+import { clarificationStore } from "../chat/clarification";
 
 const knowledgeCollections: KnowledgeCollection[] = [
   {
@@ -47,7 +48,44 @@ describe("ChatInput", () => {
   beforeEach(() => {
     localStorage.removeItem(BUILTIN_SESSION_STATE_KEY);
     localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY);
-    setPermissionMode("default");
+    setPermissionMode("default", "draft:default");
+  });
+
+  it("uses the composer seat for the current session’s question and restores the draft after submission", async () => {
+    const onSend = vi.fn();
+    const controller = new AbortController();
+    const props = { onSend, onStop: vi.fn(), isLoading: true };
+    const { rerender } = render(<ChatInput {...props} sessionId="chat-a" />);
+    fireEvent.change(screen.getByPlaceholderText("输入聊天内容..."), { target: { value: "我的草稿" } });
+    let pending!: ReturnType<typeof clarificationStore.request>;
+    try {
+      act(() => {
+        pending = clarificationStore.request({
+          sessionId: "chat-a", runId: 1, callId: "call-a",
+          questions: [
+            { id: "scope", question: "选哪个范围？", multiSelect: false, options: [{ label: "当前项目" }] },
+            { id: "audience", question: "汇报给谁？", multiSelect: false, options: [] },
+          ],
+        }, controller.signal);
+      });
+      expect(screen.queryByPlaceholderText("输入聊天内容...")).not.toBeInTheDocument();
+      rerender(<ChatInput {...props} sessionId="chat-b" />);
+      expect(screen.queryByRole("form", { name: "选哪个范围？" })).not.toBeInTheDocument();
+      rerender(<ChatInput {...props} sessionId="chat-a" />);
+      expect(screen.getByRole("button", { name: "下一题" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "当前项目" }));
+      fireEvent.click(screen.getByRole("button", { name: "下一题" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "输入你的回答" }), { target: { value: "管理层" } });
+      fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+      await expect(pending).resolves.toEqual({ answers: [
+        { id: "scope", selected: ["当前项目"] },
+        { id: "audience", selected: [], custom: "管理层" },
+      ] });
+      expect(screen.getByPlaceholderText("输入聊天内容...")).toHaveValue("我的草稿");
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      act(() => controller.abort());
+    }
   });
 
   it("点击编辑区右侧空白时仍然聚焦输入框", () => {
@@ -506,6 +544,7 @@ describe("ChatInput", () => {
       expertName: null,
       selectedMode: null,
       attachments: undefined,
+      permissionDraftScope: "draft:default",
     });
   });
 
@@ -665,6 +704,7 @@ describe("ChatInput", () => {
       expertName: "写作专家",
       selectedMode: null,
       attachments: undefined,
+      permissionDraftScope: "draft:default",
     });
   });
 });

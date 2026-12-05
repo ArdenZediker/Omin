@@ -400,14 +400,15 @@ function isOutsideProjectConnectorScope(
  * ⚠️ 收窄的只是「这个项目的模型能不能**看见**某个连接器的工具」。连接器自身仍是全局的
  * （安装 + 开启 + 信任那套口径不变），项目选择不会去连或断开任何 MCP 服务器。
  */
-export function listActiveMcpTools(allowedConnectorIds?: string[]): ChatToolParam[] {
+export function listActiveMcpTools(allowedConnectorIds?: string[], selectedConnectorIds?: string[]): ChatToolParam[] {
   // 纵深防御：即便连接态残留（如信任被撤销后进程未退出），未信任的
   // 连接器也不向模型暴露任何工具。
   const trusted = Array.from(connectedServers.values())
     .filter((server) => isTrustedById(server.connectorId))
     .filter((server) => !isOutsideProjectConnectorScope(server.connectorId, allowedConnectorIds));
+  const selected = selectedConnectorIds === undefined ? trusted : trusted.filter((server) => selectedConnectorIds.includes(server.connectorId));
   const selection = selectMcpToolsWithinBudget(
-    trusted.map((server) => ({
+    selected.map((server) => ({
       serverId: server.serverId,
       connectorName: server.connectorName,
       tools: server.info.tools,
@@ -443,6 +444,7 @@ export async function executeMcpToolCall(
   name: string,
   argumentsJson: string,
   allowedConnectorIds?: string[],
+  selectedConnectorIds?: string[],
 ): Promise<string> {
   const parts = name.split("__");
   if (parts.length < 3 || parts[0] !== "mcp") {
@@ -463,6 +465,9 @@ export async function executeMcpToolCall(
   // 项目级白名单：按 `connectorId` 判定（与注入侧同一函数、同一口径）。
   if (isOutsideProjectConnectorScope(server.connectorId, allowedConnectorIds)) {
     return `连接器「${server.connectorName}」未在本项目中启用，已拒绝调用其工具 ${toolName}。可在项目设置 →「连接器」中勾选后重试。`;
+  }
+  if (selectedConnectorIds !== undefined && !selectedConnectorIds.includes(server.connectorId)) {
+    return `连接器「${server.connectorName}」未在本次定时任务中启用，已拒绝调用其工具 ${toolName}。`;
   }
   let parsed: Record<string, unknown> = {};
   if (argumentsJson && argumentsJson !== "{}") {

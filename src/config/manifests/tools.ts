@@ -646,7 +646,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Sub Agent",
     invocation: { userInvocable: false },
     description:
-      "Delegate a self-contained read-only research subtask to a sub-agent (fresh context + read-only tools); returns its final report.",
+      "Delegate a self-contained read-only research subtask to a sub-agent (fresh context + read-only tools); returns its final report, or starts a durable background run.",
     promptContribution:
       "Call agent to delegate a self-contained research subtask to a sub-agent, which runs with a fresh context. " +
       "Without expertId the sub-agent is a READ-ONLY researcher (search_sessions/read_session/list_files/read_file/search_files/web_search/web_fetch/git_info only). " +
@@ -660,12 +660,27 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "Dispatch only when a task is multi-step, independently verifiable, and delegation is worth the extra latency/cost; answer simple questions yourself. " +
       "For several INDEPENDENT subtasks, dispatch them in ONE call via the tasks array (max 5) — they run in parallel and you receive one combined report; " +
       "the single-task {task, expertId, tier} form also works. " +
+      "For a long generic read-only task, set background:true to start a persistent child session and continue the main conversation immediately; do not use background mode for experts or teams. " +
+      "Manage background work with {action:'list'}, {action:'status',runId}, {action:'message',runId,message}, or {action:'interrupt',runId}; only operate on run ids returned for this parent session. " +
       "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
       "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
       "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
     parameters: {
       type: "object",
       properties: {
+        action: {
+          type: "string",
+          enum: ["list", "status", "message", "interrupt"],
+          description: "Background task control operation. When provided, use runId/message instead of task.",
+        },
+        runId: {
+          type: "string",
+          description: "Stable background run id returned by a previous agent call.",
+        },
+        message: {
+          type: "string",
+          description: "Supplemental instruction for action=message.",
+        },
         task: {
           type: "string",
           description: "Complete, self-contained subtask instruction for the sub-agent (it cannot see this conversation).",
@@ -679,6 +694,10 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
           enum: ["fast", "capable"],
           description:
             "Model tier for this subtask: 'fast' (lightweight, low-cost — for quick read-only research) or 'capable' (stronger — for expert delegation / complex work). Omit to auto-route (expert → capable, generic research → fast).",
+        },
+        background: {
+          type: "boolean",
+          description: "For one long generic read-only task, run in a persistent background child session and return its run id immediately. Experts and teams remain synchronous.",
         },
         teamId: {
           type: "string",
@@ -714,7 +733,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
           },
         },
       },
-      required: ["task"],
+      required: [],
     },
   },
   {

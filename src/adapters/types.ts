@@ -233,6 +233,8 @@ export type ChatStep =
       subSteps?: ChatStep[];
   /** 子智能体派遣/专家团阶段卡片的稳定标识，用于运行态卡片原地升级 */
   dispatchId?: string;
+      /** 持久后台子 Agent 的任务身份，可用于恢复和控制 */
+      backgroundRunId?: string;
   /** 动作卡片状态：派遣运行中 / 已完成 / 已中断（缺省为普通最终态动作） */
   status?: "running" | "completed" | "interrupted";
   /** 专家团协作卡片：按阶段分组的成员执行状态（替代纯 Markdown 报告展示） */

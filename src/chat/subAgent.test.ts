@@ -358,6 +358,35 @@ describe("runSubAgent", () => {
     expect(context.executeToolCall).not.toHaveBeenCalled();
   });
 
+  it("background 模式仅持久派遣并立即把 runId 返回给父轮次", async () => {
+    const startBackgroundSubAgent = vi.fn(async (_options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0]) => undefined);
+    const context = makeContext({ startBackgroundSubAgent });
+    const result = await runSubAgent({
+      args: JSON.stringify({ task: "长时间只读调查", background: true }),
+      context,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("后台子 Agent");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
+    expect(startBackgroundSubAgent.mock.calls[0][0].tools.map((tool) => tool.name)).toEqual([
+      "read_file", "web_search",
+    ]);
+    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+  });
+
+  it("background 模式不允许绕过专家同步派遣路径", async () => {
+    const startBackgroundSubAgent = vi.fn(async () => undefined);
+    const result = await runSubAgent({
+      args: JSON.stringify({ task: "专家任务", expertId: "writer-expert", background: true }),
+      context: makeExpertContext(expertManifest, { startBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("当前只支持通用只读");
+    expect(startBackgroundSubAgent).not.toHaveBeenCalled();
+  });
+
   it("强弱路由：通用调研走 fast 档、专家委派走 capable 档（未配置则回落主模型）", async () => {
     mockedExecuteChatTurn.mockResolvedValue({ content: "报告", toolRounds: 1, usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 }, estimated: false } as never);
 

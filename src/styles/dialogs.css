@@ -547,6 +547,34 @@
   margin-top: 2px;
 }
 
+.confirm-dialog__plan {
+  display: grid;
+  gap: 8px;
+}
+
+.confirm-dialog__plan h4 {
+  margin: 0;
+  color: var(--omni-app-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.confirm-dialog__plan pre {
+  max-height: min(48vh, 460px);
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--omni-panel-bg) 92%, var(--omni-soft-bg));
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .confirm-dialog__actions {
   margin-top: 16px;
 }

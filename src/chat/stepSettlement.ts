@@ -28,6 +28,8 @@ function settleStepList(steps: ChatStep[] | undefined): ChatStep[] | undefined {
       changed = true;
       return { ...step, status: "interrupted" as const };
     }
+    // Detached runs settle independently from the parent turn.
+    if (step.type === "action" && step.backgroundRunId) return step;
     if (step.type === "action" && step.status === "running") {
       changed = true;
       return { ...step, status: "interrupted" as const };
@@ -72,8 +74,9 @@ export function countIncompleteToolSteps(steps: ChatStep[] | undefined): number 
       !isResolvedAsSuccess(s)
         ? 1
         : 0) +
-      (s.type === "action" && (s.status === "running" || s.status === "interrupted") ? 1 : 0) +
-      (s.type === "action" ? countIncompleteToolSteps(s.subSteps) : 0),
+      (s.type === "action" && !s.backgroundRunId
+        ? Number(s.status === "running" || s.status === "interrupted") + countIncompleteToolSteps(s.subSteps)
+        : 0),
     0
   );
 }

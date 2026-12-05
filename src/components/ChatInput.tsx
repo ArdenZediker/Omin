@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   BookOpen,
   Check,
@@ -39,6 +39,8 @@ import {
 } from "../chat/builtinCommandState";
 import { compactHistoryNow } from "../chat/engine";
 import { modelRegistry } from "../adapters/registry";
+import { clarificationStore } from "../chat/clarification";
+import ChatClarification from "./ChatClarification";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type { ChatAttachment, ChatImage, Message } from "../adapters/types";
 import type { ChatSendOptions, ChatUsageStats } from "../chat/types";
@@ -235,6 +237,11 @@ export default function ChatInput({
   const [modelOpenSignal, setModelOpenSignal] = useState(0);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const [isCompacting, setIsCompacting] = useState(false);
+  const activeClarification = useSyncExternalStore(
+    clarificationStore.subscribe,
+    () => clarificationStore.get(sessionId),
+    () => null,
+  );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const toolbarPickerRef = useRef<HTMLDivElement>(null);
   const slashSuggestionsRef = useRef<HTMLDivElement>(null);
@@ -441,7 +448,13 @@ export default function ChatInput({
 
   useLayoutEffect(() => {
     syncTextareaHeight();
-  }, [input]);
+  }, [input, activeClarification]);
+
+  useEffect(() => {
+    if (!activeClarification) return;
+    setIsAddMenuOpen(false);
+    setOpenToolbarPicker(null);
+  }, [activeClarification]);
 
   useEffect(() => {
     if (typeof focusSignal === "number") {
@@ -934,6 +947,8 @@ export default function ChatInput({
 
   const builtinContext = buildBuiltinSessionContext(builtinSessionState);
   const buildSendOptions = (): ChatSendOptions => ({
+    ...(!sessionId ? { permissionDraftScope: builtinScopeKey } : {}),
+    ...(builtinSessionState.planMode ? { planMode: true } : {}),
     hiddenContext: [
       contextPresetText?.trim(),
       builtinContext,
@@ -950,6 +965,7 @@ export default function ChatInput({
   });
 
   const handleSubmit = async () => {
+    if (activeClarification) return;
     if (
       (!trimmedInput && images.length === 0 && attachments.length === 0)
       || isFollowUpSubmitting
@@ -1245,6 +1261,25 @@ export default function ChatInput({
       }
     }
   };
+
+  if (activeClarification) {
+    return (
+      <div className="chat-composer">
+        <div className="chat-composer__panel">
+          <ChatClarification
+            key={JSON.stringify([activeClarification.sessionId, activeClarification.runId, activeClarification.callId])}
+            request={activeClarification}
+          />
+        </div>
+        <div className="chat-clarification__context">
+          <PermissionModeSelector scope={builtinScopeKey} />
+          <button type="button" className="chat-clarification__icon" title="停止生成" aria-label="停止生成" onClick={onStop}>
+            <Square size={13} fill="currentColor" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="chat-composer">
@@ -1652,7 +1687,7 @@ export default function ChatInput({
                   </div>
                 )}
               </div>
-              <PermissionModeSelector openSignal={permissionOpenSignal} />
+              <PermissionModeSelector scope={builtinScopeKey} openSignal={permissionOpenSignal} />
               {boundExpert && (
                 <span
                   className="chat-composer__bound-expert"

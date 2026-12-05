@@ -32,6 +32,14 @@ const runningButResolved = {
 };
 
 describe("stepSettlement", () => {
+  it("does not settle or count detached runs as a parent turn interruption", () => {
+    const steps: NonNullable<Message["steps"]> = [{
+      type: "action", label: "Background", title: "Sub Agent", status: "running",
+      backgroundRunId: "child-run", subSteps: [runningStep],
+    }];
+    expect(settleMessageSteps(steps)).toBe(steps);
+    expect(countIncompleteToolSteps(steps)).toBe(0);
+  });
   it("settleMessageSteps：把 running 定案为 interrupted，其余步骤原样保留", () => {
     const settled = settleMessageSteps([
       runningStep,

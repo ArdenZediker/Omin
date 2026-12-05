@@ -22,13 +22,13 @@ import {
   setSessionTodos,
 } from "./todoWrite";
 import { DEFAULT_MAX_DEPTH, buildOutline, renderOutline } from "./codeOutline";
-import { requestConfirmation } from "./confirmationGate";
+import { requestConfirmation as requestToolConfirmation, type ConfirmationScope, type ConfirmationRequest } from "./confirmationGate";
 import { scanBashWriteSemantics, findNoGoZoneTarget } from "./bashWriteScan";
 import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
 import { resolveSessionOutputDir } from "../app/outputStorage";
 import { loadBasicSettings } from "../app/settings";
 import type { SandboxMode } from "../app/types";
-import { parseCron } from "../hooks/scheduledTaskCron";
+import { parseCron } from "./scheduledTaskCron";
 import {
   BASIC_SETTINGS_STORAGE_KEY,
   DEFAULT_BASIC_SETTINGS,
@@ -89,6 +89,7 @@ type SandboxResolution =
  * out-of-workspace confirmation.
  */
 async function resolveSandboxForTool(options: {
+  confirmationScope?: ConfirmationScope;
   json: Record<string, unknown> | null;
   standingMode: SandboxMode;
   action: string;
@@ -137,8 +138,9 @@ async function resolveSandboxForTool(options: {
     return { ok: true, mode: standingMode, escalated: false };
   }
 
-  const approved = await requestConfirmation({
+  const approved = await requestToolConfirmation({
     source: "sandbox_escalation",
+    forcePrompt: true,
     title: "允许提升文件权限？",
     summary: `模型请求将本次操作从 ${standingMode} 提升到 ${requestedMode}。`,
     riskLevel:
@@ -154,7 +156,7 @@ async function resolveSandboxForTool(options: {
     warning:
       "升权只对本次调用有效。批准后仍会检查危险命令黑名单、工作区边界和受保护目录。",
     confirmLabel: "允许本次提升",
-  });
+  }, options.confirmationScope);
   if (!approved) {
     return { ok: false, error: "已拒绝本次文件权限提升" };
   }
@@ -177,6 +179,7 @@ export type LocalToolRuntime = {
    */
   allowedSkillIds?: readonly string[];
   activeChatId: string | null;
+  confirmationScope?: ConfirmationScope;
   getChatSessionById: (sessionId: string) => LocalToolSession | null;
   searchChatSessions: (query: string) => LocalToolSession[];
   /** 会话的 effective workspace（会话固化 → 项目 → 默认工作空间 → 兜底目录）。 */
@@ -605,6 +608,8 @@ function numberLines(content: string, startLine?: number): string {
 }
 
 export function createLocalToolRegistry(runtime: LocalToolRuntime) {
+  const requestConfirmation = (request: ConfirmationRequest) =>
+    requestToolConfirmation(request, runtime.confirmationScope);
   const registry = new ToolRegistry();
 
   const searchSessionsTool = requireTool("search_sessions");
@@ -1813,6 +1818,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         }
         const standingSandboxMode = getStandingSandboxMode();
         const sandboxResolution = await resolveSandboxForTool({
+          confirmationScope: runtime.confirmationScope,
           json,
           standingMode: standingSandboxMode,
           action: `生成${title}`,
@@ -1924,6 +1930,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       }
       const standingSandboxMode = getStandingSandboxMode();
       const sandboxResolution = await resolveSandboxForTool({
+        confirmationScope: runtime.confirmationScope,
         json,
         standingMode: standingSandboxMode,
         action: "导出 Markdown",
@@ -2038,6 +2045,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
 
       const standingSandboxMode = getStandingSandboxMode();
       const sandboxResolution = await resolveSandboxForTool({
+        confirmationScope: runtime.confirmationScope,
         json,
         standingMode: standingSandboxMode,
         action: "写入文件",
@@ -2144,6 +2152,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
 
       const standingSandboxMode = getStandingSandboxMode();
       const sandboxResolution = await resolveSandboxForTool({
+        confirmationScope: runtime.confirmationScope,
         json,
         standingMode: standingSandboxMode,
         action: "修改文件",
@@ -2498,6 +2507,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
 
       const standingSandboxMode = getStandingSandboxMode();
       const sandboxResolution = await resolveSandboxForTool({
+        confirmationScope: runtime.confirmationScope,
         json,
         standingMode: standingSandboxMode,
         action: "执行本机命令",
@@ -2752,6 +2762,7 @@ export async function executeLocalTool(
 
   return registry.execute(command, {
     activeChatId: runtime.activeChatId,
+    confirmationScope: runtime.confirmationScope,
     chatSessions: runtime.searchChatSessions(""),
   });
 }

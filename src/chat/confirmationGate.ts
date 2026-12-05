@@ -44,11 +44,23 @@ export type ConfirmationRequest = {
   warning: string;
   /** 确认按钮文案，默认「确认执行」 */
   confirmLabel?: string;
+  /** One-shot approvals never use either kind of confirmation bypass. */
+  forcePrompt?: boolean;
+  plan?: string;
 };
 
-type PendingRequest = ConfirmationRequest & {
-  id: string;
-  createdAt: number;
+export type ConfirmationScope = {
+  sessionId: string | null;
+  workspacePath: string;
+  signal?: AbortSignal;
+  unattended?: boolean;
+};
+
+export type ConfirmationView = ConfirmationRequest & { id: string; canGrantForSession: boolean };
+
+type PendingRequest = {
+  view: ConfirmationView;
+  scope?: ConfirmationScope;
   resolve: (approved: boolean) => void;
 };
 
@@ -57,23 +69,18 @@ const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 
 let pending: PendingRequest | null = null;
 let timeoutMs = DEFAULT_TIMEOUT_MS;
-const listeners = new Set<(request: (ConfirmationRequest & { id: string }) | null) => void>();
+const listeners = new Set<(request: ConfirmationView | null) => void>();
 
 let idSeed = 0;
 const nextId = () => `confirm-${Date.now()}-${++idSeed}`;
 
 function notify() {
-  const snapshot = pending
-    ? { ...pending, resolve: undefined as unknown as PendingRequest["resolve"] }
-    : null;
-  for (const listener of listeners) {
-    listener(snapshot as (ConfirmationRequest & { id: string }) | null);
-  }
+  for (const listener of listeners) listener(getPendingConfirmation());
 }
 
 /** 当前是否挂着待确认请求。 */
-export function getPendingConfirmation(): (ConfirmationRequest & { id: string }) | null {
-  return pending ? { ...pending } : null;
+export function getPendingConfirmation(): ConfirmationView | null {
+  return pending?.view ?? null;
 }
 
 /**
@@ -81,10 +88,10 @@ export function getPendingConfirmation(): (ConfirmationRequest & { id: string })
  * React 侧用它在根组件弹出确认对话框。
  */
 export function subscribeConfirmation(
-  listener: (request: (ConfirmationRequest & { id: string }) | null) => void,
+  listener: (request: ConfirmationView | null) => void,
 ): () => void {
   listeners.add(listener);
-  listener(pending ? { ...pending } : null);
+  listener(getPendingConfirmation());
   return () => {
     listeners.delete(listener);
   };
@@ -96,14 +103,13 @@ export function subscribeConfirmation(
  * 后续同来源请求直接放行——只对允许授予的类别生效（write/read 且非 ui: 动作）。
  */
 export function resolveConfirmation(id: string, approved: boolean, grantForSession = false): void {
-  if (!pending || pending.id !== id) return;
+  if (!pending || pending.view.id !== id) return;
   const current = pending;
-  pending = null;
-  notify();
-  if (approved && grantForSession && canGrantSessionPermission(current)) {
-    grantSessionPermission(current.source);
+  const allowed = approved && !current.scope?.signal?.aborted;
+  if (allowed && grantForSession && current.view.canGrantForSession && current.scope?.sessionId) {
+    grantSessionPermission(grantKey(current.view, current.scope), current.scope.sessionId);
   }
-  current.resolve(approved);
+  current.resolve(allowed);
 }
 
 /** 测试用：调整自动拒绝超时。 */
@@ -118,8 +124,18 @@ export function setConfirmationTimeout(ms: number): void {
  * - 无 UI 监听器时直接拒绝（安全优先于可用性）；
  * - 超过 timeoutMs 未响应自动拒绝。
  */
-export function requestConfirmation(request: ConfirmationRequest): Promise<boolean> {
-  if (isFullAccess() || isSessionGranted(request.source)) return Promise.resolve(true);
+function grantKey(request: ConfirmationRequest, scope: ConfirmationScope): string {
+  return JSON.stringify([scope.workspacePath, request.source, request.riskLevel, request.targets, request.details]);
+}
+
+export function requestConfirmation(request: ConfirmationRequest, scope?: ConfirmationScope): Promise<boolean> {
+  if (scope?.signal?.aborted || scope?.unattended) return Promise.resolve(false);
+  const canBypass = Boolean(scope?.sessionId && canGrantSessionPermission(request));
+  const canGrantForSession = canBypass && Boolean(scope?.workspacePath && request.targets.length);
+  if (scope?.sessionId && canBypass && (isFullAccess(scope.sessionId) ||
+    (canGrantForSession && isSessionGranted(grantKey(request, scope), scope.sessionId)))) {
+    return Promise.resolve(true);
+  }
   if (pending) return Promise.resolve(false);
   if (listeners.size === 0) return Promise.resolve(false);
 
@@ -129,7 +145,8 @@ export function requestConfirmation(request: ConfirmationRequest): Promise<boole
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      if (pending?.id === id) {
+      scope?.signal?.removeEventListener("abort", onAbort);
+      if (pending?.view.id === id) {
         pending = null;
         notify();
       }
@@ -137,8 +154,22 @@ export function requestConfirmation(request: ConfirmationRequest): Promise<boole
     };
 
     const id = nextId();
-    pending = { ...request, id, createdAt: Date.now(), resolve: finish };
+    const onAbort = () => finish(false);
     const timer = window.setTimeout(() => finish(false), timeoutMs);
+    pending = { view: { ...request, id, canGrantForSession }, scope, resolve: finish };
+    scope?.signal?.addEventListener("abort", onAbort, { once: true });
     notify();
   });
+}
+
+export function requestPlanReview(
+  request: Omit<ConfirmationRequest, "forcePrompt" | "riskLevel">,
+  scope: ConfirmationScope,
+): Promise<boolean> {
+  return requestConfirmation({
+    ...request,
+    riskLevel: "write",
+    forcePrompt: true,
+    confirmLabel: "批准此计划",
+  }, scope);
 }

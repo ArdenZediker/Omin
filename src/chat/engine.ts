@@ -1,5 +1,6 @@
 import { modelRegistry } from "../adapters/registry";
 import { getToolManifestById } from "../config/manifests/tools";
+import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "./clarificationProtocol";
 import type {
   ChatStep,
   ChatToolCall,
@@ -784,12 +785,15 @@ async function runToolLoop(options: {
     // 并行执行本轮工具调用（concurrencySafe 契约：连续只读调用同块并行，
     // 写类/shell/子 Agent 独占执行、与其余调用串行），结果顺序与 tool_calls 一致。
     const executionChunks = partitionToolCallsForExecution(response.toolCalls, isConcurrencySafeTool);
+    const mixedClarification = isMixedClarificationBatch(response.toolCalls);
     const outcomes = new Array<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number }>(response.toolCalls.length);
     let chunkCursor = 0;
     for (const chunk of executionChunks) {
       const settled = await Promise.all(
         chunk.map(async (toolCall): Promise<{ text: string; artifact?: ToolCallOutcome["artifact"]; path?: string; fileDiff?: FileDiff; usage?: ToolCallOutcome["usage"]; toolRounds?: number }> => {
           try {
+            signal?.throwIfAborted();
+            if (mixedClarification) return { text: MIXED_CLARIFICATION_RESULT };
             const raw = await executeToolCall(toolCall);
             if (typeof raw === "string") {
               return { text: raw };
@@ -805,6 +809,7 @@ async function runToolLoop(options: {
       });
       chunkCursor += chunk.length;
     }
+    signal?.throwIfAborted();
     // 工具内部产生的额外模型用量（子 Agent 委派）并入父循环统计：
     // token 直接累加；estimated 标记污染 allReal（会话统计的「估算」徽标随之点亮）。
     for (const outcome of outcomes) {

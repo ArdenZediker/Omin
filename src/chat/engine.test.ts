@@ -13,6 +13,7 @@ import type { ChatResponse, ChatToolCall, ChatStep, Message, ModelConfig, Stream
 import { modelRegistry } from "../adapters/registry";
 import { estimatePromptTokens } from "./tokenEstimator";
 import { FirstByteTimeoutError } from "../adapters/http";
+import { CLARIFICATION_TOOL, createClarificationHandler, createClarificationStore } from "./clarification";
 
 vi.mock("./storage", () => ({
   getUsagePreferencesForModel: () => ({
@@ -44,6 +45,39 @@ describe("executeChatTurn", () => {
     vi.spyOn(modelRegistry, "getAdapterForModel").mockReturnValue({} as ReturnType<typeof modelRegistry.getAdapterForModel>);
     vi.spyOn(modelRegistry, "getModelConfig").mockReturnValue(mockModelConfig);
   }
+
+  it("rejects mixed clarification batches, then waits for the original call's answer", async () => {
+    setupRegistry();
+    const store = createClarificationStore();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const ask = createClarificationHandler(() => ({ sessionId: "chat", runId: 1, signal }), store);
+    const call = {
+      id: "question", name: CLARIFICATION_TOOL.name,
+      arguments: JSON.stringify({ questions: [{ id: "scope", question: "处理哪个范围？" }] }),
+    };
+    const chat = vi.spyOn(modelRegistry, "chatStream")
+      .mockResolvedValueOnce({ model: "gpt-test", content: "", toolCalls: [
+        { id: "write", name: "write_file", arguments: "{}" }, { ...call, id: "mixed" },
+      ] })
+      .mockResolvedValueOnce({ model: "gpt-test", content: "", toolCalls: [call] })
+      .mockResolvedValueOnce({ model: "gpt-test", content: "收到" });
+    const executeToolCall = vi.fn(ask);
+    const result = executeChatTurn({ model: "gpt-test", messages: [{ role: "user", content: "处理它" }], signal,
+      tools: [CLARIFICATION_TOOL, { name: "write_file" }], executeToolCall });
+    try {
+      await vi.waitFor(() => expect(store.get("chat")).toMatchObject({ callId: "question" }));
+      expect(executeToolCall.mock.calls).toEqual([[call]]);
+      expect(chat).toHaveBeenCalledTimes(2);
+      store.answer(store.get("chat")!, [{ id: "scope", selected: [], custom: "当前目录" }]);
+      await expect(result).resolves.toMatchObject({ content: "收到" });
+      expect(chat.mock.calls[2][0].messages).toContainEqual(expect.objectContaining({
+        role: "tool", toolCallId: "question", content: expect.stringContaining("当前目录"),
+      }));
+    } finally {
+      controller.abort();
+    }
+  });
 
   it("有工具调用时，正文延迟到本批工具执行完成后再输出", async () => {
     setupRegistry();

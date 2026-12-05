@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Shield, ShieldCheck } from "lucide-react";
-import { getPermissionMode, isFullAccess, setPermissionMode, subscribePermissionMode, type PermissionMode } from "../chat/permissionMode";
+import { getPermissionMode, setPermissionMode, subscribePermissionMode, type PermissionMode } from "../chat/permissionMode";
 import type { BasicSettings } from "../app/types";
 import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
 import { loadBasicSettings } from "../app/settingsStore";
@@ -16,8 +16,10 @@ const SANDBOX_LABELS: Record<BasicSettings["sandboxMode"], string> = {
   "danger-full-access": "文件完全访问",
 };
 
-export default function PermissionModeSelector({ openSignal }: { openSignal?: number }) {
-  const [mode, setModeState] = useState<PermissionMode>(getPermissionMode);
+export default function PermissionModeSelector({ openSignal, scope }: { openSignal?: number; scope: string }) {
+  const subscribe = useCallback((listener: () => void) => subscribePermissionMode(listener, scope), [scope]);
+  const getSnapshot = useCallback(() => getPermissionMode(scope), [scope]);
+  const mode = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [sandboxMode, setSandboxMode] = useState<BasicSettings["sandboxMode"]>(() =>
     loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).sandboxMode
   );
@@ -29,12 +31,6 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
       setIsOpen(true);
     }
   }, [openSignal]);
-
-  useEffect(() => {
-    return subscribePermissionMode((next) => {
-      setModeState(next);
-    });
-  }, []);
 
   useEffect(() => {
     const syncSandboxMode = (event?: StorageEvent) => {
@@ -59,8 +55,7 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
   }, [isOpen]);
 
   const toggleMode = () => {
-    const next = isFullAccess() ? "default" : "full-access";
-    setPermissionMode(next);
+    setPermissionMode(mode === "full-access" ? "default" : "full-access", scope);
   };
 
   const fullAccess = mode === "full-access";
@@ -89,7 +84,7 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
 
           <p className="permission-mode-selector__desc">
             {fullAccess
-              ? "本次运行中，危险或写入操作将跳过确认；文件访问范围仍由下方的文件沙箱决定。"
+              ? "仅此对话的低风险操作可跳过确认。敏感操作和临时升权仍需确认。"
               : "危险或写入操作会请求确认；文件访问范围由下方的文件沙箱决定。"}
           </p>
 
@@ -115,7 +110,7 @@ export default function PermissionModeSelector({ openSignal }: { openSignal?: nu
           </div>
 
           <p className="permission-mode-selector__hint">
-            {fullAccess ? "跳过确认会影响当前应用运行期间的操作，重启后恢复默认。" : "按需确认模式会在需要授权时暂停并等待你的决定。"}
+            {fullAccess ? "重启后恢复按需确认。" : "按需确认模式会在需要授权时暂停并等待你的决定。"}
           </p>
         </div>
       )}

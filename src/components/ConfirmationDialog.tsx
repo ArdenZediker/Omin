@@ -5,13 +5,10 @@ import {
   getPendingConfirmation,
   resolveConfirmation,
   subscribeConfirmation,
-  type ConfirmationRequest,
+  type ConfirmationView,
   type RiskLevel,
 } from "../chat/confirmationGate";
-import { canGrantSessionPermission } from "../chat/permissionMode";
 import { useDialogFocus } from "../hooks/useDialogFocus";
-
-type PendingEntry = ConfirmationRequest & { id: string };
 
 const RISK_META: Record<RiskLevel, { label: string; tone: string }> = {
   read: { label: "读取操作", tone: "read" },
@@ -27,7 +24,7 @@ const RISK_META: Record<RiskLevel, { label: string; tone: string }> = {
  * 用户点击删除）发起的危险操作都会在这里拍板，执行层拿不到批准就不会动手。
  */
 export function ConfirmationDialog() {
-  const [pending, setPending] = useState<PendingEntry | null>(() => getPendingConfirmation());
+  const [pending, setPending] = useState<ConfirmationView | null>(() => getPendingConfirmation());
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useDialogFocus(dialogRef, Boolean(pending));
@@ -52,7 +49,7 @@ export function ConfirmationDialog() {
   const isSevere = pending.riskLevel === "irreversible";
   // 会话临时授权：仅低风险类别（写入/读取）提供「本次会话不再询问」；
   // destructive / irreversible（删除、推送等）永远逐次确认。
-  const grantable = canGrantSessionPermission(pending);
+  const grantable = pending.canGrantForSession;
 
   return createPortal(
     <div
@@ -101,6 +98,13 @@ export function ConfirmationDialog() {
             </div>
           )}
 
+          {pending.plan && (
+            <section className="confirm-dialog__plan" aria-label="待审阅计划">
+              <h4>执行计划</h4>
+              <pre>{pending.plan}</pre>
+            </section>
+          )}
+
           {pending.targets.length > 0 && (
             <div className="confirm-dialog__section">
               <span className="confirm-dialog__section-title">影响对象</span>
@@ -132,10 +136,10 @@ export function ConfirmationDialog() {
               type="button"
               className="omni-confirm-dialog__button omni-confirm-dialog__button--grant"
               onClick={() => resolveConfirmation(pending.id, true, true)}
-              title={`本次使用期间，「${pending.source}」类操作不再逐一询问（重启应用后恢复）`}
+              title="仅当前对话、当前工作区的相同操作免确认"
             >
               <ShieldCheck size={14} strokeWidth={1.8} />
-              <span>本次会话不再询问</span>
+              <span>本操作不再询问</span>
             </button>
           ) : null}
           <button

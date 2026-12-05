@@ -69,6 +69,7 @@ import { useThemeSync } from "./hooks/useThemeSync";
 import { formatMessageClipboardText, writeClipboardWithFiles } from "./chat/messageClipboard";
 import { isPendingProjectPlaceholder } from "./chat/storage";
 import { recoverAgentHostSession } from "./app/agentHostRuntime";
+import { readBackgroundSubAgent } from "./chat/backgroundSubAgent";
 import "./App.css";
 
 const KnowledgeBaseView = lazy(() => import("./components/KnowledgeBaseView"));
@@ -176,6 +177,7 @@ function MainApp() {
     clearProjectMemories,
     commitConversationContext,
     createCustomProjectProfile,
+    createDetachedSession,
     createSessionFromMessages,
     deleteProjectProfile,
     deleteProjectMemory,
@@ -532,6 +534,7 @@ function MainApp() {
     applyUsageToSession,
     bindChatSessionExpert,
     commitConversationContext,
+    createDetachedSession,
     createSessionFromMessages,
     currentModel,
     getProjectById,
@@ -873,8 +876,15 @@ function MainApp() {
   const scheduledReminderActions = useMemo(() => ({
     ...desktopActions,
     sendSystemNotification,
-    runScheduledSessionTurn: async (sessionId: string, prompt: string) => {
-      return await runScheduledSessionTurn(sessionId, prompt, { background: true, scheduledTaskRun: true });
+    runScheduledSessionTurn: async (sessionId: string, prompt: string, taskOptions?: {
+      skillIds?: string[];
+      knowledgeCollectionId?: string | null;
+      knowledgeCollectionName?: string | null;
+      expertId?: string | null;
+      expertName?: string | null;
+      connectorIds?: string[];
+    }) => {
+      return await runScheduledSessionTurn(sessionId, prompt, { ...taskOptions, background: true, scheduledTaskRun: true });
     },
     createScheduledRunSession: (input: { taskId: string; taskTitle: string; scheduledAt: number; source: "scheduled" | "manual" }) => {
       const previousChatId = activeChatId;
@@ -1113,6 +1123,10 @@ function MainApp() {
           onDraftChange={handleComposerDraftChange}
           onJumpToChat={handleJumpToChat}
           onOpenKnowledge={() => setView("knowledge")}
+          onOpenBackgroundSession={(runId) => {
+            const run = readBackgroundSubAgent(runId);
+            if (run) handleSelectChat(run.childSessionId);
+          }}
           onOpenScheduledTasks={() => setView("scheduled-tasks")}
           scheduledTasks={scheduledTasks}
           scheduledRunHistory={Object.values(scheduledReminderState.history)}
@@ -1149,15 +1163,14 @@ function MainApp() {
             history={Object.values(scheduledReminderState.history)}
             issues={scheduledReminderState.issues}
             onRetry={(taskId) => { void scheduledReminderState.retryReminder(taskId); }}
-            onDeleteTaskRecords={async (taskId) => {
-              const removed = await scheduledReminderState.deleteTaskRecords(taskId);
+            onDeleteTaskRecords={(taskId) => scheduledReminderState.deleteTaskRecords(taskId, async (removed) => {
               const taskSessionId = scheduledTasks.find((task) => task.id === taskId)?.sessionId;
               await deleteChatSessions([...new Set([
                 ...(taskSessionId ? [taskSessionId] : []),
                 ...removed.flatMap((entry) => entry.sessionId ? [entry.sessionId] : []),
               ])]);
               setScheduledTasks((current) => current.filter((task) => task.id !== taskId));
-            }}
+            }).then(() => undefined)}
             onRunNow={(taskId) => {
               setView("chat");
               void scheduledReminderState.runNow(taskId);

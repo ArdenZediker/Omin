@@ -2,12 +2,13 @@ import type { Message } from "../adapters/types";
 import type { ResolvedLocalSlashCommand } from "./skills";
 import type { ArtifactSpec } from "./artifacts";
 import type { FileDiff } from "./fileDiff";
-import { requestConfirmation, type ConfirmationRequest } from "./confirmationGate";
+import { requestConfirmation, type ConfirmationRequest, type ConfirmationScope } from "./confirmationGate";
 
 export type ToolExecutionCommand = Pick<ResolvedLocalSlashCommand, "command" | "args">;
 
 export type ToolExecutionContext = {
   activeChatId: string | null;
+  confirmationScope?: ConfirmationScope;
   chatSessions: Array<{
     id: string;
     title: string;
@@ -67,12 +68,13 @@ export class ToolRegistry {
     if (tool.confirm) {
       const request = tool.confirm(command);
       if (request) {
-        const approved = await requestConfirmation({ ...request, source: tool.id });
+        const approved = await requestConfirmation({ ...request, source: tool.id }, context.confirmationScope);
         if (!approved) {
           return { ok: false, error: `用户取消了本次「${tool.title}」操作，未执行任何改动。` };
         }
       }
     }
+    context.confirmationScope?.signal?.throwIfAborted();
     return tool.execute(command, context);
   }
 }

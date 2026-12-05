@@ -1,0 +1,139 @@
+import { readSqliteBackedJson, readSqliteBackedValue, saveSqliteBackedValue } from "../app/sqliteStorage";
+
+export type BackgroundSubAgentStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "interrupted"
+  | "outcome_unknown";
+
+export type BackgroundSubAgentRecord = {
+  version: 1;
+  runId: string;
+  parentSessionId: string;
+  childSessionId: string;
+  task: string;
+  model: string;
+  expertId?: string;
+  status: BackgroundSubAgentStatus;
+  createdAt: number;
+  updatedAt: number;
+  report?: string;
+  error?: string;
+  hostInput?: { sessionId: string; promptId: string };
+};
+
+const STORAGE_PREFIX = "omni_background_sub_agent_v1:";
+const INDEX_PREFIX = "omni_background_sub_agents_parent_v1:";
+const CHILD_INDEX_PREFIX = "omni_background_sub_agent_child_v1:";
+const listeners = new Map<string, Set<() => void>>();
+
+function storageKey(runId: string) {
+  return `${STORAGE_PREFIX}${runId}`;
+}
+
+function publish(runId: string) {
+  listeners.get(runId)?.forEach((listener) => listener());
+}
+
+export function readBackgroundSubAgent(runId: string): BackgroundSubAgentRecord | null {
+  const record = readSqliteBackedJson<BackgroundSubAgentRecord | null>(storageKey(runId), null);
+  if (
+    !record
+    || record.version !== 1
+    || record.runId !== runId
+    || typeof record.parentSessionId !== "string"
+    || typeof record.childSessionId !== "string"
+    || typeof record.status !== "string"
+  ) {
+    return null;
+  }
+  return record;
+}
+
+export function writeBackgroundSubAgent(record: BackgroundSubAgentRecord): void {
+  saveSqliteBackedValue(storageKey(record.runId), JSON.stringify(record));
+  saveSqliteBackedValue(`${CHILD_INDEX_PREFIX}${record.childSessionId}`, record.runId);
+  const indexKey = `${INDEX_PREFIX}${record.parentSessionId}`;
+  const runIds = readSqliteBackedJson<string[]>(indexKey, []);
+  if (!runIds.includes(record.runId)) {
+    saveSqliteBackedValue(indexKey, JSON.stringify([record.runId, ...runIds].slice(0, 200)));
+  }
+  publish(record.runId);
+}
+
+export function findBackgroundSubAgentByChildSession(childSessionId: string): BackgroundSubAgentRecord | null {
+  const runId = readSqliteBackedValue(`${CHILD_INDEX_PREFIX}${childSessionId}`);
+  const record = runId ? readBackgroundSubAgent(runId) : null;
+  return record?.childSessionId === childSessionId ? record : null;
+}
+
+export function listBackgroundSubAgents(parentSessionId: string): BackgroundSubAgentRecord[] {
+  const runIds = readSqliteBackedJson<string[]>(`${INDEX_PREFIX}${parentSessionId}`, []);
+  return runIds
+    .map(readBackgroundSubAgent)
+    .filter((record): record is BackgroundSubAgentRecord => record !== null)
+    .sort((left, right) => right.createdAt - left.createdAt);
+}
+
+/**
+ * A child run may move from queued to running and then to exactly one terminal
+ * state. Late stream events must never turn a terminal record back to running.
+ */
+export function transitionBackgroundSubAgent(
+  runId: string,
+  status: BackgroundSubAgentStatus,
+  detail?: { report?: string; error?: string; hostInput?: { sessionId: string; promptId: string } },
+): BackgroundSubAgentRecord | null {
+  const current = readBackgroundSubAgent(runId);
+  if (!current) return null;
+  const terminal = new Set<BackgroundSubAgentStatus>([
+    "completed",
+    "failed",
+    "interrupted",
+    "outcome_unknown",
+  ]);
+  if (terminal.has(current.status)) return current;
+  if (status === "queued") return current;
+  const next: BackgroundSubAgentRecord = {
+    ...current,
+    status,
+    updatedAt: Date.now(),
+    ...(detail?.report !== undefined ? { report: detail.report } : {}),
+    ...(detail?.error !== undefined ? { error: detail.error } : {}),
+    ...(detail?.hostInput !== undefined ? { hostInput: detail.hostInput } : {}),
+  };
+  writeBackgroundSubAgent(next);
+  return next;
+}
+
+export function subscribeBackgroundSubAgent(runId: string, listener: () => void): () => void {
+  const runListeners = listeners.get(runId) ?? new Set<() => void>();
+  runListeners.add(listener);
+  listeners.set(runId, runListeners);
+  return () => {
+    runListeners.delete(listener);
+    if (runListeners.size === 0) listeners.delete(runId);
+  };
+}
+
+export function createBackgroundSubAgentRecord(options: {
+  runId: string;
+  parentSessionId: string;
+  childSessionId: string;
+  task: string;
+  model: string;
+  expertId?: string;
+}): BackgroundSubAgentRecord {
+  const now = Date.now();
+  const record: BackgroundSubAgentRecord = {
+    version: 1,
+    ...options,
+    status: "queued",
+    createdAt: now,
+    updatedAt: now,
+  };
+  writeBackgroundSubAgent(record);
+  return record;
+}

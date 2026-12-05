@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import type { AgentEvent } from "../agent-core";
+import { projectBackgroundRunDetail } from "./backgroundRunDetails";
+
+const record = {
+  version: 1 as const,
+  runId: "run-1",
+  parentSessionId: "parent",
+  childSessionId: "child",
+  task: "inspect files",
+  model: "model-1",
+  status: "running" as const,
+  createdAt: 1_000,
+  updatedAt: 4_000,
+};
+
+function event<T extends AgentEvent["type"]>(type: T, at: number, payload: Extract<AgentEvent, { type: T }>["payload"]): Extract<AgentEvent, { type: T }> {
+  return { seq: at / 100, sessionId: "child", type, at, payload } as Extract<AgentEvent, { type: T }>;
+}
+
+describe("projectBackgroundRunDetail", () => {
+  it("projects lifecycle, tool settlement and exact usage without exposing content", () => {
+    const events: AgentEvent[] = [
+      event("session/created", 1_000, { cwd: "D:/work" }),
+      event("turn/started", 1_100, { turn: 1 }),
+      event("step/started", 1_200, { turn: 1, step: 1 }),
+      event("assistant/message", 1_300, {
+        turn: 1, step: 1, message: { id: "a", role: "assistant", content: [], createdAt: 1_300 },
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      }),
+      event("tool/call", 1_400, { turn: 1, step: 1, call: { id: "call-1", name: "search_files", arguments: "secret" } }),
+      event("tool/result", 1_500, { turn: 1, step: 1, callId: "call-1", name: "search_files", message: { id: "r", role: "tool", content: [], createdAt: 1_500 }, isError: false }),
+      event("step/completed", 1_600, { turn: 1, step: 1, reason: { kind: "tools", count: 1 } }),
+      event("turn/completed", 4_000, { turn: 1, reason: { kind: "completed" } }),
+    ];
+    const detail = projectBackgroundRunDetail(record, events, true, 9_000);
+    expect(detail).toMatchObject({
+      status: "completed", startedAt: 1_100, finishedAt: 4_000, durationMs: 2_900,
+      turns: 1, steps: 1, completedSteps: 1, toolCalls: 1, toolResults: 1,
+      pendingToolCalls: 0, toolNames: ["search_files"], usage: { totalTokens: 15 }, usageExact: true,
+    });
+  });
+
+  it("keeps unresolved tools and missing terminal events explicit", () => {
+    const events: AgentEvent[] = [
+      event("session/created", 1_000, { cwd: "D:/work" }),
+      event("turn/started", 1_100, { turn: 1 }),
+      event("tool/call", 1_200, { turn: 1, step: 1, call: { id: "call-1", name: "read_file", arguments: "hidden" } }),
+    ];
+    const detail = projectBackgroundRunDetail(record, events, true, 3_000);
+    expect(detail.status).toBe("running");
+    expect(detail.pendingToolCalls).toBe(1);
+    expect(detail.finishedAt).toBeNull();
+    expect(detail.durationMs).toBe(1_900);
+    expect(detail.usageExact).toBe(false);
+  });
+
+  it("only includes the dispatch turn and marks a dead running Host outcome unknown", () => {
+    const events: AgentEvent[] = [
+      event("turn/started", 1_000, { turn: 1 }),
+      event("step/started", 1_100, { turn: 1, step: 1 }),
+      event("turn/completed", 2_000, { turn: 1, reason: { kind: "completed" } }),
+      event("turn/started", 3_000, { turn: 2 }),
+      event("step/started", 3_100, { turn: 2, step: 1 }),
+    ];
+    const detail = projectBackgroundRunDetail(record, events, false, 4_000);
+    expect(detail).toMatchObject({ status: "completed", turns: 1, steps: 1, durationMs: 1_000, finishedAt: 2_000 });
+
+    const interrupted = projectBackgroundRunDetail(record, events.slice(0, 2), false, 4_000);
+    expect(interrupted.status).toBe("outcome_unknown");
+  });
+
+  it("does not attribute a later turn when the original dispatch turn has no durable completion", () => {
+    const events: AgentEvent[] = [
+      event("user/message", 900, {
+        turn: 1, step: 1,
+        message: { id: "input-1", role: "user", content: [{ type: "text", text: "secret prompt" }], createdAt: 900 },
+      }),
+      event("turn/started", 1_000, { turn: 1 }),
+      event("turn/started", 3_000, { turn: 2 }),
+      event("step/started", 3_100, { turn: 2, step: 1 }),
+    ];
+    const detail = projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "input-1" } }, events, true, 4_000);
+    expect(detail).toMatchObject({ status: "outcome_unknown", turns: 1, steps: 0, toolCalls: 0, usageExact: false });
+  });
+
+  it("uses the turn that admitted the bound prompt even when the session already has another turn", () => {
+    const events: AgentEvent[] = [
+      event("turn/started", 1_000, { turn: 1 }),
+      event("turn/completed", 2_000, { turn: 1, reason: { kind: "failed", code: "PREVIOUS", message: "previous turn" } }),
+      event("turn/started", 3_000, { turn: 2 }),
+      event("user/message", 3_100, {
+        turn: 2, step: 1,
+        message: { id: "input-2", role: "user", content: [], createdAt: 3_100 },
+      }),
+      event("turn/completed", 4_000, { turn: 2, reason: { kind: "completed" } }),
+    ];
+    expect(projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "input-2" } }, events))
+      .toMatchObject({ status: "completed", startedAt: 3_000, finishedAt: 4_000, turns: 1 });
+  });
+});

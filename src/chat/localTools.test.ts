@@ -998,6 +998,7 @@ describe("/bash WorkDSH 文件权限策略", () => {
         source: "sandbox_escalation",
         riskLevel: "write",
       }),
+      undefined,
     );
     expect(mockedInvoke).toHaveBeenCalledWith(
       "execute_command",
@@ -1039,6 +1040,7 @@ describe("/bash WorkDSH 文件权限策略", () => {
         source: "sandbox_escalation",
         riskLevel: "write",
       }),
+      undefined,
     );
     expect(mockedInvoke).toHaveBeenCalledWith(
       "execute_command",
@@ -1186,6 +1188,7 @@ describe("/write_file /edit_file（文件修改工具）", () => {
     expect(requestConfirmation).toHaveBeenCalledTimes(1);
     expect(requestConfirmation).toHaveBeenCalledWith(
       expect.objectContaining({ source: "sandbox_escalation" }),
+      undefined,
     );
     expect(mockedInvoke).toHaveBeenCalledWith(
       "write_file_tool",
@@ -1234,6 +1237,7 @@ describe("/write_file /edit_file（文件修改工具）", () => {
         source: "sandbox_escalation",
         riskLevel: "destructive",
       }),
+      undefined,
     );
     expect(mockedInvoke).toHaveBeenCalledWith(
       "write_file_tool",
@@ -1279,6 +1283,7 @@ describe("/write_file /edit_file（文件修改工具）", () => {
     expect(requestConfirmation).toHaveBeenCalledTimes(1);
     expect(requestConfirmation).toHaveBeenCalledWith(
       expect.objectContaining({ source: "sandbox_escalation" }),
+      undefined,
     );
     expect(mockedInvoke).toHaveBeenCalledWith(
       "write_text_file",

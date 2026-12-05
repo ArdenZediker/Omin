@@ -55,6 +55,7 @@ import type {
   ChatSession,
 } from "../chat/types";
 import type { ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
+import { buildScheduledSessionActivityMap } from "../chat/scheduledSessionActivity";
 import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
@@ -304,6 +305,7 @@ type MainChatViewProps = {
   /** 悬浮胶囊删除当前会话绑定的专家；只清绑定，不删除对话记录。 */
   onUnbindSessionExpert?: () => void;
   onOpenKnowledge: () => void;
+  onOpenBackgroundSession?: (runId: string) => void;
   onOpenScheduledTasks: () => void;
   scheduledTasks?: ScheduledTaskRecord[];
   scheduledRunHistory?: ScheduleHistoryEntry[];
@@ -378,6 +380,7 @@ export default function MainChatView({
   onUnbindSessionExpert,
   onJumpToChat,
   onOpenKnowledge,
+  onOpenBackgroundSession,
   onOpenScheduledTasks,
   scheduledTasks = [],
   scheduledRunHistory = [],
@@ -894,6 +897,12 @@ export default function MainChatView({
     ]),
     [scheduledRunHistory, scheduledRunSessionIds],
   );
+  const scheduledSessionActivity = useMemo(
+    () => buildScheduledSessionActivityMap(scheduledTasks, scheduledRunHistory),
+    [scheduledRunHistory, scheduledTasks],
+  );
+  const getSessionActivityTime = (session: ChatSession) =>
+    Math.max(session.updatedAt, scheduledSessionActivity.get(session.id) ?? -Infinity);
   const standaloneSessions = useMemo(
     () =>
       [...chatSessions]
@@ -901,9 +910,9 @@ export default function MainChatView({
         .sort(
           (a, b) =>
             Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-            b.updatedAt - a.updatedAt,
+            getSessionActivityTime(b) - getSessionActivityTime(a),
         ),
-    [chatSessions, scheduledRunSessionIdSet],
+    [chatSessions, scheduledRunSessionIdSet, scheduledSessionActivity],
   );
   const sessionsByProject = useMemo(() => {
     const map = new Map<string, ChatSession[]>();
@@ -917,11 +926,11 @@ export default function MainChatView({
       list.sort(
         (a, b) =>
           Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-          b.updatedAt - a.updatedAt,
+          getSessionActivityTime(b) - getSessionActivityTime(a),
       );
     }
     return map;
-  }, [chatSessions, scheduledRunSessionIdSet]);
+  }, [chatSessions, scheduledRunSessionIdSet, scheduledSessionActivity]);
   const formatSessionTime = (updatedAt: number): string => {
     const diff = Date.now() - updatedAt;
     const minute = 60 * 1000;
@@ -1154,6 +1163,25 @@ export default function MainChatView({
     const task = taskId ? scheduledTasks.find((item) => item.id === taskId) ?? null : null;
     return { taskId, task, runEntry };
   }, [activeChatId, scheduledRunHistory, scheduledRunSessionTasks, scheduledTasks]);
+
+  useEffect(() => {
+    if (!activeChatId || messages.length > 0) return;
+
+    // A scheduled task's root session is only a container. Each actual run has
+    // its own session, so opening an empty root should land on the newest run.
+    const task = scheduledTasks.find((item) => item.sessionId === activeChatId);
+    if (!task) return;
+
+    const latestRunSessionId = scheduledRunHistory
+      .filter((entry) => entry.taskId === task.id && entry.sessionId)
+      .sort((a, b) => b.occurredAt - a.occurredAt)
+      .find((entry) => chatSessions.some((session) => session.id === entry.sessionId))
+      ?.sessionId;
+
+    if (latestRunSessionId && latestRunSessionId !== activeChatId) {
+      onSelectChat(latestRunSessionId);
+    }
+  }, [activeChatId, chatSessions, messages.length, onSelectChat, scheduledRunHistory, scheduledTasks]);
 
   useEffect(() => {
     if (activeScheduledRun?.task) setSidePanelTab("runs");
@@ -1668,7 +1696,7 @@ export default function MainChatView({
                             <InterruptedTaskBadge />
                           )}
                           <span className="chat-history-panel__session-time">
-                            {formatSessionTime(session.updatedAt)}
+                            {formatSessionTime(getSessionActivityTime(session))}
                           </span>
                           <button
                             type="button"
@@ -2077,7 +2105,7 @@ export default function MainChatView({
                                         />
                                       )}
                                       <span className="chat-history-panel__session-time">
-                                        {formatSessionTime(session.updatedAt)}
+                                        {formatSessionTime(getSessionActivityTime(session))}
                                       </span>
                                       <button
                                         type="button"
@@ -2610,6 +2638,7 @@ export default function MainChatView({
                           setSidePanelTab("changes");
                         }}
                         onOpenFileLocation={handleOpenFileLocation}
+                        onOpenBackgroundSession={onOpenBackgroundSession}
                         onOpenAttachment={handleOpenAttachment}
                       />
                     );
@@ -2860,6 +2889,7 @@ export default function MainChatView({
                       const firstProjectReply = runSession?.messages.find((message) => message.role === "project");
                       const reply = entry.summary ?? firstProjectReply?.content ?? entry.message ?? task.prompt;
                       const canOpen = Boolean(entry.sessionId && chatSessions.some((session) => session.id === entry.sessionId));
+                      const isActive = entry.sessionId === activeChatId;
                       const statusLabel = entry.status === "delivered" ? "已完成"
                         : entry.status === "failed" ? "失败"
                         : entry.status === "claimed" ? "处理中"
@@ -2868,8 +2898,9 @@ export default function MainChatView({
                         <button
                           key={entry.id}
                           type="button"
-                          className={`chat-topic-panel__item scheduled-run-item${canOpen ? "" : " is-disabled"}`}
+                          className={`chat-topic-panel__item scheduled-run-item${isActive ? " is-active" : ""}${canOpen ? "" : " is-disabled"}`}
                           disabled={!canOpen}
+                          aria-current={isActive ? "true" : undefined}
                           onClick={() => {
                             if (entry.sessionId) onSelectChat(entry.sessionId);
                           }}
