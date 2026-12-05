@@ -74,6 +74,9 @@ export interface AgentRunIdentity {
   runId: string;
   source: "chat" | "scheduled" | "subagent" | "expert-team";
   parentRunId?: string;
+  /** Expert-team identity when the run belongs to an explicitly selected team. */
+  expertTeamId?: string;
+  expertTeamName?: string;
   deliveryId?: string;
   /** Fingerprint of the scheduled-task definition that authorized this delivery. */
   taskFingerprint?: string;

@@ -142,7 +142,10 @@ export function migrateBuiltinSessionState(fromScopeKey: string, toScopeKey: str
  * 目标与计划模式不伪装成普通聊天文本，而是作为隐藏上下文进入每一轮请求。
  * 目标只在 active 时持续注入；暂停后保留记录但不再影响模型。
  */
-export function buildBuiltinSessionContext(state: BuiltinSessionState): string | undefined {
+export function buildBuiltinSessionContext(
+  state: BuiltinSessionState,
+  options?: { unattended?: boolean },
+): string | undefined {
   const blocks: string[] = [];
   if (state.goal?.phase === "active") {
     blocks.push([
@@ -152,12 +155,20 @@ export function buildBuiltinSessionContext(state: BuiltinSessionState): string |
     ].join("\n"));
   }
   if (state.planMode) {
-    blocks.push([
-      "【计划模式】",
-      "当前处于强制审批的计划模式。先通过只读工具调查，再将完整计划、风险和验收标准提交给 submit_plan_for_approval。",
-      "只有用户在计划审阅界面明确批准后，当前运行才允许开始执行；修改、MCP、Shell、专家或子 Agent 派遣在批准前都不可用。",
-      "批准只针对本次运行且不扩大任何文件、工具、连接器或沙箱权限。被拒绝时继续规划或询问用户，不得绕过审批工具执行。",
-    ].join("\n"));
+    if (!options?.unattended) {
+      blocks.push([
+        "【计划模式】",
+        "当前处于强制审批的计划模式。先通过只读工具调查，再将完整计划、风险和验收标准提交给 submit_plan_for_approval。",
+        "只有用户在计划审阅界面明确批准后，当前运行才允许开始执行；修改、MCP、Shell、专家或子 Agent 派遣在批准前都不可用。",
+        "批准只针对本次运行且不扩大任何文件、工具、连接器或沙箱权限。被拒绝时继续规划或询问用户，不得绕过审批工具执行。",
+      ].join("\n"));
+    } else {
+      blocks.push([
+        "【计划模式 · 无人值守】",
+        "这次运行没有可交互用户，submit_plan_for_approval 会被拒绝；不要等待批准，也不要因此停止。",
+        "请输出完整计划，包含步骤、风险、验收标准，以及哪些副作用步骤因缺少人工确认而暂缓；只执行计划中的只读调查，修改、MCP、Shell、专家或子 Agent 派遣不要执行。",
+      ].join("\n"));
+    }
   }
   return blocks.length > 0 ? blocks.join("\n\n") : undefined;
 }

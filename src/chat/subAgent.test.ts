@@ -375,6 +375,25 @@ describe("runSubAgent", () => {
     expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
   });
 
+  it("background 派遣透传专家团身份供无人值守标记使用", async () => {
+    const startBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.expertTeamId).toBe("team-1");
+      expect(options.expertTeamName).toBe("评审团");
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({ task: "长时间只读调查", background: true }),
+      context: makeContext({
+        startBackgroundSubAgent,
+        selectedExpertTeamId: "team-1",
+        selectedExpertTeamName: "评审团",
+      }),
+    });
+    expect(result.status).toBe("completed");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
+  });
+
   it("background 模式不允许绕过专家同步派遣路径", async () => {
     const startBackgroundSubAgent = vi.fn(async () => undefined);
     const result = await runSubAgent({

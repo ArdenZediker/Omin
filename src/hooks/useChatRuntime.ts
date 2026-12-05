@@ -520,6 +520,11 @@ export function useChatRuntime({
       project: Project | null;
       cwd: string;
       parentRunId: string;
+      /** Marks child runs that must not wait for an interactive UI. */
+      unattended?: boolean;
+      /** Selected expert-team identity, if this turn was dispatched as a team. */
+      expertTeamId?: string;
+      expertTeamName?: string;
     }): NonNullable<SubAgentRunContext["startBackgroundSubAgent"]> => async (task) => {
       const parentSessionId = options.getParentSessionId();
       if (!parentSessionId) throw new Error("请先保存父会话，再派遣后台子 Agent。");
@@ -562,7 +567,14 @@ export function useChatRuntime({
         system: task.systemPrompt,
         tools: task.tools,
         signal: childAbortController.signal,
-        runIdentity: { runId: task.runId, source: "subagent", parentRunId: options.parentRunId },
+        runIdentity: {
+          runId: task.runId,
+          source: "subagent",
+          parentRunId: options.parentRunId,
+          ...(options.unattended ? { unattended: true } : {}),
+          ...(options.expertTeamId ? { expertTeamId: options.expertTeamId } : {}),
+          ...(options.expertTeamName ? { expertTeamName: options.expertTeamName } : {}),
+        },
         executeClientToolCall: async (call) => {
           if (!allowedTools.has(call.name) || call.name === "agent") {
             throw new Error("后台子 Agent 无权调用此工具。");
@@ -1336,12 +1348,13 @@ export function useChatRuntime({
         turnSubAgentContext.executeToolCall = (toolCall) =>
           executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
-        if (ENABLE_AGENT_HOST_TURNS && !builtin?.planMode) {
+        if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => sessionId,
             project: executionProject,
             cwd: getWorkspacePathForSession(sessionId),
             parentRunId: taskId,
+            unattended: false,
           });
         }
         const canAsk = !isCompactWindow && view === "chat" && modelRegistry.getModelConfig(executionModel)?.toolCalling !== false;
@@ -1815,12 +1828,13 @@ export function useChatRuntime({
       currentTaskIdRef.current.set(session.id, taskId);
       const taskWs = getWorkspacePathForSession(session.id);
       const builtin = readBuiltinSessionState(session.id);
+      const unattended = options?.background || options?.scheduledTaskRun;
       const toolScope: ToolRunScope = {
         sessionId: session.id,
         project: targetProject,
         workspacePath: taskWs,
         signal: abortController.signal,
-        unattended: options?.background || options?.scheduledTaskRun,
+        unattended,
       };
       const plan = createPlanApprovalRun(builtin.planMode, () => toolScope, taskId);
       toolScope.plan = plan;
@@ -1879,12 +1893,13 @@ export function useChatRuntime({
         const turnSubAgentContext = subAgentContextRef.current;
         turnSubAgentContext.executeToolCall = (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => session.id);
-        if (ENABLE_AGENT_HOST_TURNS && !builtin.planMode) {
+        if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => session.id,
             project: targetProject,
             cwd: taskWs,
             parentRunId: options?.runId ?? taskId,
+            unattended,
           });
         }
 
@@ -1908,7 +1923,7 @@ export function useChatRuntime({
           selectedExpert: activeExpert ? { id: activeExpert.id, name: activeExpert.name } : undefined,
           hiddenContext: [
             options?.scheduledTaskRun && "你正在执行一个已经存在的定时任务。本轮只执行下面的任务内容并返回结果；不要创建、修改、重复设置或安排任何定时任务。",
-            buildBuiltinSessionContext(builtin),
+            buildBuiltinSessionContext(builtin, { unattended }),
           ].filter(Boolean).join("\n\n") || undefined,
           onChunk: (chunk) => {
             if (!isCurrentSessionRun(session.id, runId, abortController)) {
@@ -1930,7 +1945,7 @@ export function useChatRuntime({
           },
           onToolStep: handleToolStep,
           executeTool: (command) => executeTool(command, enabledSkillIds, toolScope),
-          tools: [...runTools, ...(builtin.planMode && !toolScope.unattended ? [PLAN_APPROVAL_TOOL] : [])],
+          tools: [...runTools, ...(builtin.planMode ? [PLAN_APPROVAL_TOOL] : [])],
           executeToolCall: (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext),
           enabledSkillIds,
           agentHost: ENABLE_AGENT_HOST_TURNS ? {
@@ -1943,7 +1958,7 @@ export function useChatRuntime({
               source: options?.scheduledTaskRun ? "scheduled" : "chat",
               ...(options?.scheduledTaskRun && options.runId ? { deliveryId: options.runId } : {}),
               ...(options?.scheduledTaskRun && options.taskFingerprint ? { taskFingerprint: options.taskFingerprint } : {}),
-            ...(toolScope.unattended ? { unattended: true } : {}),
+            ...(unattended ? { unattended: true } : {}),
             },
             ...(options?.resumePromptId && options.runId ? {
               resumeQueuedRun: { promptId: options.resumePromptId, runId: options.runId },
@@ -1960,10 +1975,7 @@ export function useChatRuntime({
         // 把一次**成功**的工具执行误报成「任务执行失败」，输出也上不了屏。
         if (taskResult.intent === "local_command") {
           const outputText = taskResult.toolResult?.outputText ?? "";
-          setTaskRuntimeState((current) => ({
-            activeTask: { ...taskResult, sessionId: taskResult.sessionId ?? session.id },
-            history: [{ ...taskResult, sessionId: taskResult.sessionId ?? session.id }, ...current.history.filter((item) => item.taskId !== taskResult.taskId)].slice(0, 12),
-          }));
+          void persistTaskState(taskResult, session.id);
           if (taskResult.status === "failed") {
             setError(taskResult.error || "工具执行失败");
           }
@@ -2368,6 +2380,10 @@ export function useChatRuntime({
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
           selectedExpertTeam: activeExpertTeam,
+          ...(activeExpertTeam ? {
+            selectedExpertTeamId: activeExpertTeam.id,
+            selectedExpertTeamName: activeExpertTeam.name,
+          } : {}),
         };
         const turnSubAgentContext = subAgentContextRef.current;
         turnSubAgentContext.executeToolCall = makeTaskToolExecutor(
@@ -2380,12 +2396,13 @@ export function useChatRuntime({
           undefined, toolScope,
         );
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
-        if (ENABLE_AGENT_HOST_TURNS && !planning) {
+        if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => sessionId,
             project: activeProject,
             cwd: taskWs,
             parentRunId: taskId,
+            unattended: false,
           });
         }
         if (activeExpertTeam) {
@@ -2566,10 +2583,7 @@ export function useChatRuntime({
         }
 
         if (taskResult.intent === "local_command") {
-          setTaskRuntimeState((current) => ({
-            activeTask: { ...taskResult, sessionId: taskResult.sessionId ?? sessionId ?? null },
-            history: [{ ...taskResult, sessionId: taskResult.sessionId ?? sessionId ?? null }, ...current.history.filter((item) => item.taskId !== taskResult.taskId)].slice(0, 12),
-          }));
+          void persistTaskState(taskResult, sessionId);
           if (taskResult.status === "failed") {
             setError(taskResult.error || "工具执行失败");
           }

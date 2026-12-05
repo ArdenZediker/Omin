@@ -251,6 +251,9 @@ export type SubAgentRunContext = {
   dispatchBudget: SubAgentDispatchBudget;
   /** Only the team explicitly selected for this parent turn may be dispatched. */
   selectedExpertTeam?: ExpertTeam | null;
+  /** Selected team identity, inherited by durable child runs for audit markers. */
+  selectedExpertTeamId?: string;
+  selectedExpertTeamName?: string;
   runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{
     outputText: string;
     status: "completed" | "failed";
@@ -283,6 +286,8 @@ export type SubAgentRunContext = {
     systemPrompt: string;
     tools: ChatToolParam[];
     expertId?: string;
+    expertTeamId?: string;
+    expertTeamName?: string;
     onToolStep: (step: ChatStep) => void;
     onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
   }) => Promise<void>;
@@ -611,6 +616,8 @@ export async function runSubAgent(options: {
           model,
           systemPrompt: SUB_AGENT_RESEARCH_PROMPT,
           tools: taskTools,
+          ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
+          ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
           onToolStep: (step) => {
             subSteps.push(step);
             publish("running", `${summarizeTask(spec.task)} · ${model}`);

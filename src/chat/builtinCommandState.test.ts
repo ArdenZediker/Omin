@@ -53,4 +53,15 @@ describe("builtinCommandState", () => {
     expect(pausedContext).not.toContain("完成发布");
     expect(pausedContext).toContain("【计划模式】");
   });
+
+  it("无人值守计划模式注入只读降级而不是交互审批指引", () => {
+    setBuiltinPlanMode("session-unattended", true);
+    const context = buildBuiltinSessionContext(
+      readBuiltinSessionState("session-unattended"),
+      { unattended: true },
+    );
+    expect(context).toContain("【计划模式 · 无人值守】");
+    expect(context).toContain("会被拒绝");
+    expect(context).not.toContain("只有用户在计划审阅界面明确批准后");
+  });
 });

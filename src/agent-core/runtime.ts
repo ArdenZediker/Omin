@@ -438,6 +438,8 @@ export class AgentRuntime {
         runId: options.run?.runId ?? id,
         source: options.run?.source ?? "chat",
         ...(options.run?.parentRunId ? { parentRunId: options.run.parentRunId } : {}),
+        ...(options.run?.expertTeamId ? { expertTeamId: options.run.expertTeamId } : {}),
+        ...(options.run?.expertTeamName ? { expertTeamName: options.run.expertTeamName } : {}),
         ...(options.run?.deliveryId ? { deliveryId: options.run.deliveryId } : {}),
         ...(options.run?.taskFingerprint ? { taskFingerprint: options.run.taskFingerprint } : {}),
         ...(options.run?.unattended ? { unattended: true } : {}),
