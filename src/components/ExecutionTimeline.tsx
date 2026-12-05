@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { ReasoningIcon } from "./icons/OmniIcons";
-import type { ChatStep, ChatToolCallResult } from "../adapters/types";
+import type { ChatStep, ChatToolCallResult, SkillUsageRecord } from "../adapters/types";
 import {
   getToolActionMeta,
   getFileBadgeLabel,
@@ -75,6 +75,19 @@ function limitLines(text: string, maxLines: number): { text: string; omitted: nu
   const lines = text.split("\n");
   if (lines.length <= maxLines) return { text, omitted: 0 };
   return { text: lines.slice(0, maxLines).join("\n"), omitted: lines.length - maxLines };
+}
+
+/** 把技能证据四态翻译成时间线上的短标签；哈希只作版本追溯，不做主展示。 */
+function formatSkillUsageEvidence(record: SkillUsageRecord): string {
+  const stateLabels = {
+    "catalog-visible": "目录可见",
+    "loaded-by-model": "已加载",
+    "explicit-user-invoked": "用户调用",
+    "load-failed": "加载失败",
+  } as const;
+  const version = record.version ? ` v${record.version}` : "";
+  const reason = record.failureReason ? ` · ${record.failureReason}` : "";
+  return `${stateLabels[record.state]}${version}${reason}`;
 }
 
 /**
@@ -171,6 +184,7 @@ export function ExecutionTimeline({
           // /search_files 结果解析为可点击命中行（解析失败/无命中回退普通文本预览）
           const searchMatches =
             step.name === "search_files" && hasSuccessResult ? parseSearchMatches(step.result) : [];
+          const skillEvidence = step.skillUsage ? formatSkillUsageEvidence(step.skillUsage) : undefined;
           // 展示卡：按工具名 + 已持久化字段推导类型化视图（失败/中断/运行中不走卡片）
           const presentView =
             hasSuccessResult && !isRunning && !isInterrupted
@@ -184,6 +198,7 @@ export function ExecutionTimeline({
               title={meta.title}
               argsSummary={formatToolArgs(step.arguments)}
               resultPreview={formatToolResult(step.result)}
+              skillEvidence={skillEvidence}
               searchMatches={searchMatches.length > 0 ? searchMatches : undefined}
               presentView={presentView}
               onOpenFileLocation={onOpenFileLocation}
@@ -280,6 +295,7 @@ function ActionStep({
   verb,
   title,
   argsSummary,
+  skillEvidence,
   resultPreview,
   searchMatches,
   presentView,
@@ -299,6 +315,7 @@ function ActionStep({
   verb: string;
   title: string;
   argsSummary?: string;
+  skillEvidence?: string;
   resultPreview?: string;
   /** /search_files 的结构化命中行：非空时以可点击列表替代纯文本预览 */
   searchMatches?: ParsedSearchMatch[];
@@ -360,6 +377,7 @@ function ActionStep({
           </span>
           <span className="exec-action__title">{title}</span>
           {argsSummary ? <span className="exec-action__args" title={argsSummary}>{argsSummary}</span> : null}
+          {skillEvidence ? <span className="exec-action__args" title={skillEvidence}>{skillEvidence}</span> : null}
           {backgroundRunId && onOpenBackgroundSession ? (
             <>
               <button

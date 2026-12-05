@@ -926,6 +926,12 @@ export default function MainChatView({
     const skillsPrompt = assembleSkillCatalog({ project: activeProject }).modelEntries
       .map((skill) => `- ${skill.id}: ${skill.description}`)
       .join("\n");
+    const loadedSkillsPrompt = [...messages]
+      .reverse()
+      .find((message) => message.skillUsage?.length)?.skillUsage
+      ?.filter((record) => record.state === "loaded-by-model" || record.state === "explicit-user-invoked")
+      .map((record) => `loaded:${record.skillId}@${record.contentHash}`)
+      .join("\n") ?? "";
     return {
       modelId: executionModel,
       contextWindow,
@@ -933,6 +939,7 @@ export default function MainChatView({
       tools: toolItems,
       mcpTools: mcpItems,
       skillsPrompt,
+      loadedSkillsPrompt,
       messages,
       inputText: inputDraft,
       inputImages: inputDraftImages,

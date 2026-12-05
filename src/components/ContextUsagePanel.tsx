@@ -31,6 +31,8 @@ export type ContextUsageSnapshot = {
   mcpTools: ContextUsageItem[];
   /** 当前生效的技能注入提示词 */
   skillsPrompt?: string;
+  /** 最近一轮已实际加载/内联的技能正文；不包含目录可见条目。 */
+  loadedSkillsPrompt?: string;
   /** 历史消息 */
   messages: Message[];
   /** 当前输入框文本 */
@@ -56,8 +58,9 @@ function useContextBreakdown(snapshot: ContextUsageSnapshot) {
       description: tool.description,
       parameters: (tool.schema ?? {}) as Record<string, unknown>,
     })));
-    const skills = estimateTokens(snapshot.skillsPrompt ?? "");
-    const tools = localTools + mcpTools + skills;
+    const skillCatalog = estimateTokens(snapshot.skillsPrompt ?? "");
+    const skillBodies = estimateTokens(snapshot.loadedSkillsPrompt ?? "");
+    const tools = localTools + mcpTools + skillCatalog + skillBodies;
     const conversation =
       estimatePromptTokens(snapshot.messages) +
       estimateTokens(snapshot.inputText) +
@@ -74,7 +77,8 @@ function useContextBreakdown(snapshot: ContextUsageSnapshot) {
     return {
       rows: [
         { key: "system", label: "系统提示词", tone: "system", tokens: system },
-        { key: "tools", label: "工具定义", tone: "tools", tokens: tools },
+        { key: "tools", label: "工具定义", tone: "tools", tokens: localTools + mcpTools + skillCatalog },
+        ...(skillBodies > 0 ? [{ key: "skills-loaded", label: "技能正文", tone: "tools", tokens: skillBodies }] : []),
         { key: "conversation", label: "对话消息", tone: "messages", tokens: conversation },
       ],
       total,
