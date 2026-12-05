@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTaskRecord } from "../chat/types";
 import { ScheduledTaskHostController } from "./schedule-controller";
 import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
+import type { ScheduleTaskStore } from "./schedule-task-store";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 const base = new Date(2026, 9, 25, 9, 0).getTime();
@@ -128,6 +129,52 @@ describe("ScheduledTaskHostController", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(publish).toHaveBeenCalledWith({ ...legacyWake, taskSnapshot: task() });
 
+    controller.dispose();
+  });
+
+  it("restores task schedules from the durable catalog before the UI sends another sync", async () => {
+    vi.setSystemTime(base - 10_000);
+    let savedTasks: ScheduledTaskRecord[] = [];
+    const taskStore: ScheduleTaskStore = {
+      async load() { return savedTasks; },
+      async save(tasks) { savedTasks = [...tasks]; },
+    };
+    const initial = new ScheduledTaskHostController(vi.fn(), undefined, undefined, taskStore);
+    await initial.sync([task()]);
+    expect(savedTasks).toEqual([task()]);
+    initial.dispose();
+
+    vi.setSystemTime(base + 1);
+    const publish = vi.fn();
+    const resumed = new ScheduledTaskHostController(publish, undefined, undefined, taskStore);
+    await resumed.restore();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(publish).toHaveBeenCalledWith({
+      taskId: "task", scheduledAt: base, slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task()), taskSnapshot: task(),
+    });
+    resumed.dispose();
+  });
+
+  it("disarms existing timers when an updated task catalog cannot be persisted", async () => {
+    vi.setSystemTime(base - 10_000);
+    let failSave = false;
+    const taskStore: ScheduleTaskStore = {
+      async load() { return []; },
+      async save() {
+        if (failSave) throw new Error("disk full");
+      },
+    };
+    const publish = vi.fn();
+    const controller = new ScheduledTaskHostController(publish, undefined, undefined, taskStore);
+    await controller.sync([task()]);
+    failSave = true;
+
+    await expect(controller.sync([task({ skillIds: ["new-skill"] })])).rejects.toThrow("disk full");
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(publish).not.toHaveBeenCalled();
     controller.dispose();
   });
 

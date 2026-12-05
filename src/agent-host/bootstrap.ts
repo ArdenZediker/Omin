@@ -10,6 +10,7 @@ import { AgentHost, type HostToolConfigurator } from "./host";
 import { FileEventLogPort } from "./node-event-log";
 import { ScheduledTaskHostController } from "./schedule-controller";
 import { FileScheduleWakeStore } from "./schedule-wake-store";
+import { FileScheduleTaskStore } from "./schedule-task-store";
 
 export interface PersistentAgentHostOptions {
   dataDir: string;
@@ -42,6 +43,7 @@ export function createPersistentAgentHost(
     (wake) => host.publishScheduleWake(wake),
     undefined,
     new FileScheduleWakeStore(join(options.dataDir, "schedule-pending-wakes.json")),
+    new FileScheduleTaskStore(join(options.dataDir, "schedule-tasks.json")),
   );
   host = new AgentHost(runtime, providers, options.toolConfigurator, scheduleController);
   return {

@@ -1,8 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPersistentAgentHost } from "./bootstrap";
+import type { ScheduledTaskRecord } from "../chat/types";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 const temporaryDirectories: string[] = [];
 
@@ -13,6 +15,7 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => (
       rm(directory, { recursive: true, force: true })
@@ -21,6 +24,42 @@ afterEach(async () => {
 });
 
 describe("createPersistentAgentHost", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 25, 8, 59, 50));
+  });
+
+  it("restores and publishes the durable scheduled task catalog before another UI sync", async () => {
+    const dataDir = await temporaryDirectory();
+    const task: ScheduledTaskRecord = {
+      id: "durable-schedule", title: "Durable", prompt: "run", cron: "0 9 * * *",
+      target: "desktop", enabled: true, createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+    };
+    const first = createPersistentAgentHost({ dataDir });
+    await first.scheduleController.sync([task]);
+    await vi.advanceTimersByTimeAsync(1);
+    first.scheduleController.dispose();
+
+    vi.setSystemTime(new Date(2026, 9, 25, 9, 0, 1));
+    const resumed = createPersistentAgentHost({ dataDir });
+    const notifications: unknown[] = [];
+    resumed.host.subscribe((notification) => notifications.push(notification));
+    await resumed.scheduleController.restore();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.runAllTicks();
+    await vi.waitFor(() => expect(notifications.length).toBeGreaterThan(0));
+
+    expect(notifications).toContainEqual({
+      kind: "schedule.due",
+      taskId: task.id,
+      scheduledAt: new Date(2026, 9, 25, 9, 0).getTime(),
+      slotKey: "2026-10-25T09:00",
+      taskFingerprint: scheduledTaskFingerprint(task),
+      taskSnapshot: task,
+    });
+    resumed.scheduleController.dispose();
+  });
+
   it("reopens durable session metadata in a new Host instance", async () => {
     const dataDir = await temporaryDirectory();
     const first = createPersistentAgentHost({ dataDir });

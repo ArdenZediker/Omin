@@ -46,6 +46,12 @@ async function main(): Promise<void> {
     crlfDelay: Number.POSITIVE_INFINITY,
   });
 
+  try {
+    await app.scheduleController.restore();
+  } catch (error: unknown) {
+    process.stderr.write(`omni-agent-host: schedule restore failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;

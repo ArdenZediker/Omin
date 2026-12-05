@@ -34,6 +34,11 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "schedule.restore";
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "session.create";
       params: { cwd: string; title?: string; history?: AgentMessage[] };
     }

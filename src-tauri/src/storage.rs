@@ -726,15 +726,38 @@ mod schedule_storage_tests {
     #[test]
     fn due_slot_claim_rejects_malformed_identity_and_slot() {
         let (path, mut connection) = schedule_database();
+        let enabled_task = serde_json::json!({"id": "task", "enabled": true});
         assert!(claim_schedule_delivery_kv(
             &mut connection,
             "task",
             1,
             "2027-01-15",
             "task-fp",
-            &serde_json::json!({"id": "task", "enabled": true}),
+            &enabled_task,
             2,
             "claim",
+        )
+        .is_err());
+        assert!(claim_schedule_delivery_kv(
+            &mut connection,
+            "task",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "task-fp",
+            &serde_json::json!({"id": "another-task", "enabled": true}),
+            2,
+            "claim-wrong-id",
+        )
+        .is_err());
+        assert!(claim_schedule_delivery_kv(
+            &mut connection,
+            "task",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "task-fp",
+            &serde_json::json!({"id": "task", "enabled": false}),
+            2,
+            "claim-disabled",
         )
         .is_err());
         drop(connection);

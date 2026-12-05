@@ -101,6 +101,9 @@ export class AgentHost {
       case "schedule.sync":
         await this.scheduleController?.sync(request.params.tasks);
         return {};
+      case "schedule.restore":
+        await this.scheduleController?.restore();
+        return {};
       case "session.create": {
         const sessionId = await this.runtime.createSession(request.params);
         this.trackSession(sessionId);

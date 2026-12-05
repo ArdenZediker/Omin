@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AgentRuntime,
   AgentToolRegistry,
@@ -20,6 +20,9 @@ import type {
   AgentProviderStatus,
 } from "./provider-settings";
 import { HostStdioServer } from "./stdio";
+import { ScheduledTaskHostController } from "./schedule-controller";
+import type { ScheduledTaskRecord } from "../chat/types";
+import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
 type HostRequestWithoutEnvelope<T> = T extends unknown
   ? Omit<T, "kind" | "id">
@@ -48,6 +51,53 @@ function request(
 ): HostRequest {
   return { kind: "request", id, ...body } as HostRequest;
 }
+
+describe("AgentHost schedule restore", () => {
+  it("restores durable schedules without waiting for a UI sync", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 25, 9, 0, 1));
+    let controller: ScheduledTaskHostController | undefined;
+    try {
+      const task: ScheduledTaskRecord = {
+        id: "restored", title: "Restored", prompt: "run", cron: "0 9 * * *",
+        target: "desktop", enabled: true, createdAt: 1_790_000_000_000, updatedAt: 1_790_000_000_000,
+      };
+      let savedTasks: ScheduledTaskRecord[] = [task];
+      const taskStore = {
+        async load() { return savedTasks; },
+        async save(tasks: ScheduledTaskRecord[]) { savedTasks = [...tasks]; },
+      };
+      const notifications: HostNotification[] = [];
+      let host!: AgentHost;
+      controller = new ScheduledTaskHostController(
+        (wake) => host.publishScheduleWake(wake),
+        undefined,
+        undefined,
+        taskStore,
+      );
+      host = new AgentHost(runtime(), undefined, undefined, controller);
+      host.subscribe((notification) => notifications.push(notification));
+
+      const restored = await host.handle(request("restore", { command: "schedule.restore" }));
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.runAllTicks();
+
+      expect(notifications.some((notification) => notification.kind === "schedule.due")).toBe(true);
+      expect(restored).toMatchObject({ ok: true, result: {} });
+      expect(notifications).toContainEqual({
+        kind: "schedule.due",
+        taskId: task.id,
+        scheduledAt: new Date(2026, 9, 25, 9, 0).getTime(),
+        slotKey: "2026-10-25T09:00",
+        taskFingerprint: scheduledTaskFingerprint(task),
+        taskSnapshot: task,
+      });
+    } finally {
+      vi.useRealTimers();
+      controller?.dispose();
+    }
+  });
+});
 
 describe("AgentHost", () => {
   it("owns session commands and publishes durable runtime events", async () => {

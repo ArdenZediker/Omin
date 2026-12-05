@@ -2,6 +2,7 @@ import type { ScheduledTaskRecord } from "../chat/types";
 import { findLatestScheduleOccurrence, findNextScheduleAt, localScheduleSlotKey } from "../chat/scheduledTaskCron";
 import type { PendingScheduleWake, ScheduleWakeStore } from "./schedule-wake-store";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
+import type { ScheduleTaskStore } from "./schedule-task-store";
 
 export type ScheduledTaskWake = {
   taskId: string;
@@ -39,16 +40,37 @@ export class ScheduledTaskHostController {
   private pending: PendingScheduleWake[] = [];
   private hydration: Promise<void> | null = null;
   private pendingWrites: Promise<void> = Promise.resolve();
+  private taskCatalogSnapshot: string | null = null;
 
   constructor(
     private readonly publish: (wake: ScheduledTaskWake) => void,
     private readonly clock: ScheduleHostClock = systemClock,
     private readonly store?: ScheduleWakeStore,
+    private readonly taskStore?: ScheduleTaskStore,
   ) {}
+
+  async restore(): Promise<void> {
+    if (!this.taskStore || this.disposed) return;
+    const tasks = await this.taskStore.load();
+    this.taskCatalogSnapshot = JSON.stringify(tasks);
+    await this.sync(tasks);
+  }
 
   async sync(tasks: ScheduledTaskRecord[]): Promise<void> {
     if (this.disposed) return;
     await this.hydrate();
+    if (this.disposed) return;
+    const taskCatalogSnapshot = JSON.stringify(tasks);
+    if (taskCatalogSnapshot !== this.taskCatalogSnapshot) {
+      try {
+        await this.taskStore?.save(tasks);
+      } catch (error) {
+        for (const current of this.timers.values()) this.clock.clearTimeout(current.timer);
+        this.timers.clear();
+        throw error;
+      }
+      this.taskCatalogSnapshot = taskCatalogSnapshot;
+    }
     if (this.disposed) return;
     const incoming = new Map(tasks.map((task) => [task.id, task]));
     for (const [taskId, current] of this.timers) {

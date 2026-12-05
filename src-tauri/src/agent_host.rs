@@ -356,6 +356,9 @@ impl AgentHostInner {
             json!({ "running": true, "pid": self.status().pid }),
         );
 
+        let schedule_id = format!("schedule-restore-{}", uuid::Uuid::new_v4());
+        self.request(&schedule_id, "schedule.restore", None)?;
+
         let tools_id = format!("native-tools-{}", uuid::Uuid::new_v4());
         self.request(
             &tools_id,
