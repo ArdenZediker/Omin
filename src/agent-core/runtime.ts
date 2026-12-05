@@ -1023,7 +1023,10 @@ export class AgentRuntime {
     let next = 0;
     const dispatchUnattended = unattended === true;
     let concluded = false;
+    /** A caller cancellation stops further dispatch but must not erase pending evidence. */
+    let cancelRequested = false;
     while (next < calls.length) {
+      if (cancelRequested) break;
       const mode = await tools.executionMode(
         calls[next].name,
         calls[next].arguments,
@@ -1053,16 +1056,17 @@ export class AgentRuntime {
       );
       concluded ||= groupConcluded;
       next += group.length;
-      if (signal.aborted) {
-        for (const call of calls.slice(next)) {
-          await this.appendToolCall(sessionId, turn, step, call);
-          await this.appendToolResult(sessionId, turn, step, call, {
-            content: "Error: tool call aborted before dispatch",
-            isError: true,
-          });
-        }
-        signal.throwIfAborted();
+      if (signal.aborted) cancelRequested = true;
+    }
+    if (cancelRequested) {
+      for (const call of calls.slice(next)) {
+        await this.appendToolCall(sessionId, turn, step, call);
+        await this.appendToolResult(sessionId, turn, step, call, {
+          content: `执行中断，「${call.name}」尚未派发；Omni 没有自动重试或补跑。`,
+          isError: true,
+        }, "not-dispatched");
       }
+      signal.throwIfAborted();
     }
     return concluded;
   }
@@ -1083,9 +1087,20 @@ export class AgentRuntime {
     const results = await Promise.all(calls.map((call) =>
       this.executeTool({ sessionId, turn, step, call, signal, tools, unattended })
     ));
+    const cancelRequested = signal.aborted;
     let concluded = false;
     for (let index = 0; index < calls.length; index += 1) {
       const result = results[index];
+      if (cancelRequested) {
+        // A cancel is a control event, not evidence that the tool finished,
+        // failed, or even started. Preserve an explicit unknown-outcome receipt.
+        await this.appendToolResult(sessionId, turn, step, calls[index], {
+          content: `已请求停止，「${calls[index].name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
+          isError: true,
+        }, "unknown-outcome");
+        concluded ||= calls[index].name === "ask_user";
+        continue;
+      }
       await this.appendToolResult(sessionId, turn, step, calls[index], result);
       concluded ||= result.concludesTurn === true;
     }

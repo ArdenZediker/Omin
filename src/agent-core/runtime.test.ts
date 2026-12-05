@@ -766,6 +766,57 @@ describe("AgentRuntime", () => {
       .toMatchObject({ payload: { runId: "queued-run", status: "cancelled" } });
   });
 
+  it("stops later tool dispatch and records not-dispatched receipts on cancel", async () => {
+    const store = new InMemorySessionEventStore();
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const runtime = new AgentRuntime({
+      store,
+      model: scriptedModel([[
+        { type: "finish", reason: { kind: "tool-calls", calls: [
+          { id: "first", name: "blocked", arguments: "{}" },
+          { id: "second", name: "blocked", arguments: "{}" },
+        ] } },
+      ]]),
+      tools: (() => {
+        const registry = new AgentToolRegistry();
+        registry.register({
+          name: "blocked",
+          description: "exclusive side effect",
+          parameters: {},
+          async execute() {
+            firstStarted();
+            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+            return { content: "completed" };
+          },
+        });
+        return registry;
+      })(),
+      idFactory: fixedIds("cancel"),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const active = runtime.prompt(sessionId, "run tools", { model: MODEL });
+    await firstStartedPromise;
+    await runtime.cancel(sessionId, { reason: "stop requested" });
+    await expect(active).resolves.toMatchObject({
+      reason: { kind: "aborted", message: "stop requested" },
+    });
+
+    const results = (await store.read(sessionId))
+      .filter((event) => event.type === "tool/result");
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      payload: { callId: "first", name: "blocked", recovery: "unknown-outcome" },
+    });
+    expect(textBlocks(results[0].payload.message)).toContain("执行结果未知");
+    expect(results[1]).toMatchObject({
+      payload: { callId: "second", name: "blocked", recovery: "not-dispatched" },
+    });
+    expect(textBlocks(results[1].payload.message)).toContain("尚未派发");
+  });
+
   it("restores claimed prompts to the front after a model failure", async () => {
     const store = new InMemorySessionEventStore();
     const runtime = new AgentRuntime({
