@@ -2,6 +2,7 @@ use globset::{Glob, GlobMatcher};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -129,6 +130,15 @@ pub(crate) fn list_files(
     glob: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<WorkspaceFileEntry>, String> {
+    list_files_with_cancel(project_path, glob, limit, &AtomicBool::new(false))
+}
+
+pub(crate) fn list_files_with_cancel(
+    project_path: Option<String>,
+    glob: Option<String>,
+    limit: Option<usize>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<WorkspaceFileEntry>, String> {
     const LIST_COLLECT_CAP: usize = 4000;
     let root = resolve_root(&project_path)?;
     let limit = limit.unwrap_or(100).clamp(1, 500);
@@ -137,6 +147,9 @@ pub(crate) fn list_files(
     let mut collected: Vec<(String, bool, Option<std::time::SystemTime>)> = Vec::new();
     let walker = WalkBuilder::new(&root).build();
     for entry in walker {
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
         if collected.len() >= LIST_COLLECT_CAP {
             break;
         }
@@ -175,6 +188,24 @@ pub(crate) fn read_file(
     offset_chars: Option<usize>,
     limit_chars: Option<usize>,
 ) -> Result<ReadFileResult, String> {
+    read_file_with_cancel(
+        project_path,
+        path,
+        max_chars,
+        offset_chars,
+        limit_chars,
+        &AtomicBool::new(false),
+    )
+}
+
+pub(crate) fn read_file_with_cancel(
+    project_path: Option<String>,
+    path: String,
+    max_chars: Option<usize>,
+    offset_chars: Option<usize>,
+    limit_chars: Option<usize>,
+    cancelled: &AtomicBool,
+) -> Result<ReadFileResult, String> {
     // 读取不限制范围：绝对路径直接读（用户的本机文件，无需授权/确认）；
     // 相对/越界路径落在工作区（无项目时全局 workspace_root）内解析。
     // 写入才需要围栏与确认门，读取只是查看用户自己的文件。
@@ -185,6 +216,10 @@ pub(crate) fn read_file(
         let relative = normalize_relative_path(&path)?;
         root.join(relative)
     };
+
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("原生文件读取已被取消".to_string());
+    }
 
     if !full_path.exists() {
         return Err(format!("File not found: {path}"));
@@ -435,6 +470,30 @@ pub(crate) fn search_files(
     context: Option<usize>,
     limit: Option<usize>,
 ) -> Result<Vec<WorkspaceSearchMatch>, String> {
+    search_files_with_cancel(
+        project_path,
+        pattern,
+        path,
+        glob,
+        literal,
+        ignore_case,
+        context,
+        limit,
+        &AtomicBool::new(false),
+    )
+}
+
+pub(crate) fn search_files_with_cancel(
+    project_path: Option<String>,
+    pattern: String,
+    path: Option<String>,
+    glob: Option<String>,
+    literal: Option<bool>,
+    ignore_case: Option<bool>,
+    context: Option<usize>,
+    limit: Option<usize>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<WorkspaceSearchMatch>, String> {
     let raw_pattern = pattern.trim();
     if raw_pattern.is_empty() {
         return Err("Pattern cannot be empty".into());
@@ -470,6 +529,9 @@ pub(crate) fn search_files(
     let mut results: Vec<WorkspaceSearchMatch> = Vec::new();
     let walker = WalkBuilder::new(&search_root).build();
     'walk: for entry in walker {
+        if cancelled.load(Ordering::SeqCst) {
+            break 'walk;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,

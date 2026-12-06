@@ -688,14 +688,11 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             return;
         }
         let started_at = Instant::now();
-        let result = run_native_tool(&tool, args, session_cwd)
+        let result = run_native_tool(&tool, args, session_cwd, Arc::clone(&cancelled))
             .await
             .map(|value| native_tool_result(&tool, value));
-        let receipt = workspace_cancel_receipt(
-            result.is_ok(),
-            cancelled.load(Ordering::SeqCst),
-            started_at.elapsed(),
-        );
+        let receipt =
+            workspace_cancel_receipt(cancelled.load(Ordering::SeqCst), started_at.elapsed());
         inner.send_native_result(&id, result, false, receipt);
     });
 }
@@ -705,14 +702,15 @@ fn is_native_tool_name(tool: &str) -> bool {
 }
 
 fn workspace_cancel_receipt(
-    succeeded: bool,
     cancelled: bool,
     elapsed_since_dispatch: Duration,
 ) -> Option<&'static str> {
-    if succeeded && cancelled && elapsed_since_dispatch > WORKSPACE_CANCEL_GRACE {
+    if cancelled && elapsed_since_dispatch > WORKSPACE_CANCEL_GRACE {
         // The caller stopped waiting for this call. A late success could
         // mean the request observed the file, but it cannot prove what
         // actually completed after cancellation.
+        // A late cancellation-induced failure has the same problem: it does
+        // not prove the underlying read completed or that nothing was read.
         Some("unknown-outcome")
     } else {
         None
@@ -723,6 +721,7 @@ async fn run_native_tool(
     tool: &str,
     args: Value,
     session_cwd: Option<String>,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<Value, String> {
     match tool {
         "list_files" => {
@@ -730,7 +729,7 @@ async fn run_native_tool(
             let glob = optional_string(&args, "glob")?;
             let limit = optional_usize(&args, "limit")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
-                workspace_files::list_files(project_path, glob, limit)
+                workspace_files::list_files_with_cancel(project_path, glob, limit, &cancelled)
             })
             .await
             .map_err(|error| format!("list_files 任务失败：{error}"))??;
@@ -743,7 +742,14 @@ async fn run_native_tool(
             let offset_chars = optional_usize(&args, "offsetChars")?;
             let limit_chars = optional_usize(&args, "limitChars")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
-                workspace_files::read_file(project_path, path, max_chars, offset_chars, limit_chars)
+                workspace_files::read_file_with_cancel(
+                    project_path,
+                    path,
+                    max_chars,
+                    offset_chars,
+                    limit_chars,
+                    &cancelled,
+                )
             })
             .await
             .map_err(|error| format!("read_file 任务失败：{error}"))??;
@@ -759,7 +765,7 @@ async fn run_native_tool(
             let context = optional_usize(&args, "context")?;
             let limit = optional_usize(&args, "limit")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
-                workspace_files::search_files(
+                workspace_files::search_files_with_cancel(
                     project_path,
                     pattern,
                     path,
@@ -768,6 +774,7 @@ async fn run_native_tool(
                     ignore_case,
                     context,
                     limit,
+                    &cancelled,
                 )
             })
             .await
@@ -1131,7 +1138,7 @@ mod tests {
     #[test]
     fn workspace_result_within_cancel_grace_stays_trusted() {
         assert_eq!(
-            workspace_cancel_receipt(true, true, Duration::from_millis(100)),
+            workspace_cancel_receipt(true, Duration::from_millis(100)),
             None
         );
     }
@@ -1139,15 +1146,11 @@ mod tests {
     #[test]
     fn workspace_late_result_after_cancel_is_unknown_outcome() {
         assert_eq!(
-            workspace_cancel_receipt(true, true, Duration::from_millis(800)),
+            workspace_cancel_receipt(true, Duration::from_millis(800)),
             Some("unknown-outcome")
         );
         assert_eq!(
-            workspace_cancel_receipt(false, true, Duration::from_millis(800)),
-            None
-        );
-        assert_eq!(
-            workspace_cancel_receipt(true, false, Duration::from_millis(800)),
+            workspace_cancel_receipt(false, Duration::from_millis(800)),
             None
         );
     }
