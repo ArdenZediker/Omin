@@ -289,7 +289,9 @@ type MainChatViewProps = {
     content: string,
     images?: ChatImage[],
     options?: ChatSendOptions,
-  ) => void | Promise<void>;
+  ) => void | string | Promise<void | string>;
+  onCancelPendingInput?: (sessionId: string, promptId: string) => Promise<boolean>;
+  supportsGenerationInput?: boolean;
   onSetOpenChatMenu: Dispatch<
     SetStateAction<{ id: string; x: number; y: number } | null>
   >;
@@ -384,6 +386,8 @@ export default function MainChatView({
   onSelectChat,
   onUpdateProject,
   onSend,
+  onCancelPendingInput,
+  supportsGenerationInput,
   onSettingsOpen,
   onShareChat,
   onStop,
@@ -2794,6 +2798,8 @@ export default function MainChatView({
                     onUnbindExpert={onUnbindSessionExpert}
                     onSummonExpert={onSummonExpert}
                     onSend={onSend}
+                    onCancelPendingInput={onCancelPendingInput}
+                    supportsGenerationInput={supportsGenerationInput}
                     hasConversation={messages.some(
                       (message) => message.role === "user",
                     )}

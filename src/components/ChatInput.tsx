@@ -84,7 +84,9 @@ interface ChatInputProps {
   onSummonExpert?: (expert: PluginManifest) => void;
   onStartNewTopic?: () => void;
   onModelChange?: (modelId: string) => void;
-  onSend: (content: string, images?: ChatImage[], options?: ChatSendOptions) => void | Promise<void>;
+  onSend: (content: string, images?: ChatImage[], options?: ChatSendOptions) => void | string | Promise<void | string>;
+  onCancelPendingInput?: (sessionId: string, promptId: string) => Promise<boolean>;
+  supportsGenerationInput?: boolean;
   isLoading: boolean;
   isSendBlocked?: boolean;
   onStop: () => void;
@@ -206,6 +208,8 @@ export default function ChatInput({
   sessionId,
   onReplaceSessionMessages,
   onSend,
+  onCancelPendingInput,
+  supportsGenerationInput = false,
   knowledgeCollections = [],
   experts = [],
   expertTeams = [],
@@ -245,8 +249,17 @@ export default function ChatInput({
   const [dismissedMentionInput, setDismissedMentionInput] = useState("");
   const [caretIndex, setCaretIndex] = useState(0);
   const [textareaScrollTop, setTextareaScrollTop] = useState(0);
-  const [pendingFollowUps, setPendingFollowUps] = useState<Array<{ id: string; content: string }>>([]);
-  const [isFollowUpSubmitting, setIsFollowUpSubmitting] = useState(false);
+  const [pendingFollowUps, setPendingFollowUps] = useState<Array<{
+    sessionId: string;
+    id: string;
+    mode: "steer" | "followup";
+    content: string;
+  }>>([]);
+  const [generationInputMode, setGenerationInputMode] = useState<"steer" | "followup">("followup");
+  const [submittingSessionId, setSubmittingSessionId] = useState<string | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  const isFollowUpSubmitting = submittingSessionId !== null && submittingSessionId === sessionId;
+  const currentFollowUps = isLoading ? pendingFollowUps.filter((item) => item.sessionId === sessionId) : [];
   const builtinScopeKey = sessionId ?? `draft:${draftScopeKey ?? "default"}`;
   const [builtinSessionState, setBuiltinSessionState] = useState<BuiltinSessionState>(
     () => readBuiltinSessionState(builtinScopeKey)
@@ -430,7 +443,7 @@ export default function ChatInput({
     || selectedExpert
     || selectedExpertTeam
     || selectedWorkspaceFileMentions.length > 0
-    || pendingFollowUps.length > 0,
+    || currentFollowUps.length > 0,
   );
   const showMentionSuggestions = Boolean(mentionTrigger && input !== dismissedMentionInput && mentionSuggestions.length > 0);
   const showFileSuggestions = Boolean(
@@ -495,16 +508,15 @@ export default function ChatInput({
   }, [focusSignal]);
 
   useEffect(() => {
-    setPendingFollowUps([]);
-    setIsFollowUpSubmitting(false);
-  }, [draftScopeKey]);
+    sessionIdRef.current = sessionId;
+    setGenerationInputMode("followup");
+  }, [sessionId]);
 
   useEffect(() => {
-    if (!isLoading) {
-      setPendingFollowUps([]);
-      setIsFollowUpSubmitting(false);
+    if (!isLoading && sessionId) {
+      setPendingFollowUps((items) => items.filter((item) => item.sessionId !== sessionId));
     }
-  }, [isLoading]);
+  }, [isLoading, sessionId]);
 
   useEffect(() => {
     const scopeChanged = draftScopeKey !== lastDraftScopeRef.current;
@@ -1059,21 +1071,30 @@ export default function ChatInput({
 
     const submittedAsFollowUp = isLoading;
     if (submittedAsFollowUp) {
-      setIsFollowUpSubmitting(true);
+      if (!supportsGenerationInput || !sessionId) return;
+      setSubmittingSessionId(sessionId);
       try {
-        await onSend(trimmedInput, images.length > 0 ? orderedImages : undefined, buildSendOptions());
-      } catch {
+        const promptId = await onSend(
+          trimmedInput,
+          images.length > 0 ? orderedImages : undefined,
+          { ...buildSendOptions(), generationInputMode },
+        );
+        if (typeof promptId !== "string" || !promptId) return;
+        setPendingFollowUps((current) => [...current, {
+          id: promptId,
+          sessionId,
+          mode: generationInputMode,
+          content: trimmedInput || `已追加 ${images.length + attachments.length} 个附件`,
+        }]);
+        if (sessionIdRef.current !== sessionId) return;
+      } catch (error) {
+        if (sessionIdRef.current === sessionId) {
+          setCommandNotice(error instanceof Error ? error.message : "追加消息失败，请重试。");
+        }
         return;
       } finally {
-        setIsFollowUpSubmitting(false);
+        setSubmittingSessionId((current) => current === sessionId ? null : current);
       }
-      setPendingFollowUps((current) => [
-        ...current,
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          content: trimmedInput || `已追加 ${images.length + attachments.length} 个附件`,
-        },
-      ]);
     } else {
       void onSend(trimmedInput, images.length > 0 ? orderedImages : undefined, buildSendOptions());
     }
@@ -1407,20 +1428,61 @@ export default function ChatInput({
 
           <div className="chat-composer__editor-wrap" onPointerDown={focusComposerFromBackground}>
             <div className="chat-composer__editor">
+              {isLoading && supportsGenerationInput && (trimmedInput || images.length > 0 || attachments.length > 0) && (
+                <div className="chat-composer__generation-route" role="group" aria-label="生成中消息的发送位置">
+                  <span>发送到</span>
+                  <button
+                    type="button"
+                    className={generationInputMode === "steer" ? "is-active" : ""}
+                    aria-pressed={generationInputMode === "steer"}
+                    title="在当前回答的下一个模型步骤中加入这条指令"
+                    onClick={() => setGenerationInputMode("steer")}
+                  >
+                    当前回答
+                  </button>
+                  <button
+                    type="button"
+                    className={generationInputMode === "followup" ? "is-active" : ""}
+                    aria-pressed={generationInputMode === "followup"}
+                    title="等当前回答结束后，作为新的下一轮执行"
+                    onClick={() => setGenerationInputMode("followup")}
+                  >
+                    下一轮
+                  </button>
+                </div>
+              )}
               {hasComposerStatus && (
                 <div className="chat-composer__status">
-                  {pendingFollowUps.map((followUp) => (
+                  {currentFollowUps.map((followUp) => (
                     <div
                       key={followUp.id}
-                      className="chat-composer__status-chip chat-composer__status-chip--pending"
-                      title={`已追加到当前回答：${followUp.content}`}
+                      className="chat-composer__status-chip-group chat-composer__status-chip--pending"
+                      title={`${followUp.mode === "steer" ? "已加入当前回答" : "已排入下一轮"}：${followUp.content}`}
                     >
-                      <LoaderCircle
-                        className="chat-composer__status-spinner"
-                        size={13}
-                        strokeWidth={1.8}
-                      />
-                      <span>已追加: {followUp.content}</span>
+                      <span className="chat-composer__status-chip-main">
+                        <LoaderCircle className="chat-composer__status-spinner" size={13} strokeWidth={1.8} />
+                        <span>{followUp.mode === "steer" ? "当前回答" : "下一轮"}: {followUp.content}</span>
+                      </span>
+                      {onCancelPendingInput && (
+                        <button
+                          type="button"
+                          className="chat-composer__status-chip-close"
+                          title="撤回这条待发送消息"
+                          aria-label="撤回待发送消息"
+                          onClick={() => {
+                            void onCancelPendingInput(followUp.sessionId, followUp.id).then((removed) => {
+                              setPendingFollowUps((items) => items.filter((item) => item !== followUp));
+                              if (!removed && sessionIdRef.current === followUp.sessionId) {
+                                setCommandNotice("这条消息已不在待发送队列，无法撤回。");
+                              }
+                            }).catch(() => {
+                              if (sessionIdRef.current === followUp.sessionId) setCommandNotice("撤回失败，请重试。");
+                            });
+                          }}
+                        >
+                          <X size={12} strokeWidth={1.8} />
+                        </button>
+                      )}
                     </div>
                   ))}
                   {isCompacting && (
@@ -1814,15 +1876,29 @@ export default function ChatInput({
                 </div>
               )}
               {isLoading ? (
-                <button
-                  onClick={onStop}
-                  className="chat-composer__submit chat-composer__submit--stop"
-                  title="停止生成"
-                  aria-label="停止生成"
-                  type="button"
-                >
-                  <Square className="chat-composer__submit-icon" size={18} strokeWidth={1.8} fill="currentColor" />
-                </button>
+                <>
+                  {supportsGenerationInput && sessionId && (trimmedInput || images.length > 0 || attachments.length > 0) && (
+                    <button
+                      onClick={() => void handleSubmit()}
+                      disabled={isSendBlocked || isFollowUpSubmitting}
+                      className="chat-composer__submit"
+                      title={generationInputMode === "steer" ? "加入当前回答" : "排入下一轮"}
+                      aria-label={generationInputMode === "steer" ? "加入当前回答" : "排入下一轮"}
+                      type="button"
+                    >
+                      <Send className="chat-composer__submit-icon" size={18} strokeWidth={1.8} />
+                    </button>
+                  )}
+                  <button
+                    onClick={onStop}
+                    className="chat-composer__submit chat-composer__submit--stop"
+                    title="停止生成"
+                    aria-label="停止生成"
+                    type="button"
+                  >
+                    <Square className="chat-composer__submit-icon" size={18} strokeWidth={1.8} fill="currentColor" />
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={() => void handleSubmit()}

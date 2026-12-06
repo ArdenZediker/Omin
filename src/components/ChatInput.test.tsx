@@ -463,11 +463,15 @@ describe("ChatInput", () => {
     );
   });
 
-  it("生成过程中可以通过回车追加，主按钮只保留停止入口", async () => {
-    const onSend = vi.fn();
+  it("生成中回车默认排入下一轮，并用 Host 回执撤回", async () => {
+    const onSend = vi.fn().mockResolvedValue("host-prompt-1");
+    const onCancelPendingInput = vi.fn().mockResolvedValue(true);
     render(
       <ChatInput
         onSend={onSend}
+        onCancelPendingInput={onCancelPendingInput}
+        sessionId="chat-a"
+        supportsGenerationInput
         isLoading
         onStop={vi.fn()}
       />
@@ -482,13 +486,15 @@ describe("ChatInput", () => {
       expect(onSend).toHaveBeenCalledWith(
         "补充一点背景",
         undefined,
-        expect.objectContaining({ attachments: undefined }),
+        expect.objectContaining({ generationInputMode: "followup" }),
       );
     });
     expect(textarea).toHaveValue("");
-    expect(screen.getByText("已追加: 补充一点背景")).toBeInTheDocument();
-    expect(screen.queryByTitle("追加到当前回答")).not.toBeInTheDocument();
+    expect(screen.getByText("下一轮: 补充一点背景")).toBeInTheDocument();
     expect(screen.getByTitle("停止生成")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "撤回待发送消息" }));
+    expect(onCancelPendingInput).toHaveBeenCalledWith("chat-a", "host-prompt-1");
+    await waitFor(() => expect(screen.queryByText("下一轮: 补充一点背景")).not.toBeInTheDocument());
   });
 
   it("追加失败时保留草稿且不显示已追加状态", async () => {
@@ -498,6 +504,8 @@ describe("ChatInput", () => {
     render(
       <ChatInput
         onSend={onSend}
+        sessionId="chat-a"
+        supportsGenerationInput
         isLoading
         onStop={vi.fn()}
       />
@@ -508,7 +516,23 @@ describe("ChatInput", () => {
 
     await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
     expect(textarea).toHaveValue("这条不能丢");
-    expect(screen.queryByText("已追加: 这条不能丢")).not.toBeInTheDocument();
+    expect(await screen.findByText("追加失败")).toBeInTheDocument();
+    expect(screen.queryByText("下一轮: 这条不能丢")).not.toBeInTheDocument();
+  });
+
+  it("按所选路由追加，并将排队提示留在原会话", async () => {
+    const onSend = vi.fn().mockResolvedValue("host-steer-1");
+    const props = { onSend, isLoading: true, onStop: vi.fn(), supportsGenerationInput: true };
+    const { rerender } = render(<ChatInput {...props} sessionId="chat-a" />);
+    fireEvent.change(screen.getByPlaceholderText("输入聊天内容..."), { target: { value: "限制输出范围" } });
+    fireEvent.click(screen.getByRole("button", { name: /^当前回答$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "加入当前回答" }));
+    expect(onSend).toHaveBeenCalledWith("限制输出范围", undefined, expect.objectContaining({ generationInputMode: "steer" }));
+    expect(await screen.findByText("当前回答: 限制输出范围")).toBeInTheDocument();
+    rerender(<ChatInput {...props} sessionId="chat-b" />);
+    expect(screen.queryByText("当前回答: 限制输出范围")).not.toBeInTheDocument();
+    rerender(<ChatInput {...props} sessionId="chat-a" />);
+    expect(screen.getByText("当前回答: 限制输出范围")).toBeInTheDocument();
   });
 
   it("selects a knowledge collection with @ and sends the collection id without the mention text", () => {

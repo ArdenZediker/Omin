@@ -7,7 +7,7 @@ import { COMPACT_WINDOW_LABEL, CURRENT_MODEL_STORAGE_KEY, MAIN_WINDOW_LABEL, PET
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { loadBasicSettings } from "../app/settingsStore";
 import { snapshotAttachments } from "../app/outputStorage";
-import { cancelAgentHostTurn, getAgentHostTurnStatus, readAgentHostTurnOutcome, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
+import { cancelAgentHostTurn, getActiveAgentHostTurn, getAgentHostTurnStatus, queueAgentHostFollowUp, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
 import { upsertModelRetryStep } from "../chat/agentHostProjection";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
@@ -57,6 +57,7 @@ import {
   createPreviewThrottler,
   createStructuredOutputFilter,
   resolveRunReply,
+  stripStructuredOutputBlocks,
   safelyEmitPetThoughtEvent,
   safelyEmitPetThoughtEventTo,
   canUseTauriEvents,
@@ -104,8 +105,36 @@ const ENABLE_AGENT_HOST_TURNS = resolveAgentHostTurnsEnabled(
 
 type PendingAgentHostFollowUp = {
   id: string;
+  hostPromptId?: string;
+  mode: "steer" | "followup";
   message: Message;
 };
+
+function composeAgentHostTurnMessages(
+  baseMessages: Message[],
+  pendingInputs: PendingAgentHostFollowUp[],
+  turnReplies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>,
+  artifacts: Artifact[],
+): Message[] {
+  const pendingById = new Map(pendingInputs.map((item) => [item.hostPromptId ?? item.id, item.message]));
+  const messages = [...stripPendingPlaceholder(baseMessages)];
+  for (const turn of turnReplies) {
+    for (const promptId of turn.promptIds) {
+      const prompt = pendingById.get(promptId);
+      if (!prompt) continue;
+      messages.push(prompt);
+      pendingById.delete(promptId);
+    }
+    const artifactIds = new Set(turn.message.steps?.flatMap((step) => step.type === "artifact" ? [step.artifactId] : []));
+    const turnArtifacts = artifacts.filter((artifact) => artifactIds.has(artifact.id));
+    messages.push({
+      ...turn.message,
+      content: stripStructuredOutputBlocks(turn.message.content).trim(),
+      ...(turnArtifacts.length ? { artifacts: turnArtifacts } : {}),
+    });
+  }
+  return messages;
+}
 
 type UseChatRuntimeArgs = {
   activeChatId: string | null;
@@ -237,12 +266,12 @@ export function useChatRuntime({
     activeChatIdRef.current = activeChatId;
   }, [activeChatId]);
 
-  const takePendingAgentHostFollowUps = useCallback((sessionId: string | null | undefined): Message[] => {
+  const takePendingAgentHostFollowUpEntries = useCallback((sessionId: string | null | undefined): PendingAgentHostFollowUp[] => {
     if (!sessionId) return [];
     const pending = pendingAgentHostFollowUpsRef.current.get(sessionId);
     if (!pending?.length) return [];
     pendingAgentHostFollowUpsRef.current.delete(sessionId);
-    return pending.map((item) => item.message);
+    return pending;
   }, []);
 
   const setSessionLoading = useCallback((sessionId: string, loading: boolean) => {
@@ -258,6 +287,16 @@ export function useChatRuntime({
 
   const isSessionLoading = useCallback((sessionId: string | null | undefined) => {
     return Boolean(sessionId && loadingSessionIdsRef.current.has(sessionId));
+  }, []);
+
+  const handleRemovePendingAgentHostInput = useCallback(async (sessionId: string, promptId: string) => {
+    const removed = await removePendingAgentHostInput(sessionId, promptId);
+    if (!removed) return false;
+    const remaining = (pendingAgentHostFollowUpsRef.current.get(sessionId) ?? [])
+      .filter((item) => item.hostPromptId !== promptId);
+    if (remaining.length > 0) pendingAgentHostFollowUpsRef.current.set(sessionId, remaining);
+    else pendingAgentHostFollowUpsRef.current.delete(sessionId);
+    return true;
   }, []);
 
   const startSessionRun = useCallback(
@@ -1202,7 +1241,8 @@ export function useChatRuntime({
   }, []);
 
   const finishTaskResult = useCallback(
-    (taskResult: TaskExecutionResult, sessionId: string | null | undefined, fallbackMessages: Message[]) => {
+    (taskResult: TaskExecutionResult, sessionId: string | null | undefined, fallbackMessages: Message[],
+      projectedHostMessages?: Message[]) => {
       const sessionTask = { ...taskResult, sessionId: taskResult.sessionId ?? sessionId ?? null };
       setTaskRuntimeState((current) => ({
         activeTask: sessionTask,
@@ -1224,6 +1264,25 @@ export function useChatRuntime({
             ? { ...taskResult.finalResult, turnDurationMs }
             : taskResult.finalResult,
         );
+        if (projectedHostMessages) {
+          const renderedMessages = projectedHostMessages.map((message, index) => {
+            if (index < conversationMessages.length || message.role !== "project") return message;
+            const isInitialReply = index === conversationMessages.length
+              || projectedHostMessages.slice(conversationMessages.length, index).every((item) => item.role !== "project");
+            return {
+              ...message,
+              ...(isInitialReply && taskResult.finalResult?.compactionTraces?.length
+                ? { compactionTraces: taskResult.finalResult.compactionTraces }
+                : {}),
+            };
+          });
+          setConversationMessagesForSession(sessionId, renderedMessages);
+          if (sessionId) {
+            applyUsageToSession(sessionId, taskResult.finalResult, renderedMessages);
+            commitConversationContext(sessionId, renderedMessages, taskResult.finalResult);
+          }
+          return;
+        }
         setConversationMessagesForSession(sessionId, [
           ...conversationMessages,
           {
@@ -2196,6 +2255,9 @@ export function useChatRuntime({
     async (content: string, images?: ChatImage[], options: ChatSendOptions = {}) => {
       const abortController = new AbortController();
       setError(null);
+      if (options.generationInputMode && !isSessionLoading(activeChatId)) {
+        throw new Error("当前回答已结束，请将这条消息作为新消息发送。");
+      }
       const hiddenContext = options.hiddenContext;
       const selectedKnowledgeCollectionId = options.knowledgeCollectionId?.trim() || null;
       const selectedKnowledgeCollection = selectedKnowledgeCollectionId && options.knowledgeCollectionName?.trim()
@@ -2248,8 +2310,14 @@ export function useChatRuntime({
         if (!ENABLE_AGENT_HOST_TURNS || !activeChatId) {
           throw new Error("当前引擎不支持在回答过程中追加消息");
         }
+        const mode = options.generationInputMode ?? "followup";
+        const expected = getActiveAgentHostTurn(activeChatId);
+        if (!expected) throw new Error("当前没有可追加的生成轮次，请稍后重试。");
+        if (selectedKnowledgeCollection || selectedExpert || selectedExpertTeam || selectedMode || hiddenContext?.trim()) {
+          throw new Error("生成期间追加消息沿用当前会话能力。请在当前任务结束后发送带新选择的消息。");
+        }
+        const generationRunId = sessionRunIdsRef.current.get(activeChatId);
 
-        const pendingId = generateTaskId();
         const pendingMessage: Message = {
           role: "user",
           content,
@@ -2261,29 +2329,37 @@ export function useChatRuntime({
           ...(selectedMode ? { selectedMode } : {}),
           ...(options.workspaceFileMentions?.length ? { workspaceFileMentions: options.workspaceFileMentions } : {}),
         };
+        const pendingId = generateTaskId();
         const pending = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
-        pendingAgentHostFollowUpsRef.current.set(activeChatId, [
-          ...pending,
-          { id: pendingId, message: pendingMessage },
-        ]);
-
+        pendingAgentHostFollowUpsRef.current.set(activeChatId, [...pending, { id: pendingId, mode, message: pendingMessage }]);
         try {
           const attachmentContext = await buildAttachmentContext(attachments);
           const followUpMentionContext = buildWorkspaceFileMentions(content, taskWorkspacePath).context;
-          await steerAgentHostTurn({
+          if (!isSessionLoading(activeChatId) || sessionRunIdsRef.current.get(activeChatId) !== generationRunId) {
+            throw new Error("当前回答已结束，请将这条消息作为新消息发送。");
+          }
+          const inputOptions = {
             omniSessionId: activeChatId,
             content: [content, attachmentContext, followUpMentionContext].filter(Boolean).join("\n\n"),
             images,
             modelId: executionModel,
-          });
+          };
+          const promptId = mode === "steer"
+            ? await steerAgentHostTurn({ ...inputOptions, expected })
+            : await queueAgentHostFollowUp(inputOptions);
+          const current = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
+          const pendingIndex = current.findIndex((item) => item.id === pendingId);
+          if (pendingIndex >= 0) {
+            const confirmed = [...current];
+            confirmed[pendingIndex] = { ...confirmed[pendingIndex], hostPromptId: promptId };
+            pendingAgentHostFollowUpsRef.current.set(activeChatId, confirmed);
+          }
+          return promptId;
         } catch (steerError) {
           const remaining = (pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [])
             .filter((item) => item.id !== pendingId);
-          if (remaining.length > 0) {
-            pendingAgentHostFollowUpsRef.current.set(activeChatId, remaining);
-          } else {
-            pendingAgentHostFollowUpsRef.current.delete(activeChatId);
-          }
+          if (remaining.length > 0) pendingAgentHostFollowUpsRef.current.set(activeChatId, remaining);
+          else pendingAgentHostFollowUpsRef.current.delete(activeChatId);
           const message = steerError instanceof Error ? steerError.message : "追加消息失败";
           setError(message);
           throw steerError;
@@ -2624,6 +2700,12 @@ export function useChatRuntime({
           agentHost: agentHostOptions && {
             ...agentHostOptions,
             onInterruptedTurn: (turn) => markInterruptedHostTurn(sessionId, runId, turn),
+            onInterruptedQueue: (replies) => {
+              if (!sessionId || sessionRunIdsRef.current.get(sessionId) !== runId) return;
+              const pendingInputs = takePendingAgentHostFollowUpEntries(sessionId);
+              const messages = composeAgentHostTurnMessages(conversationMessagesForTask, pendingInputs, replies, pendingArtifactsRef.current);
+              setConversationMessagesForSession(sessionId, messages);
+            },
           },
         });
 
@@ -2697,10 +2779,15 @@ export function useChatRuntime({
           finalResult: taskResult.finalResult,
           toolOutput: taskResult.toolResult?.outputText,
         }, streamedProjectReply);
-        const completedConversationMessages = [
-          ...conversationMessages,
-          ...takePendingAgentHostFollowUps(sessionId),
-        ];
+        const pendingHostInputs = takePendingAgentHostFollowUpEntries(sessionId);
+        const completedConversationMessages = taskResult.finalResult.agentHostTurnReplies?.length
+          ? composeAgentHostTurnMessages(
+              conversationMessages,
+              pendingHostInputs,
+              taskResult.finalResult.agentHostTurnReplies,
+              pendingArtifactsRef.current,
+            )
+          : conversationMessages;
         updateStreamPreview(true);
         updateThoughtPreview(true);
         if (hasPetThought && isCurrentPetThought(petThoughtId, sessionId)) {
@@ -2712,10 +2799,12 @@ export function useChatRuntime({
           );
         }
         dismissPetThoughtWhenSessionVisible(sessionId, petThoughtId);
+        const replyTask = applyProjectReplyToTaskResult(taskResult, projectReply);
         finishTaskResult(
-          applyProjectReplyToTaskResult(taskResult, projectReply),
+          replyTask,
           sessionId,
-          completedConversationMessages,
+          conversationMessages,
+          taskResult.finalResult.agentHostTurnReplies?.length ? completedConversationMessages : undefined,
         );
       } catch (sendError) {
         // 同主发送流程：不能用 isCurrentSessionRun 守卫——abort 后它恒为 false，
@@ -2751,13 +2840,8 @@ export function useChatRuntime({
         // 统一清理可能残留的空 assistant 占位消息：流式成功时内容已填充不会被误删；
         // 失败/中止时删除占位，避免当前会话或重启后 UI 认为仍在流式中而锁死输入框；
         // 同时把遗留的 running 过渡态步骤定案为 interrupted（中断信息随消息持久化）。
-        const remainingFollowUps = takePendingAgentHostFollowUps(sessionId);
-        setConversationMessagesForSession(sessionId, (prev) => {
-          const settled = settleInterruptedSteps(stripPendingPlaceholder(prev));
-          return remainingFollowUps.length > 0
-            ? [...settled, ...remainingFollowUps]
-            : settled;
-        });
+        takePendingAgentHostFollowUpEntries(sessionId);
+        setConversationMessagesForSession(sessionId, (prev) => settleInterruptedSteps(stripPendingPlaceholder(prev)));
       }
     },
     [
@@ -2791,7 +2875,7 @@ export function useChatRuntime({
       setLastProjectReasoning,
       startSessionRun,
       startPetThought,
-      takePendingAgentHostFollowUps,
+      takePendingAgentHostFollowUpEntries,
       updatePetThought,
       view,
     ]
@@ -2959,6 +3043,7 @@ export function useChatRuntime({
     handleNewChatInProject,
     handleRegenerateMessage,
     handleSend,
+    handleRemovePendingAgentHostInput,
     runScheduledSessionTurn,
     handlePetThoughtReply,
     handleStop,

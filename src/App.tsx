@@ -518,6 +518,7 @@ function MainApp() {
     handleNewChatInProject,
     handleRegenerateMessage,
     handleSend,
+    handleRemovePendingAgentHostInput,
     runScheduledSessionTurn,
     handleStop,
     handleSubmitEditedUserMessage,
@@ -1133,6 +1134,10 @@ function MainApp() {
           onSelectChat={handleSelectChat}
           onUpdateProject={updateProjectProfile}
           onSend={handleSend}
+          onCancelPendingInput={(sessionId, promptId) => sessionId
+            ? handleRemovePendingAgentHostInput(sessionId, promptId)
+            : Promise.resolve(false)}
+          supportsGenerationInput={import.meta.env.VITE_OMNI_AGENT_HOST !== "0"}
           onSetOpenChatMenu={setOpenChatMenu}
           onSettingsOpen={desktopActions.openSettings}
           onShareChat={handleShareChat}
