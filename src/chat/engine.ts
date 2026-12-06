@@ -446,8 +446,10 @@ export async function compactHistoryNow(options: {
   modelConfig?: ModelConfig;
   signal?: AbortSignal;
   tools?: ChatToolParam[];
+  /** Pre-send Host pressure check; compacted history is not persisted. */
+  trigger?: "manual" | "precheck";
 }): Promise<{ messages: Message[]; compaction?: { removedCount: number; fallback: boolean; cacheEpoch?: number; trace?: CompactionTrace } }> {
-  return compactOnce({ ...options, force: true, trigger: "manual" });
+  return compactOnce({ ...options, force: options.trigger === "precheck" ? false : true, trigger: options.trigger ?? "manual" });
 }
 
 /**

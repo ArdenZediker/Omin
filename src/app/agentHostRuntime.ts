@@ -32,6 +32,8 @@ import type {
   ChatToolCallResult,
 } from "../chat/types";
 import type { ToolCallOutcome } from "../chat/engine";
+import { compactHistoryNow } from "../chat/engine";
+import type { CompactionTrace } from "../chat/compactionTrace";
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
 import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
 import {
@@ -380,6 +382,8 @@ export interface AgentHostTurnOptions {
   knowledgeContext?: KnowledgeContextResult | null;
   /** 本轮目录可见技能证据；由 buildAgentHostContext 传入。 */
   skillUsage?: SkillUsageRecord[];
+  /** Host 发送前压力压缩的只读轨迹；已压缩历史不持久化。 */
+  onCompactionTrace?: (trace: CompactionTrace) => void;
   tools?: ChatToolParam[];
   executeClientToolCall?: (
     call: ChatToolCall,
@@ -594,6 +598,22 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     await configureAgentSessionTools(hostSessionId, options.tools);
   }
   options.signal?.throwIfAborted();
+
+  if (options.history.length > 0) {
+    try {
+      const pressure = await compactHistoryNow({
+        model: options.modelId,
+        requestMessages: options.history,
+        trigger: "precheck",
+        signal: options.signal,
+      });
+      if (pressure.compaction?.trace) {
+        options.onCompactionTrace?.(pressure.compaction.trace);
+      }
+    } catch {
+      // Pressure compaction is advisory only; never block the Host turn.
+    }
+  }
 
   const startedAt = performance.now();
   const omniSessionId = options.omniSessionId;

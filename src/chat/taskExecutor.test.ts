@@ -290,6 +290,11 @@ describe("真实任务阶段的失败和取消", () => {
 });
 
 describe("executeTask Agent Host 过程步骤", () => {
+  beforeEach(() => {
+    mockedAgentHostContext.mockReset();
+    mockedAgentHostContext.mockResolvedValue({ system: "", knowledgeContext: null, steps: [], skillUsage: [] });
+  });
+
   it("最终结果保留知识库上下文阶段的检索动作，并与 Host 工具步骤合并", async () => {
     const knowledgeSearch = {
       type: "action" as const,
@@ -323,6 +328,39 @@ describe("executeTask Agent Host 过程步骤", () => {
 
     expect(result.status).toBe("completed");
     expect(result.finalResult?.steps).toEqual([knowledgeSearch, hostToolStep]);
+  });
+
+  it("surfaces Host pre-send compaction traces as durable step evidence", async () => {
+    mockedAgentHostTurn.mockImplementationOnce(async (options) => {
+      options.onCompactionTrace?.({
+        id: "compact-precheck",
+        at: 1,
+        trigger: "precheck",
+        method: "stub",
+        state: "applied",
+        removedCount: 3,
+      });
+      return { content: "ok", steps: [] } as unknown as Awaited<ReturnType<typeof runAgentHostTurn>>;
+    });
+
+    const result = await executeTask({
+      model: "gpt-test",
+      messages: [{ role: "user", content: "继续" }],
+      agentHost: { omniSessionId: "session-precheck", cwd: "D:/workspace" },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.finalResult?.compactionTraces).toEqual([{
+      id: "compact-precheck",
+      at: 1,
+      trigger: "precheck",
+      method: "stub",
+      state: "applied",
+      removedCount: 3,
+    }]);
+    expect(result.finalResult?.steps?.some((step) =>
+      step.type === "action" && step.label === "压缩" && step.compactionTrace?.trigger === "precheck",
+    )).toBe(true);
   });
 
   it("Agent Host 结果剥离隐藏结构块，并保留解析出的摘要和记忆", async () => {

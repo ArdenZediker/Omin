@@ -188,6 +188,8 @@ export async function executeTask(options: {
         };
         const agentHost = options.agentHost;
         const explicitSkillUsage = options.skillUsage?.length ? options.skillUsage : undefined;
+        const compactionTraces: import("./compactionTrace").CompactionTrace[] = [];
+        const compactionSteps: ChatStep[] = [];
         const finalResult = agentHost
           ? await (async () => {
               const latestUserIndex = (() => {
@@ -229,10 +231,24 @@ export async function executeTask(options: {
                 onChunk: onModelChunk,
                 onReasoning: onModelReasoning,
                 onToolStep: onModelToolStep,
+                onCompactionTrace: (trace) => {
+                  compactionTraces.push(trace);
+                  const compactionStep = {
+                    type: "action",
+                    label: "压缩",
+                    title: "Context Compaction",
+                    icon: "Archive",
+                    compactionTrace: trace,
+                    detail: `发送前压力检查已压缩 ${trace.removedCount} 条较早消息`,
+                  } as ChatStep;
+                  compactionSteps.push(compactionStep);
+                  onModelToolStep(compactionStep);
+                },
               });
-              const steps = [...hostContext.steps, ...(hostResult.steps ?? [])];
+              const steps = [...hostContext.steps, ...compactionSteps, ...(hostResult.steps ?? [])];
               return {
                 ...hostResult,
+                ...(compactionTraces.length ? { compactionTraces } : {}),
                 ...(hostResult.skillUsage || hostContext.skillUsage.length || explicitSkillUsage
                   ? { skillUsage: [...hostContext.skillUsage, ...(explicitSkillUsage ?? []), ...(hostResult.skillUsage ?? [])] }
                   : {}),
