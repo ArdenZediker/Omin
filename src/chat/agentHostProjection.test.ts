@@ -3,6 +3,7 @@ import type { AgentEvent } from "../agent-core";
 import type { Message } from "../adapters/types";
 import {
   projectAgentHostTurnOutline,
+  projectAgentHostTurnPrefix,
   projectAgentHostTurns,
   reconcileAgentHostTurns,
 } from "./agentHostProjection";
@@ -336,5 +337,40 @@ describe("Agent Host turn outline", () => {
 
     expect(outline).toEqual([{ turn: 1, seq: 1, prompt: "", response: "最终回答" }]);
     expect(JSON.stringify(outline)).not.toContain("secret tool body");
+  });
+});
+
+describe("projectAgentHostTurnPrefix", () => {
+  it("rebuilds completed turn prompts and replies without tool body text", () => {
+    const events = [
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "c1", name: "read_file", isError: false,
+        message: { id: "t1", role: "tool", createdAt: 2, content: [{ type: "text", text: "secret tool body" }] },
+      } }, 2),
+      event({ type: "assistant/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "a1", role: "assistant", createdAt: 3, content: [{ type: "text", text: "第一轮回答" }] },
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } }, 4),
+      event({ type: "user/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "u1", role: "user", createdAt: 1, content: [{ type: "text", text: "第一轮提问" }] },
+      } }, 5),
+      event({ type: "turn/started", payload: { turn: 2 } }, 6),
+      event({ type: "user/message", payload: {
+        turn: 2, step: 1,
+        message: { id: "u2", role: "user", createdAt: 6, content: [{ type: "text", text: "第二轮提问" }] },
+      } }, 7),
+    ];
+
+    const prefix = projectAgentHostTurnPrefix(events, 1);
+    expect(prefix.map((message) => ({ role: message.role, content: message.content }))).toEqual([
+      { role: "user", content: "第一轮提问" },
+      { role: "project", content: "第一轮回答" },
+    ]);
+    expect(prefix[1]?.agentHost).toEqual({ sessionId: "host-prefix", turn: 1, completedSeq: 4 });
+    expect(() => projectAgentHostTurnPrefix(events, 2)).toThrow("尚未结束");
+    expect(JSON.stringify(projectAgentHostTurnOutline(events))).not.toContain("secret tool body");
   });
 });

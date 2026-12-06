@@ -39,7 +39,7 @@ import {
   type ChatStorageSyncRole,
 } from "../chat/crossWindowSync";
 import { clearProjectArtifacts, clearSessionArtifacts } from "../chat/artifacts";
-import { deleteAgentHostSession, forkAgentHostSessionThroughTurn } from "../app/agentHostRuntime";
+import { deleteAgentHostSession, forkAgentHostSessionThroughTurn, readAgentHostTurnPrefix } from "../app/agentHostRuntime";
 import type {
   ProjectMemoryRecord,
   Project,
@@ -582,8 +582,15 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     }): Promise<ChatSession> => {
       const source = chatSessionsRef.current.find((session) => session.id === options.sourceSessionId);
       if (!source) throw new Error("源会话不存在，无法创建分支");
+      const projectedTurn = source.messages.some((message) => message.agentHost?.turn === options.turn);
+      const messages = projectedTurn
+        ? options.messages
+        : await readAgentHostTurnPrefix(options.sourceSessionId, options.turn);
+      if (!projectedTurn && messages.length === 0) {
+        throw new Error("源会话没有持久 Host 轮次，无法从该轮创建分支");
+      }
       const session = createChatSession(
-        options.messages,
+        messages,
         source.projectId,
         source.expertBinding,
       );

@@ -414,3 +414,37 @@ export function projectAgentHostTurnOutline(
 
   return [...entries.values()].sort((left, right) => left.turn - right.turn);
 }
+
+/**
+ * Rebuilds an interactive transcript prefix through one completed turn.
+ * Prompts come from durable `user/message` facts, replies from the existing
+ * turn projection. Intended for long sessions whose earlier turns were never
+ * loaded into the local Omni store; it is a read-only reconstruction, never a
+ * tool replay.
+ */
+export function projectAgentHostTurnPrefix(
+  events: readonly AgentEvent[],
+  throughTurn: number,
+): Message[] {
+  if (![...events].some((event) => event.type === "turn/completed" && event.payload.turn === throughTurn)) {
+    throw new Error(`Host 轮次 ${throughTurn} 不存在或尚未结束`);
+  }
+  const replies = projectAgentHostTurns(events, "host-prefix");
+  if (!replies.some((turn) => turn.agentHost.turn === throughTurn)) {
+    throw new Error(`Host 轮次 ${throughTurn} 不存在或尚未结束`);
+  }
+  const promptsByTurn = new Map<number, string>();
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (event.type !== "user/message") continue;
+    const text = boundedPreview(event.payload.message, Number.MAX_SAFE_INTEGER);
+    if (!text) continue;
+    promptsByTurn.set(event.payload.turn, text);
+  }
+  const transcript: Message[] = [];
+  for (const turn of replies) {
+    if (turn.agentHost.turn > throughTurn) break;
+    transcript.push({ role: "user", content: promptsByTurn.get(turn.agentHost.turn) ?? "" });
+    transcript.push(turn.message);
+  }
+  return transcript;
+}

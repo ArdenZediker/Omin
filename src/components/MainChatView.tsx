@@ -2901,9 +2901,7 @@ export default function MainChatView({
                     const messageIndex = messages.findIndex((message) =>
                       message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
                     );
-                    const forkPoint = messageIndex >= 0
-                      ? messages.slice(0, messageIndex + 1)
-                      : null;
+                    const canFork = messageIndex >= 0 || entry.response.trim().length > 0;
                     const jump = () => {
                       if (messageIndex < 0) return;
                       const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
@@ -2936,12 +2934,12 @@ export default function MainChatView({
                         <button
                           type="button"
                           className="chat-topic-panel__inline-action"
-                          disabled={messageIndex < 0 || !forkPoint}
+                          disabled={!canFork}
                           title="复制已完成轮次前缀，开启新分支；不重放历史工具，也不回滚工作区"
                           onClick={(event) => {
                             event.stopPropagation();
-                            if (!forkPoint) return;
-                            void onForkFromOutline(activeChatId ?? "", entry.turn, forkPoint);
+                            const prefix = messageIndex >= 0 ? messages.slice(0, messageIndex + 1) : [];
+                            void onForkFromOutline(activeChatId ?? "", entry.turn, prefix);
                           }}
                         >
                           开分支

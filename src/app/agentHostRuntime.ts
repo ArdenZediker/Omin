@@ -40,6 +40,7 @@ import {
   projectAgentHostTurns,
   reconcileAgentHostTurns,
   projectAgentHostTurnOutline,
+  projectAgentHostTurnPrefix,
   type AgentHostTurnOutlineEntry,
 } from "../chat/agentHostProjection";
 
@@ -216,6 +217,37 @@ export async function forkAgentHostSessionThroughTurn(
     turn,
     throughSeq,
   };
+}
+
+/**
+ * Read-only reconstruction of an interactive transcript prefix through a
+ * completed turn. Long sessions may not have earlier turns in the local Omni
+ * store, so this pages durable events without starting a model turn.
+ */
+export async function readAgentHostTurnPrefix(
+  omniSessionId: string,
+  turn: number,
+): Promise<Message[]> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return [];
+  await rehydrateAgentHostProviders(await startAgentHost());
+  const events: AgentEvent[] = [];
+  let afterSeq = 0;
+  let completed = false;
+  while (!completed) {
+    const window = await requestAgentHost<{ events: AgentEvent[] }>(
+      "session.events",
+      { sessionId: hostSessionId, afterSeq, limit: 2000 },
+    );
+    if (window.events.length === 0) break;
+    events.push(...window.events);
+    const lastSeq = window.events[window.events.length - 1]!.seq;
+    completed = window.events.length < 2000
+      || window.events.some((event) => event.type === "turn/completed" && event.payload.turn === turn);
+    if (lastSeq <= afterSeq) break;
+    afterSeq = lastSeq;
+  }
+  return projectAgentHostTurnPrefix(events, turn);
 }
 
 export async function readAgentHostTurnOutcome(
