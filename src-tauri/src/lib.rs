@@ -42,9 +42,9 @@ mod storage_paths;
 /// 工具结果超长输出的通用 spill 管道（shell / git / MCP 共用）。
 mod tool_output_spill;
 mod webtools;
+mod workbuddy_expert_import;
 mod workspace_files;
 mod workspace_launcher;
-mod workbuddy_expert_import;
 
 // 从 lib.rs 拆分出去的四个模块，用私有 glob 取回其中的函数与类型。
 // 这些模块内部**不要**写 `use super::*`：那会把 crate 根的 `__cmd__*` 宏吸进模块，

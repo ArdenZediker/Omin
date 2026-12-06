@@ -91,7 +91,9 @@ pub(crate) fn migrate_legacy_project_data(connection: &Connection) -> Result<(),
     if table_exists(connection, "chat_sessions")
         && !table_has_column(connection, "chat_sessions", "expert_binding_json").unwrap_or(false)
     {
-        guarded("ALTER TABLE chat_sessions ADD COLUMN expert_binding_json TEXT NOT NULL DEFAULT 'null'");
+        guarded(
+            "ALTER TABLE chat_sessions ADD COLUMN expert_binding_json TEXT NOT NULL DEFAULT 'null'",
+        );
     }
 
     Ok(())
