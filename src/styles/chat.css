@@ -6644,6 +6644,11 @@
   color: var(--omni-app-success);
 }
 
+.exec-card__badge--session {
+  background: color-mix(in srgb, var(--omni-info, #2563eb) 12%, transparent);
+  color: var(--omni-info, #2563eb);
+}
+
 .exec-card__cmd {
   flex: 1 1 auto;
   min-width: 0;
@@ -6814,6 +6819,66 @@ span.exec-web-item__title:hover {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* session 卡：历史会话搜索/回读锚点列表（锚点点击跳回消息） */
+.exec-session-items {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--omni-panel-border, #e5e7eb) 70%, transparent);
+}
+
+.exec-session-group + .exec-session-group {
+  margin-top: 4px;
+}
+
+.exec-session-group__title {
+  margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--omni-message-text, #1f2329) 88%, transparent);
+}
+
+.exec-session-group__title > span {
+  font-weight: 400;
+  color: var(--omni-message-muted, #646a73);
+}
+
+.exec-session-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.exec-session-item__anchor {
+  flex: 0 0 auto;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  color: var(--omni-info, #2563eb);
+  white-space: nowrap;
+}
+
+.exec-session-item__anchor:hover {
+  text-decoration: underline;
+}
+
+.exec-session-item__excerpt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--omni-message-text, #1f2329) 82%, transparent);
 }
 
 .exec-action__icon {

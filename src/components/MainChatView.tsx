@@ -668,6 +668,40 @@ export default function MainChatView({
     ],
   );
 
+  // 点击 /search_sessions / /read_session 稳定锚点：跳回对应消息。
+  // 当前会话直接复用「历史提问」的 pulse 高亮定位；跨会话先切换会话，等消息渲染后再重试定位
+  // （selectChatSession 是同步 state 更新，DOM 渲染要等下一帧）。title 锚点只跳会话顶部。
+  const handleJumpToMessageAnchor = useCallback(
+    (anchor: string) => {
+      const [anchorSessionId, anchorKind, rawMessageIndex] = anchor.split(":");
+      if (!anchorSessionId) return;
+      const messageIndex =
+        anchorKind === "message" && rawMessageIndex != null ? Number(rawMessageIndex) : null;
+      const reveal = (): boolean => {
+        if (messageIndex == null || !Number.isFinite(messageIndex)) return false;
+        const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
+        if (!(target instanceof HTMLElement)) return false;
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.classList.add("chat-message--pulse-highlight");
+        window.setTimeout(() => {
+          target.classList.remove("chat-message--pulse-highlight");
+        }, 1600);
+        return true;
+      };
+
+      if (anchorSessionId !== activeChatId) onSelectChat(anchorSessionId);
+      // title 锚点只负责切到对应会话（顶部由选中会话的默认滚动承担），不做消息定位
+      if (messageIndex == null || !Number.isFinite(messageIndex)) return;
+      if (reveal()) return;
+      let attempts = 0;
+      const timer = window.setInterval(() => {
+        attempts += 1;
+        if (reveal() || attempts >= 10) window.clearInterval(timer);
+      }, 60);
+    },
+    [activeChatId, onSelectChat],
+  );
+
   // 「变更」面板当前展示的条目：由消息内「查看所有变更」按钮把该条消息的工具步骤汇总传上来（非 git，任务级文件改动清单）。
   const [changesEntries, setChangesEntries] = useState<ChangeEntry[]>([]);
 
@@ -2770,6 +2804,7 @@ export default function MainChatView({
                           setSidePanelTab("changes");
                         }}
                         onOpenFileLocation={handleOpenFileLocation}
+                        onJumpToMessageAnchor={handleJumpToMessageAnchor}
                         onOpenBackgroundSession={onOpenBackgroundSession}
                         getProjectLabel={getProjectLabel}
                         onOpenAttachment={handleOpenAttachment}

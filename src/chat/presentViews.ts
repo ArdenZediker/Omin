@@ -16,6 +16,20 @@ export interface WebResultItem {
   snippet: string;
 }
 
+export interface SessionAnchorMatch {
+  /** 稳定锚点：sessionId:message:index 或 sessionId:title */
+  anchor: string;
+  role: string;
+  excerpt: string;
+}
+
+export interface SessionAnchorGroup {
+  sessionId: string;
+  title: string;
+  messageCount?: number;
+  matches: SessionAnchorMatch[];
+}
+
 export type ToolPresentView =
   | {
       kind: "terminal";
@@ -49,6 +63,19 @@ export type ToolPresentView =
       mode: "search" | "fetch";
       source: string;
       items: WebResultItem[];
+      clipped: boolean;
+    }
+  | {
+      kind: "session";
+      mode: "search" | "read";
+      /** search：命中会话标题；read：回读会话标题 */
+      sessionTitle: string;
+      sessionId: string;
+      query?: string;
+      messageCount?: number;
+      matches: SessionAnchorMatch[];
+      /** search 多会话命中时按会话分组；read 恒为单个会话 */
+      sessions?: SessionAnchorGroup[];
       clipped: boolean;
     };
 
@@ -197,6 +224,104 @@ function parseWebFetchView(result: string): Extract<ToolPresentView, { kind: "we
   };
 }
 
+/** 校验稳定锚点格式（sessionId 不含冒号；允许 title 与 message:index 两种） */
+function isSessionAnchor(anchor: string): boolean {
+  return /^[^:\s]{1,200}:(?:title|message:\d+)$/.test(anchor);
+}
+
+/** /search_sessions：解析「N. 标题 [当前] | ID=… | N 条消息 | 锚点：…」命中行 */
+function parseSearchSessionsView(
+  args: string,
+  result: string,
+): Extract<ToolPresentView, { kind: "session" }> | null {
+  const { text: body } = stripClippedNote(result ?? "");
+  const query = extractStringArg(args, "query", "keyword", "q");
+  const matches: SessionAnchorMatch[] = [];
+  const sessions: SessionAnchorGroup[] = [];
+
+  for (const line of body.split(/\r?\n/)) {
+    const entry =
+      /^(\d+)\.\s(.+?)(?:\s\[当前\])?\s\|\sID=([^|\s]+)\s\|\s(\d+)\s条消息\s\|\s锚点：\s*(.+)$/.exec(line);
+    if (!entry) continue;
+    const currentSessionTitle = entry[2]?.trim() ?? "";
+    const currentSessionId = entry[3]?.trim() ?? "";
+    const currentCount = Number(entry[4]);
+    const anchors = (entry[5] ?? "").split(/\s+/).filter(isSessionAnchor);
+    if (!currentSessionId || anchors.length === 0) continue;
+
+    const currentMatches: SessionAnchorMatch[] = [];
+    for (const anchor of anchors) {
+      const titleIndex = Number(/:message:(\d+)$/.exec(anchor)?.[1]);
+      currentMatches.push({
+        anchor,
+        role: /:title$/.test(anchor)
+          ? "标题"
+          : Number.isFinite(titleIndex)
+            ? `消息 #${titleIndex + 1}`
+            : "消息",
+        excerpt: currentSessionTitle,
+      });
+    }
+    sessions.push({
+      sessionId: currentSessionId,
+      title: currentSessionTitle,
+      ...(Number.isFinite(currentCount) ? { messageCount: currentCount } : {}),
+      matches: currentMatches,
+    });
+    matches.push(...currentMatches);
+  }
+  if (matches.length === 0) return null;
+  const firstSession = sessions[0];
+  return {
+    kind: "session",
+    mode: "search",
+    sessionTitle: firstSession.title,
+    sessionId: firstSession.sessionId,
+    ...(query ? { query } : {}),
+    ...(firstSession.messageCount !== undefined ? { messageCount: firstSession.messageCount } : {}),
+    matches,
+    sessions,
+    clipped: false,
+  };
+}
+
+/** /read_session：解析头部（会话/ID/消息数/关键词）与「N. [anchor] 角色：摘录」 */
+function parseReadSessionView(
+  args: string,
+  result: string,
+): Extract<ToolPresentView, { kind: "session" }> | null {
+  const { text: body } = stripClippedNote(result ?? "");
+  const sessionId = /^ID：(.+)$/m.exec(body)?.[1]?.trim() ?? "";
+  const sessionTitle = /^会话：(.+)$/m.exec(body)?.[1]?.trim() ?? "";
+  const messageCountText = /^消息数：(\d+)$/m.exec(body)?.[1];
+  const query = /^读取关键词：(.+)$/m.exec(body)?.[1]?.trim();
+  const matches: SessionAnchorMatch[] = [];
+
+  for (const line of body.split(/\r?\n/)) {
+    const entry = /^(\d+)\.\s\[([^[\]]+)\]\s([^：]+)：(.*)$/.exec(line);
+    if (!entry) continue;
+    const anchor = entry[2]?.trim() ?? "";
+    if (!isSessionAnchor(anchor)) continue;
+    matches.push({
+      anchor,
+      role: entry[3]?.trim() || "消息",
+      excerpt: entry[4]?.trim() ?? "",
+    });
+  }
+  if (!sessionId || matches.length === 0) return null;
+  const messageCount = messageCountText ? Number(messageCountText) : undefined;
+  return {
+    kind: "session",
+    mode: "read",
+    sessionTitle: sessionTitle || extractStringArg(args, "sessionId"),
+    sessionId,
+    ...(query ? { query } : {}),
+    ...(messageCount !== undefined ? { messageCount } : {}),
+    matches,
+    clipped: false,
+  };
+}
+
 /**
  * 从 ChatStep 字段推导展示视图；无匹配类型（或执行失败）返回 null，
  * 调用方回落到普通文本预览。
@@ -211,6 +336,8 @@ export function inferPresentView(
   if (name === "read_file") return parseReadView(result);
   if (name === "web_search") return parseWebSearchView(args, result);
   if (name === "web_fetch") return parseWebFetchView(result);
+  if (name === "search_sessions") return parseSearchSessionsView(args, result);
+  if (name === "read_session") return parseReadSessionView(args, result);
   if (fileDiff?.diffContent?.trim()) {
     return {
       kind: "diff",

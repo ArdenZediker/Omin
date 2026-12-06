@@ -103,6 +103,8 @@ interface ChatMessageProps {
   onOpenChangesPanel?: (entries: ChangeEntry[]) => void;
   /** 点击 /search_files 命中行：在右侧产物面板打开该文件并定位行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
+  /** 点击 /search_sessions / /read_session 锚点：跳回对应会话消息（跨会话由调用方切换会话） */
+  onJumpToMessageAnchor?: (anchor: string) => void;
   /** 点击消息中的文件附件：在右侧产物面板打开该文件 */
   onOpenAttachment?: (path: string) => void;
   onOpenBackgroundSession?: (runId: string) => void;
@@ -122,6 +124,7 @@ export default function ChatMessage({
   onSaveAsMarkdown,
   onOpenChangesPanel,
   onOpenFileLocation,
+  onJumpToMessageAnchor,
   onOpenAttachment,
   onOpenBackgroundSession,
   getProjectLabel,
@@ -524,6 +527,7 @@ export default function ChatMessage({
             interrupted={message.agentHost?.interrupted}
             turnDurationMs={message.turnUsage?.turnDurationMs ?? message.turnUsage?.modelDurationMs}
             onOpenFileLocation={onOpenFileLocation}
+            onJumpToMessageAnchor={onJumpToMessageAnchor}
             onOpenBackgroundSession={onOpenBackgroundSession}
             getProjectLabel={getProjectLabel}
           />
@@ -709,6 +713,7 @@ function ProcessBlock({
   turnDurationMs,
   forceExpandSignal,
   onOpenFileLocation,
+  onJumpToMessageAnchor,
   onOpenBackgroundSession,
   getProjectLabel,
 }: {
@@ -722,6 +727,7 @@ function ProcessBlock({
   forceExpandSignal?: number;
   /** 点击 /search_files 命中行：在产物面板打开文件并定位行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
+  onJumpToMessageAnchor?: (anchor: string) => void;
   onOpenBackgroundSession?: (runId: string) => void;
   getProjectLabel?: (projectId: string) => string | undefined;
 }) {
@@ -852,6 +858,7 @@ function ProcessBlock({
               legacyTools={!useSteps ? toolCallResults : undefined}
               isStreaming={isStreaming}
               onOpenFileLocation={onOpenFileLocation}
+              onJumpToMessageAnchor={onJumpToMessageAnchor}
               onOpenBackgroundSession={onOpenBackgroundSession}
               getProjectLabel={getProjectLabel}
             />

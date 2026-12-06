@@ -394,4 +394,35 @@ describe("ExecutionTimeline · 单一滚动容器下的「超长内容默认收�
     expect(container.querySelector(".exec-seg__preview")!.textContent).toBe("再看看当前实现");
     expect(container.querySelector(".exec-seg__preview")!.textContent).not.toContain("**");
   });
+
+  it("read_session 渲染 session 卡，点击锚点回调稳定锚点", () => {
+    const onJumpToMessageAnchor = vi.fn();
+    const steps: ChatStep[] = [
+      {
+        type: "tool_call",
+        name: "read_session",
+        arguments: JSON.stringify({ sessionId: "session-a", query: "预算" }),
+        result: [
+          "会话：项目预算讨论",
+          "ID：session-a",
+          "消息数：9",
+          "读取关键词：预算",
+          "",
+          "1. [session-a:message:2] 用户：请补充预算…",
+          "2. [session-a:message:5] 助手：预算已按季度拆分…",
+        ].join("\n"),
+      },
+    ];
+    const { container } = render(<ExecutionTimeline steps={steps} onJumpToMessageAnchor={onJumpToMessageAnchor} />);
+
+    expect(container.querySelector(".exec-card__badge--session")).not.toBeNull();
+    expect(container.querySelector(".exec-card__cmd")!.textContent).toBe("项目预算讨论");
+    const anchors = container.querySelectorAll<HTMLButtonElement>(".exec-session-item__anchor");
+    expect(anchors.length).toBe(2);
+
+    fireEvent.click(anchors[0]);
+    expect(onJumpToMessageAnchor).toHaveBeenCalledWith("session-a:message:2");
+    fireEvent.click(anchors[1]);
+    expect(onJumpToMessageAnchor).toHaveBeenCalledWith("session-a:message:5");
+  });
 });

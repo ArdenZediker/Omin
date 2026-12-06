@@ -105,6 +105,7 @@ export function ExecutionTimeline({
   isStreaming,
   mode = "all",
   onOpenFileLocation,
+  onJumpToMessageAnchor,
   onOpenBackgroundSession,
   getProjectLabel,
 }: {
@@ -121,6 +122,8 @@ export function ExecutionTimeline({
   mode?: "all" | "reasoning" | "execution";
   /** 点击 /search_files 命中行回调：参数为匹配路径（相对工作区或绝对路径）与行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
+  /** 点击 /search_sessions / /read_session 锚点：跳回对应会话消息（跨会话由调用方切换会话） */
+  onJumpToMessageAnchor?: (anchor: string) => void;
   onOpenBackgroundSession?: (runId: string) => void;
   /** Resolves a persisted project id into its current title; missing ids fall back in details. */
   getProjectLabel?: (projectId: string) => string | undefined;
@@ -270,6 +273,7 @@ export function ExecutionTimeline({
               searchMatches={searchMatches.length > 0 ? searchMatches : undefined}
               presentView={presentView}
               onOpenFileLocation={onOpenFileLocation}
+              onJumpToMessageAnchor={onJumpToMessageAnchor}
               file={filePath ? { path: filePath, badge: getFileBadgeLabel(step.name) } : undefined}
               isError={recovery ? false : step.isError}
               recovery={recovery}
@@ -371,6 +375,7 @@ function ActionStep({
   searchMatches,
   presentView,
   onOpenFileLocation,
+  onJumpToMessageAnchor,
   file,
   isError,
   recovery,
@@ -396,6 +401,7 @@ function ActionStep({
   /** 展示卡视图：非空时按类型渲染结构化卡片（优先级低于 searchMatches） */
   presentView?: ToolPresentView | null;
   onOpenFileLocation?: (path: string, line: number) => void;
+  onJumpToMessageAnchor?: (anchor: string) => void;
   file?: { path: string; badge: string };
   isError?: boolean;
   recovery?: "unknown-outcome" | "not-dispatched";
@@ -551,7 +557,7 @@ function ActionStep({
             ))}
           </div>
         ) : presentView ? (
-          <PresentCard view={presentView} />
+          <PresentCard view={presentView} onJumpToMessageAnchor={onJumpToMessageAnchor} />
         ) : resultPreview ? (
           <div className="exec-action__result">{resultPreview}</div>
         ) : null}
@@ -638,11 +644,70 @@ function TeamReportCard({ report }: {
 }
 
 /** 展示卡分发：按视图类型渲染对应卡片（harness presentationMeta 思路） */
-function PresentCard({ view }: { view: ToolPresentView }) {
+function PresentCard({
+  view,
+  onJumpToMessageAnchor,
+}: {
+  view: ToolPresentView;
+  onJumpToMessageAnchor?: (anchor: string) => void;
+}) {
   if (view.kind === "terminal") return <TerminalCard view={view} />;
   if (view.kind === "diff") return <DiffCard view={view} />;
   if (view.kind === "read") return <ReadCard view={view} />;
+  if (view.kind === "session") {
+    return <SessionReadbackCard view={view} onJumpToMessageAnchor={onJumpToMessageAnchor} />;
+  }
   return <WebCard view={view} />;
+}
+
+/** session 卡：会话搜索命中 / 历史回读。每条稳定锚点可点击跳回对应消息。 */
+function SessionReadbackCard({
+  view,
+  onJumpToMessageAnchor,
+}: {
+  view: Extract<ToolPresentView, { kind: "session" }>;
+  onJumpToMessageAnchor?: (anchor: string) => void;
+}) {
+  const headLabel = view.mode === "search" ? `搜索「${view.sessionTitle}」` : view.sessionTitle;
+  const groups = view.sessions?.length
+    ? view.sessions
+    : [{ sessionId: view.sessionId, title: view.sessionTitle, matches: view.matches }];
+  return (
+    <div className="exec-card">
+      <div className="exec-card__head">
+        <span className="exec-card__badge exec-card__badge--session">session</span>
+        <span className="exec-card__cmd" title={view.sessionTitle}>
+          {headLabel}
+        </span>
+        <span className="exec-card__status">
+          {view.mode === "search" ? `${groups.length} 个会话 · ${view.matches.length} 个锚点` : view.query ? `关键词「${view.query}」` : "最近预览"}
+        </span>
+      </div>
+      <div className="exec-session-items">
+        {groups.map((group) => (
+          <div key={group.sessionId} className="exec-session-group">
+            <div className="exec-session-group__title" title={group.title}>
+              {group.title}
+              {group.messageCount != null ? <span> · {group.messageCount} 条消息</span> : null}
+            </div>
+            {group.matches.map((match, matchIndex) => (
+              <div key={`${match.anchor}:${matchIndex}`} className="exec-session-item">
+                <button
+                  type="button"
+                  className="exec-session-item__anchor"
+                  title="跳转到这条会话消息"
+                  onClick={() => onJumpToMessageAnchor?.(match.anchor)}
+                >
+                  {match.role}
+                </button>
+                <span className="exec-session-item__excerpt">{match.excerpt}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** terminal 卡：命令 + 退出码/超时徽标 + 内联输出（超长默认只铺前 24 行）+ 重置/截断注记。

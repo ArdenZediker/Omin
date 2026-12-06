@@ -184,3 +184,82 @@ describe("MAX_READ_PREVIEW_CHARS", () => {
     expect(MAX_READ_PREVIEW_CHARS).toBeGreaterThan(0);
   });
 });
+
+describe("inferPresentView · session（/search_sessions 与 /read_session）", () => {
+  it("search_sessions：解析会话命中行与稳定锚点", () => {
+    const view = inferPresentView(
+      "search_sessions",
+      JSON.stringify({ query: "压缩" }),
+      [
+        "找到 2 个相关会话：",
+        "1. 压缩调研 [当前] | ID=session-a | 12 条消息 | 锚点：session-a:title session-a:message:3",
+        "2. 另一个会话 | ID=session-b | 4 条消息 | 锚点：session-b:message:7",
+      ].join("\n"),
+    );
+    expect(view).toEqual({
+      kind: "session",
+      mode: "search",
+      sessionTitle: "压缩调研",
+      sessionId: "session-a",
+      query: "压缩",
+      messageCount: 12,
+      sessions: [
+        {
+          sessionId: "session-a",
+          title: "压缩调研",
+          messageCount: 12,
+          matches: [
+            { anchor: "session-a:title", role: "标题", excerpt: "压缩调研" },
+            { anchor: "session-a:message:3", role: "消息 #4", excerpt: "压缩调研" },
+          ],
+        },
+        {
+          sessionId: "session-b",
+          title: "另一个会话",
+          messageCount: 4,
+          matches: [{ anchor: "session-b:message:7", role: "消息 #8", excerpt: "另一个会话" }],
+        },
+      ],
+      clipped: false,
+      matches: [
+        { anchor: "session-a:title", role: "标题", excerpt: "压缩调研" },
+        { anchor: "session-a:message:3", role: "消息 #4", excerpt: "压缩调研" },
+        { anchor: "session-b:message:7", role: "消息 #8", excerpt: "另一个会话" },
+      ],
+    });
+  });
+
+  it("read_session：解析头部与锚点回读列表", () => {
+    const view = inferPresentView(
+      "read_session",
+      JSON.stringify({ sessionId: "session-a", query: "预算" }),
+      [
+        "会话：项目预算讨论",
+        "ID：session-a",
+        "消息数：9",
+        "读取关键词：预算",
+        "",
+        "1. [session-a:message:2] 用户：请补充预算…",
+        "2. [session-a:message:5] 助手：预算已按季度拆分…",
+      ].join("\n"),
+    );
+    expect(view).toEqual({
+      kind: "session",
+      mode: "read",
+      sessionTitle: "项目预算讨论",
+      sessionId: "session-a",
+      query: "预算",
+      messageCount: 9,
+      clipped: false,
+      matches: [
+        { anchor: "session-a:message:2", role: "用户", excerpt: "请补充预算…" },
+        { anchor: "session-a:message:5", role: "助手", excerpt: "预算已按季度拆分…" },
+      ],
+    });
+  });
+
+  it("旧格式或无锚点回退 null", () => {
+    expect(inferPresentView("search_sessions", "{}", "找到 1 个相关会话：\n1. 无锚点")).toBeNull();
+    expect(inferPresentView("read_session", "{}", "会话：旧格式")).toBeNull();
+  });
+});
