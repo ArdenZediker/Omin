@@ -481,6 +481,7 @@ function normalizeSession(
     messages: stripPendingPlaceholder(input.messages),
     pinned: Boolean(input.pinned),
     favorite: Boolean(input.favorite),
+    ...(typeof input.workspacePath === "string" ? { workspacePath: input.workspacePath } : {}),
     createdAt,
     updatedAt,
     usage: normalizeUsageStats(input.usage),

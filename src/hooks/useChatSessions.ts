@@ -18,6 +18,8 @@ import {
   searchProjectMemories,
   searchSessionSummaries,
 } from "../chat/storage";
+import { loadBasicSettings } from "../app/settingsStore";
+import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
 import {
   loadPersistedChatState,
   savePersistedChatSessions,
@@ -120,6 +122,15 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
   const hydratedWithDataRef = useRef(false);
   const projectsRef = useRef<Project[]>(projects);
   const chatSessionsRef = useRef<ChatSession[]>(chatSessions);
+  // 创建会话时固化有效工作目录：项目目录 → 全局默认目录。留空时继续交给
+  // Rust 落盘兜底，避免在渲染期读 SQLite 造成启动阻塞。
+  const [defaultWorkspacePath] = useState(() => {
+    try {
+      return loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).defaultWorkspacePath || "";
+    } catch {
+      return "";
+    }
+  });
   /** 本窗口创建的会话 id —— follower 只窄写这些（其余会话都是 owner 的副本）。 */
   const ownedSessionIdsRef = useRef<Set<string>>(new Set());
   /** 跨窗口增量同步的游标：上一轮广播出去的状态（只在 owner 侧使用）。 */
@@ -525,6 +536,9 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
   const createSessionFromMessages = useCallback(
     (conversationMessages: Message[], projectId = activeProjectIdRef.current, expertBinding?: ChatSession["expertBinding"]) => {
       const nextSession = createChatSession(conversationMessages, projectId, expertBinding);
+      const projectWorkspace = projectsRef.current.find((project) => project.id === nextSession.projectId)?.workspacePath?.trim();
+      const workspacePath = projectWorkspace || defaultWorkspacePath.trim();
+      if (workspacePath) nextSession.workspacePath = workspacePath;
       // 记下「本窗口创建的会话」：follower 只窄写这些，其余会话是 owner 的副本。
       ownedSessionIdsRef.current.add(nextSession.id);
       activeChatIdRef.current = nextSession.id;
@@ -552,6 +566,9 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         ...createChatSession([], projectId),
         title,
       };
+      const projectWorkspace = projectsRef.current.find((project) => project.id === projectId)?.workspacePath?.trim();
+      const workspacePath = projectWorkspace || defaultWorkspacePath.trim();
+      if (workspacePath) session.workspacePath = workspacePath;
       ownedSessionIdsRef.current.add(session.id);
       const nextSessions = [session, ...chatSessionsRef.current];
       chatSessionsRef.current = nextSessions;

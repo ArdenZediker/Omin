@@ -20,6 +20,49 @@ describe("useChatSessions", () => {
     expect(result.current.getChatSessionById(sessionId)).toMatchObject({ id: sessionId, messages: [] });
   });
 
+  it("创建会话时固化项目工作目录，避免历史会话目录随活动项目漂移", () => {
+    const { result } = renderHook(() => useChatSessions({ persist: false }));
+    let sessionId = "";
+    let projectId = "";
+
+    act(() => {
+      const project = result.current.projects[0];
+      projectId = project.id;
+      result.current.setProjects([
+        ...result.current.projects.filter((entry) => entry.id !== project.id),
+        { ...project, workspacePath: "D:/session-project" },
+      ]);
+    });
+
+    act(() => {
+      sessionId = result.current.createSessionFromMessages([{ role: "user", content: "固化目录" }], projectId).id;
+    });
+
+    expect(result.current.getChatSessionById(sessionId)?.workspacePath).toBe("D:/session-project");
+  });
+
+  it("会话没有项目目录时回退到全局默认工作目录", () => {
+    const basicSettingsKey = "omni_basic_settings";
+    const previousRaw = window.localStorage.getItem(basicSettingsKey);
+    window.localStorage.setItem(basicSettingsKey, JSON.stringify({ defaultWorkspacePath: "D:/global-workspace" }));
+
+    try {
+      const { result } = renderHook(() => useChatSessions({ persist: false }));
+      let sessionId = "";
+      act(() => {
+        result.current.setProjects([]);
+        sessionId = result.current.createDetachedSession("detached-project", "后台任务").id;
+      });
+      expect(result.current.getChatSessionById(sessionId)?.workspacePath).toBe("D:/global-workspace");
+    } finally {
+      if (previousRaw === null) {
+        window.localStorage.removeItem(basicSettingsKey);
+      } else {
+        window.localStorage.setItem(basicSettingsKey, previousRaw);
+      }
+    }
+  });
+
   it("同一事件内连续调用 updateChatSessionMessages 应基于最新状态链式叠加，而不是相互覆盖", () => {
     const { result } = renderHook(() => useChatSessions({ persist: false }));
 

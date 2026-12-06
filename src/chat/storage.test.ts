@@ -118,6 +118,14 @@ describe("空 assistant 占位消息的清理", () => {
     const [session] = parseChatSessionsSnapshot(raw);
     expect(session.messages[1].turnUsage).toEqual(replyWithUsage.turnUsage);
   });
+
+  it("读取旧快照时保留已固化的会话工作目录", () => {
+    const raw = serializeChatSessionsSnapshot([
+      { ...sessionWith([userMessage]), workspacePath: "D:/frozen-workspace" },
+    ]);
+    const [session] = parseChatSessionsSnapshot(raw);
+    expect(session.workspacePath).toBe("D:/frozen-workspace");
+  });
 });
 
 describe("无项目会话摘要快照", () => {

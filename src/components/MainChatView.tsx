@@ -1197,6 +1197,16 @@ export default function MainChatView({
       showProjectNotice("复制失败，请检查剪贴板权限", "error");
     }
   }, [activeSession, onShareChat, showProjectNotice]);
+  const activeSessionWorkspace = useMemo(
+    () => resolveSessionWorkspace({
+      sessionId: activeChatId,
+      session: activeSession,
+      sessionProject: projects.find((project) => project.id === activeSession?.projectId) ?? null,
+      activeProject,
+      defaultWorkspacePath,
+    }),
+    [activeChatId, activeProject, activeSession, defaultWorkspacePath, projects],
+  );
   const handleCopyMessageWithNotice = useCallback(
     async (message: Message) => {
       try {
@@ -2555,7 +2565,7 @@ export default function MainChatView({
             <div className="main-chat-toolbar__actions no-drag">
               {!showPluginMarketplace && activeProject?.workspacePath && (
                 <OpenWorkspaceMenu
-                  workspacePath={activeProject.workspacePath}
+                  workspacePath={activeSessionWorkspace}
                   onError={(message) => showProjectNotice(message, "error")}
                 />
               )}
@@ -2854,7 +2864,7 @@ export default function MainChatView({
                     canStartNewTopic={Boolean(activeProject)}
                     contextPresetText={composerContextPresetText}
                     knowledgeCollections={knowledgeCollections}
-                    workspacePath={activeProject?.workspacePath}
+                    workspacePath={activeSessionWorkspace}
                     presetKnowledgeCollectionId={presetKnowledgeCollectionId}
                     presetExpertTeamId={presetExpertTeamId}
                     presetSignal={presetStarterSignal}
