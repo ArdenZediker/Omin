@@ -54,7 +54,6 @@ export default function ChatStatsLine({
     ? `${formatCompactTokenCount(stats.totalTokens)} tok${cacheHit === null ? "" : ` · 缓存命中 ${cacheHit}%`}`
     : "";
   const fullText = [countText, tokenText].filter(Boolean).join(" | ");
-
   if (!countText && !tokenText && !contextUsage) return null;
 
   return (
@@ -83,6 +82,24 @@ export default function ChatStatsLine({
           />
           <div className="stats-detail-popover__rule" aria-hidden="true" />
           <dl className="stats-detail-popover__rows">
+            {stats.compactionCount > 0 && (
+              <>
+                <div>
+                  <dt>上下文压缩</dt>
+                  <dd>{stats.compactionCount} 次</dd>
+                </div>
+                <div>
+                  <dt>移除/改写消息</dt>
+                  <dd>{stats.compactionRemovedMessages} 条</dd>
+                </div>
+                {stats.compactionFailedCount > 0 && (
+                  <div>
+                    <dt>失败/无收益</dt>
+                    <dd>{stats.compactionFailedCount} 次</dd>
+                  </div>
+                )}
+              </>
+            )}
             <div>
               <dt>模型用时</dt>
               <dd>{formatSessionDuration(stats.modelDurationMs)}</dd>
