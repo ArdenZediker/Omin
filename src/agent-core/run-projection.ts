@@ -21,6 +21,12 @@ export type AgentRunSnapshot = AgentRunIdentity & {
     systemContextFingerprint: string;
     authorization: "current-executor-policy";
   }>;
+  /** Durable proof that a queued run restored its persisted tool catalog. */
+  toolRehydrations: Array<{
+    source: "session/tools-configured";
+    toolSchemaFingerprint: string;
+    toolCount: number;
+  }>;
 };
 
 /**
@@ -44,6 +50,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
           turn: null,
           status: "queued",
           recoveryAttempts: [],
+          toolRehydrations: [],
         });
       }
       continue;
@@ -62,12 +69,25 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
         turn: null,
         status: "queued" as const,
         recoveryAttempts: [],
+        toolRehydrations: [],
       };
       run.promptId = event.payload.promptId;
       run.startedAt ??= event.at;
       run.turn = event.payload.turn ?? null;
       run.status = "running";
       runs.set(run.runId, run);
+      continue;
+    }
+
+    if (event.type === "session/tools-rehydrated") {
+      const run = runs.get(event.payload.runId);
+      if (run && run.promptId === event.payload.promptId) {
+        run.toolRehydrations.push({
+          source: event.payload.source,
+          toolSchemaFingerprint: event.payload.toolSchemaFingerprint,
+          toolCount: event.payload.toolCount,
+        });
+      }
       continue;
     }
 
@@ -110,6 +130,7 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
         turn: null,
         status: "queued" as const,
         recoveryAttempts: [],
+        toolRehydrations: [],
       };
       run.promptId = event.payload.promptId;
       run.turn = event.payload.turn ?? null;

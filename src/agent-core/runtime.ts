@@ -478,6 +478,16 @@ export class AgentRuntime {
     if (prompt.toolSchemaFingerprint !== fingerprintAgentToolSchemas(this.toolsFor(sessionId).schemas())) {
       throw new Error("queued run tool catalog differs from its accepted execution context");
     }
+    await this.appendEvent(sessionId, {
+      type: "session/tools-rehydrated",
+      payload: {
+        runId,
+        promptId,
+        source: "session/tools-configured",
+        toolSchemaFingerprint: prompt.toolSchemaFingerprint,
+        toolCount: this.toolsFor(sessionId).schemas().length,
+      },
+    });
     const attempt = events.filter((event) => event.type === "run/recovered"
       && event.payload.runId === runId && event.payload.promptId === promptId).length + 1;
     await this.appendEvent(sessionId, {

@@ -87,4 +87,42 @@ describe("projectAgentRuns", () => {
       systemContextFingerprint: "system-hash", authorization: "current-executor-policy",
     }]);
   });
+
+  it("records queued-run tool rehydration only for the accepted prompt", () => {
+    const childPrompt = {
+      ...runPrompt,
+      id: "child-prompt",
+      run: { runId: "child-run", source: "subagent" as const, parentRunId: "parent-run" },
+    };
+    const events: AgentEvent[] = [
+      event("agent/inbox/spliced", 1, { target: "next-turn", start: 0, inserted: [runPrompt, childPrompt] }),
+      event("session/tools-rehydrated", 2, {
+        runId: "run-1",
+        promptId: "prompt-1",
+        source: "session/tools-configured",
+        toolSchemaFingerprint: "tools-hash",
+        toolCount: 3,
+      }),
+      event("session/tools-rehydrated", 3, {
+        runId: "unknown-run",
+        promptId: "prompt-1",
+        source: "session/tools-configured",
+        toolSchemaFingerprint: "tools-hash",
+        toolCount: 3,
+      }),
+      event("session/tools-rehydrated", 4, {
+        runId: "child-run",
+        promptId: "prompt-1",
+        source: "session/tools-configured",
+        toolSchemaFingerprint: "tools-hash",
+        toolCount: 3,
+      }),
+    ];
+    expect(findAgentRun(events, "run-1")?.toolRehydrations).toEqual([{
+      source: "session/tools-configured",
+      toolSchemaFingerprint: "tools-hash",
+      toolCount: 3,
+    }]);
+    expect(findAgentRun(events, "child-run")?.toolRehydrations).toEqual([]);
+  });
 });

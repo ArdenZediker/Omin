@@ -170,7 +170,7 @@ describe("AgentRuntime", () => {
     const events = await store.read(sessionId);
     expect(events.filter((event) => event.type === "user/message" && event.payload.message.id === prompt.id)).toHaveLength(1);
     expect(events.find((event) => event.type === "run/recovered")).toMatchObject({
-      seq: 6,
+      seq: 7,
       payload: {
         runId: "queued-run",
         promptId: "queued-prompt",
@@ -183,6 +183,16 @@ describe("AgentRuntime", () => {
         toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
         systemContextFingerprint: expect.any(String),
         authorization: "current-executor-policy",
+      },
+    });
+    expect(events.find((event) => event.type === "session/tools-rehydrated")).toMatchObject({
+      seq: 6,
+      payload: {
+        runId: "queued-run",
+        promptId: "queued-prompt",
+        source: "session/tools-configured",
+        toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+        toolCount: 0,
       },
     });
     expect(JSON.stringify(events.find((event) => event.type === "run/recovered")))

@@ -54,6 +54,13 @@ export type AgentEvent =
   | AgentEventBase<"session/tools-configured", {
       tools: AgentToolSchema[];
     }>
+  | AgentEventBase<"session/tools-rehydrated", {
+      runId: string;
+      promptId: string;
+      source: "session/tools-configured";
+      toolSchemaFingerprint: string;
+      toolCount: number;
+    }>
   | AgentEventBase<"agent/status", {
       status: "idle" | "running";
     }>
