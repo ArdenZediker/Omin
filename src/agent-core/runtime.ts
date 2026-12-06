@@ -9,6 +9,7 @@ import type {
 } from "./events";
 import type { SessionEventStore } from "./event-store";
 import { AgentInbox, type AgentInboxTarget } from "./inbox";
+import { REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "./tool-repeat-guard";
 import { latestTurn, projectMessages } from "./message-projection";
 import type { ModelFinishReason, ModelProvider, ModelRetry, ModelStreamEvent } from "./model";
 import {
@@ -630,6 +631,8 @@ export class AgentRuntime {
     // Recheck at the next opening in case a previous turn's cleanup failed.
     await state.inbox.discardSteering();
     const tools = this.toolsFor(state.sessionId);
+    const noTools = new AgentToolRegistry();
+    const repeatGuard = new ToolRepeatGuard();
     const turn = state.lastTurn + 1;
     state.lastTurn = turn;
     await this.appendEvent(state.sessionId, {
@@ -650,6 +653,8 @@ export class AgentRuntime {
     let turnSystem: string | undefined;
     let turnUnattended = false;
     let hasUnknownToolOutcome = false;
+    let forceFinalResponse = false;
+    let forcedFinalToolCallBatches = 0;
 
     try {
       for (let step = 1; step <= this.maxStepsPerTurn; step += 1) {
@@ -669,6 +674,7 @@ export class AgentRuntime {
           turnConfig ??= stepPrompts[0].config;
           turnSystem ??= stepPrompts[0].system;
         }
+        const stepTools = forceFinalResponse ? noTools : tools;
         if (!turnConfig) {
           throw new Error(`Agent turn ${turn} has no prompt model configuration`);
         }
@@ -678,7 +684,7 @@ export class AgentRuntime {
             turn,
             config: turnConfig,
             ...(turnSystem ? { system: turnSystem } : {}),
-            tools: tools.schemas().map((tool) => tool.name),
+            tools: stepTools.schemas().map((tool) => tool.name),
           },
         });
         await this.appendEvent(state.sessionId, {
@@ -720,8 +726,10 @@ export class AgentRuntime {
         }
 
         let stepEnd: AgentStepEndReason = { kind: "completed" };
+        let lastEventSeqBeforeResponse = 0;
         try {
           const events = await this.store.read(state.sessionId);
+          lastEventSeqBeforeResponse = events.length > 0 ? events[events.length - 1].seq : 0;
           const collected = await this.collectModelResponse({
             sessionId: state.sessionId,
             turn,
@@ -730,7 +738,7 @@ export class AgentRuntime {
             system: turnSystem,
             config: turnConfig,
             signal,
-            tools,
+            tools: stepTools,
           });
           addAgentUsage(usage, collected.rawUsage);
           await this.appendEvent(state.sessionId, {
@@ -752,26 +760,63 @@ export class AgentRuntime {
           } else if (collected.finish.kind === "stop") {
             stepEnd = { kind: "completed" };
           } else {
-            const toolBatch = await this.executeToolCalls(
-              state.sessionId,
-              turn,
-              step,
-              collected.finish.calls,
-              signal,
-              tools,
-              turnUnattended,
-            );
-            hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
-            signal.throwIfAborted();
-            if (toolBatch.hasUnknownOutcome) {
-              stepEnd = { kind: "failed", code: "TOOL_OUTCOME_UNKNOWN", message: "工具执行结果待核对，未继续派发或重试。" };
-              turnReason = stepEnd;
-            } else if (toolBatch.cancelled) {
-              stepEnd = { kind: "aborted", message: "工具在派发前已取消。" };
-              turnReason = stepEnd;
+            const calls = collected.finish.calls;
+            const repeated = repeatGuard.shouldStop(calls);
+            if (repeated || forceFinalResponse) {
+              forcedFinalToolCallBatches += Number(forceFinalResponse);
+              const reason = repeated
+                ? REPEAT_TOOL_STOP_NOTE
+                : "工具已停用以生成总结，模型仍请求调用工具；该调用未执行。请直接总结已有信息。";
+              for (const call of calls) {
+                await this.appendToolCall(state.sessionId, turn, step, call);
+                await this.appendToolResult(state.sessionId, turn, step, call, {
+                  content: `${reason}（${call.name}）`,
+                  isError: true,
+                }, "not-dispatched");
+              }
+              if (repeated) {
+                forceFinalResponse = true;
+                turnSystem = [turnSystem, REPEAT_TOOL_WARNING, REPEAT_TOOL_STOP_NOTE].filter(Boolean).join("\n\n");
+              } else if (forcedFinalToolCallBatches >= 2) {
+                stepEnd = { kind: "failed", code: "REPEAT_GUARD_FINAL_TOOL_CALL", message: "Final response kept requesting disabled tools; none were executed." };
+                turnReason = stepEnd;
+              }
+              if (stepEnd.kind !== "failed") stepEnd = { kind: "tools", count: calls.length };
             } else {
-              stepEnd = { kind: "tools", count: collected.finish.calls.length };
-              if (toolBatch.concluded) turnReason = { kind: "completed" };
+              const toolBatch = await this.executeToolCalls(
+                state.sessionId,
+                turn,
+                step,
+                calls,
+                signal,
+                tools,
+                turnUnattended,
+              );
+              hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
+              signal.throwIfAborted();
+              if (toolBatch.hasUnknownOutcome) {
+                stepEnd = { kind: "failed", code: "TOOL_OUTCOME_UNKNOWN", message: "工具执行结果待核对，未继续派发或重试。" };
+                turnReason = stepEnd;
+              } else if (toolBatch.cancelled) {
+                stepEnd = { kind: "aborted", message: "工具在派发前已取消。" };
+                turnReason = stepEnd;
+              } else {
+                stepEnd = { kind: "tools", count: calls.length };
+                if (toolBatch.concluded) turnReason = { kind: "completed" };
+                const events = await this.store.read(state.sessionId, { afterSeq: lastEventSeqBeforeResponse });
+                const results = new Map(events.flatMap((event) => event.type === "tool/result"
+                  && event.payload.turn === turn && event.payload.step === step
+                  ? [[event.payload.callId, {
+                      content: textBlocks(event.payload.message),
+                      isError: event.payload.isError,
+                    }] as const]
+                  : []));
+                const shouldWarn = repeatGuard.record(calls, calls.map((call) => results.get(call.id) ?? { content: "" }));
+                if (shouldWarn) {
+                  forceFinalResponse = true;
+                  turnSystem = [turnSystem, REPEAT_TOOL_WARNING].filter(Boolean).join("\n\n");
+                }
+              }
             }
           }
         } catch (error: unknown) {

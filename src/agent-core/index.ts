@@ -7,4 +7,5 @@ export * from "./model";
 export * from "./runtime";
 export * from "./run-projection";
 export * from "./tools";
+export * from "./tool-repeat-guard";
 export * from "./types";

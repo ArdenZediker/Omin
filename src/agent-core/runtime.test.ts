@@ -743,6 +743,84 @@ describe("AgentRuntime", () => {
       .toEqual(["start", "next question"]);
   });
 
+  it("warns after two identical tool results, blocks the third dispatch, and requests a tool-free summary", async () => {
+    const store = new InMemorySessionEventStore();
+    const requests: ModelRequest[] = [];
+    let executionCount = 0;
+    const tools = new AgentToolRegistry();
+    tools.register({
+      name: "read_file",
+      description: "Read a file",
+      parameters: { type: "object" },
+      async execute() {
+        executionCount += 1;
+        return { content: "unchanged contents" };
+      },
+    });
+    const model: ModelProvider = {
+      async *stream(request) {
+        requests.push(request);
+        if (request.step <= 3) {
+          yield { type: "finish", reason: { kind: "tool-calls", calls: [{
+            id: `read-${request.step}`, name: "read_file", arguments: '{"path":"a.md"}',
+          }] } };
+          return;
+        }
+        yield { type: "text-delta", text: "The file is unchanged." };
+        yield { type: "finish", reason: { kind: "stop" } };
+      },
+    };
+    const runtime = new AgentRuntime({ store, model, tools });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+
+    await expect(runtime.prompt(sessionId, "read the file", { model: MODEL }))
+      .resolves.toMatchObject({ content: "The file is unchanged.", reason: { kind: "completed" } });
+    await runtime.whenIdle(sessionId);
+
+    expect(executionCount).toBe(2);
+    expect(requests).toHaveLength(4);
+    expect(requests[2].system).toContain("连续两批相同的工具调用返回相同结果");
+    expect(requests[3].tools).toEqual([]);
+    const events = await store.read(sessionId);
+    expect(events.filter((event) => event.type === "tool/result").map((event) => event.type === "tool/result" ? event.payload.recovery : undefined))
+      .toEqual([undefined, undefined, "not-dispatched"]);
+    expect(events.find((event) => event.type === "tool/result" && event.payload.recovery === "not-dispatched"))
+      .toMatchObject({ payload: { isError: true } });
+  });
+
+  it("continues when repeated arguments make measurable progress", async () => {
+    const store = new InMemorySessionEventStore();
+    let executionCount = 0;
+    const tools = new AgentToolRegistry();
+    tools.register({
+      name: "poll_progress",
+      description: "Poll progress",
+      parameters: { type: "object" },
+      async execute() {
+        executionCount += 1;
+        return { content: `progress ${executionCount}` };
+      },
+    });
+    const runtime = new AgentRuntime({
+      store,
+      tools,
+      model: scriptedModel([
+        [{ type: "finish", reason: { kind: "tool-calls", calls: [{ id: "p1", name: "poll_progress", arguments: "{}" }] } }],
+        [{ type: "finish", reason: { kind: "tool-calls", calls: [{ id: "p2", name: "poll_progress", arguments: "{}" }] } }],
+        [{ type: "finish", reason: { kind: "tool-calls", calls: [{ id: "p3", name: "poll_progress", arguments: "{}" }] } }],
+        [{ type: "text-delta", text: "complete" }, { type: "finish", reason: { kind: "stop" } }],
+      ]),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+
+    await expect(runtime.prompt(sessionId, "poll until complete", { model: MODEL }))
+      .resolves.toMatchObject({ content: "complete", reason: { kind: "completed" } });
+    await runtime.whenIdle(sessionId);
+    expect(executionCount).toBe(3);
+    expect((await store.read(sessionId)).some((event) => event.type === "tool/result" && event.payload.recovery === "not-dispatched"))
+      .toBe(false);
+  });
+
   it("does not admit a steering claim from an interrupted Host after restart", async () => {
     const store = new InMemorySessionEventStore();
     const tools = new AgentToolRegistry();
