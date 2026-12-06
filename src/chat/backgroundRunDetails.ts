@@ -70,6 +70,14 @@ function eventStatus(record: BackgroundSubAgentRecord, events: readonly AgentEve
   return record.status;
 }
 
+/** Prefer the durable session project title; fall back to the dispatch record's raw id. */
+function resolveHostProjectLabel(record: BackgroundSubAgentRecord, sessionEvents: readonly AgentEvent[]): string | undefined {
+  const createdEvent = sessionEvents.find((event) => event.type === "session/created");
+  return createdEvent?.type === "session/created" && createdEvent.payload.project?.id
+    ? (createdEvent.payload.project.title || createdEvent.payload.project.id)
+    : record.projectId;
+}
+
 /** New records bind the exact admitted prompt; older records start in a dedicated child session. */
 export function findBackgroundDispatchTurn(
   events: readonly AgentEvent[],
@@ -94,6 +102,7 @@ export function projectBackgroundRunDetail(
   now = Date.now(),
 ): BackgroundRunDetail {
   const sessionEvents = record.hostInput ? events.filter((event) => event.sessionId === record.hostInput?.sessionId) : events;
+  const hostProjectLabel = resolveHostProjectLabel(record, sessionEvents);
   const turn = findBackgroundDispatchTurn(sessionEvents, record.hostInput);
   if (turn === undefined) {
     const run = findAgentRun(sessionEvents, record.runId);
@@ -109,7 +118,7 @@ export function projectBackgroundRunDetail(
       };
     }
     const status = TERMINAL_STATUSES.has(record.status) ? record.status : hostRunning ? "queued" : record.hostInput ? "outcome_unknown" : record.status;
-    return emptyDetail(record, status);
+    return emptyDetail(record, status, hostProjectLabel);
   }
   const firstTurn = sessionEvents.find((event) => event.type === "turn/started" && event.payload.turn === turn);
   const runEvents = sessionEvents.filter((event) => {
@@ -180,6 +189,7 @@ export function projectBackgroundRunDetail(
     pendingToolCalls: [...callIds].filter((id) => !resultIds.has(id)).length,
     unknownToolOutcomes: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "unknown-outcome").length,
     toolNames,
+    ...(hostProjectLabel ? { projectLabel: hostProjectLabel } : {}),
     ...(recovery?.type === "run/recovered" ? {
       recoveryCredentials: {
         attempt: recovery.payload.attempt,
@@ -192,7 +202,11 @@ export function projectBackgroundRunDetail(
   };
 }
 
-function emptyDetail(record: BackgroundSubAgentRecord, status: BackgroundRunDetailStatus): BackgroundRunDetail {
+function emptyDetail(
+  record: BackgroundSubAgentRecord,
+  status: BackgroundRunDetailStatus,
+  projectLabel?: string,
+): BackgroundRunDetail {
   return {
     runId: record.runId,
     childSessionId: record.childSessionId,
@@ -212,7 +226,7 @@ function emptyDetail(record: BackgroundSubAgentRecord, status: BackgroundRunDeta
     pendingToolCalls: 0,
     unknownToolOutcomes: 0,
     toolNames: [],
-    ...(record.projectId ? { projectLabel: record.projectId } : {}),
+    ...(projectLabel ? { projectLabel } : {}),
     usage: emptyUsage(),
     usageExact: false,
   };

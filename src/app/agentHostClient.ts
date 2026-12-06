@@ -251,12 +251,14 @@ export async function createAgentSession(
   cwd: string,
   title?: string,
   history?: AgentMessage[],
+  project?: { id: string; title?: string },
 ): Promise<AgentSessionId> {
   const result = await requestAgentHost<{ sessionId: AgentSessionId }>(
     "session.create",
     {
       cwd,
       ...(title ? { title } : {}),
+      ...(project?.id ? { project } : {}),
       ...(history?.length ? { history } : {}),
     },
   );

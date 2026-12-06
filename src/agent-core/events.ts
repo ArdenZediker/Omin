@@ -38,6 +38,8 @@ export type AgentEvent =
   | AgentEventBase<"session/created", {
       cwd: string;
       title?: string;
+      /** Omni project identity associated with this session; label projection only. */
+      project?: { id: string; title?: string };
       /** Existing conversation imported from the Omni store when the Host session was created. */
       history?: AgentMessage[];
       /** Durable prefix source when this session was forked. */

@@ -186,4 +186,11 @@ describe("projectBackgroundRunDetail", () => {
     const { projectId: _projectId, ...legacyRecord } = record;
     expect(projectBackgroundRunDetail(legacyRecord, events).projectLabel).toBeUndefined();
   });
+
+  it("prefers the persisted session project title over the raw project id", () => {
+    const events: AgentEvent[] = [
+      event("session/created", 900, { cwd: "D:/work", project: { id: "project-1", title: "研究项目" } }),
+    ];
+    expect(projectBackgroundRunDetail(record, events).projectLabel).toBe("研究项目");
+  });
 });

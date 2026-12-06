@@ -609,6 +609,7 @@ export function useChatRuntime({
         omniSessionId: childSession.id,
         cwd: options.cwd,
         title: childSession.title,
+        project: options.project?.id ? { id: options.project.id, title: options.project.title } : undefined,
         history: [],
         prompt: task.task,
         modelId: task.model,

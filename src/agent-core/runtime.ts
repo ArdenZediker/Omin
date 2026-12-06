@@ -59,6 +59,8 @@ export interface AgentRuntimeOptions {
 export interface CreateAgentSessionOptions {
   title?: string;
   cwd: string;
+  /** Omni project identity associated with the session; persisted as a label for run details. */
+  project?: { id: string; title?: string };
   /** Optional prior transcript, used when attaching the durable Host to an existing Omni chat. */
   history?: AgentMessage[];
 }
@@ -170,6 +172,7 @@ export class AgentRuntime {
       payload: {
         cwd: options.cwd,
         ...(options.title ? { title: options.title } : {}),
+        ...(options.project?.id ? { project: { id: options.project.id, ...(options.project.title ? { title: options.project.title } : {}) } } : {}),
         ...(options.history?.length ? { history: options.history } : {}),
       },
     });

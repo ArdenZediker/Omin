@@ -40,7 +40,7 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "session.create";
-      params: { cwd: string; title?: string; history?: AgentMessage[] };
+      params: { cwd: string; title?: string; project?: { id: string; title?: string }; history?: AgentMessage[] };
     }
   | {
       kind: "request";

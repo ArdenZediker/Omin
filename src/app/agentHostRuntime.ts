@@ -355,6 +355,8 @@ export interface AgentHostTurnOptions {
   ) => Promise<string | ToolCallOutcome>;
   signal?: AbortSignal;
   runIdentity?: AgentRunIdentity;
+  /** Omni project identity persisted on new Host sessions for run-detail labels. */
+  project?: { id: string; title?: string };
   /** Marks scheduled/recovered runs so client tools cannot hang on a missing UI. */
   unattended?: boolean;
   resumeQueuedRun?: { promptId: string; runId: string };
@@ -486,6 +488,7 @@ async function getOrCreateHostSession(options: {
   cwd: string;
   title?: string;
   history: Message[];
+  project?: { id: string; title?: string };
 }): Promise<string> {
   const map = readSessionMap();
   if (options.omniSessionId) {
@@ -500,6 +503,7 @@ async function getOrCreateHostSession(options: {
     options.cwd,
     options.title,
     toAgentHostHistory(options.history),
+    options.project,
   );
   if (options.omniSessionId) {
     map[options.omniSessionId] = { hostSessionId };
@@ -552,6 +556,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     cwd: options.cwd,
     title: options.title,
     history: options.history,
+    project: options.project,
   });
   if (options.tools !== undefined && !options.resumeQueuedRun) {
     await configureAgentSessionTools(hostSessionId, options.tools);
