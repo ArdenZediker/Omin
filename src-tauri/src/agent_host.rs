@@ -18,7 +18,7 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -28,6 +28,7 @@ pub(crate) const CLIENT_TOOL_EVENT_NAME: &str = "omni-agent-client-tool-call";
 pub(crate) const SCHEDULE_DUE_EVENT_NAME: &str = "omni-agent-schedule-due";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const WORKSPACE_CANCEL_GRACE: Duration = Duration::from_millis(700);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -686,15 +687,36 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             );
             return;
         }
+        let started_at = Instant::now();
         let result = run_native_tool(&tool, args, session_cwd)
             .await
             .map(|value| native_tool_result(&tool, value));
-        inner.send_native_result(&id, result, false, None);
+        let receipt = workspace_cancel_receipt(
+            result.is_ok(),
+            cancelled.load(Ordering::SeqCst),
+            started_at.elapsed(),
+        );
+        inner.send_native_result(&id, result, false, receipt);
     });
 }
 
 fn is_native_tool_name(tool: &str) -> bool {
     matches!(tool, "list_files" | "read_file" | "search_files")
+}
+
+fn workspace_cancel_receipt(
+    succeeded: bool,
+    cancelled: bool,
+    elapsed_since_dispatch: Duration,
+) -> Option<&'static str> {
+    if succeeded && cancelled && elapsed_since_dispatch > WORKSPACE_CANCEL_GRACE {
+        // The caller stopped waiting for this call. A late success could
+        // mean the request observed the file, but it cannot prove what
+        // actually completed after cancellation.
+        Some("unknown-outcome")
+    } else {
+        None
+    }
 }
 
 async fn run_native_tool(
@@ -1104,6 +1126,30 @@ mod tests {
         let mut call = NativeCall::Workspace(Arc::clone(&cancelled));
         assert!(call.request_cancel("bridge-2", "stop").is_none());
         assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn workspace_result_within_cancel_grace_stays_trusted() {
+        assert_eq!(
+            workspace_cancel_receipt(true, true, Duration::from_millis(100)),
+            None
+        );
+    }
+
+    #[test]
+    fn workspace_late_result_after_cancel_is_unknown_outcome() {
+        assert_eq!(
+            workspace_cancel_receipt(true, true, Duration::from_millis(800)),
+            Some("unknown-outcome")
+        );
+        assert_eq!(
+            workspace_cancel_receipt(false, true, Duration::from_millis(800)),
+            None
+        );
+        assert_eq!(
+            workspace_cancel_receipt(true, false, Duration::from_millis(800)),
+            None
+        );
     }
 
     #[test]
