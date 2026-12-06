@@ -148,6 +148,7 @@ export async function executeTask(options: {
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
+    onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
   };
 }): Promise<TaskExecutionResult> {
   const { model, messages, signal, systemPrompt, project, relatedContext, enabledToolNames, onChunk, onReasoning, onToolStep, knowledgeCollectionId } = options;
@@ -375,6 +376,7 @@ export async function executeInputTask(options: {
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
+    onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
   };
 }): Promise<TaskExecutionResult> {
   const {

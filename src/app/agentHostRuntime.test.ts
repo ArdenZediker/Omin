@@ -690,9 +690,10 @@ describe("runAgentHostTurn", () => {
     expect(clientToolListener).toBeTypeOf("function");
   });
 
-  it("waits for idle and keeps a late steered turn in the same result", async () => {
+  it.each(["completed", "aborted", "failed"] as const)("projects queued follow-up turns separately when the later turn is %s", async (status) => {
     let eventListener: ((message: unknown) => void) | undefined;
     let resolveIdle!: () => void;
+    const onInterruptedQueue = vi.fn();
     mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
       eventListener = listener;
       return () => undefined;
@@ -711,6 +712,7 @@ describe("runAgentHostTurn", () => {
       prompt: "plan",
       modelId: "mock-model",
       runIdentity: { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
+      onInterruptedQueue,
     });
 
     await vi.waitFor(() => {
@@ -738,6 +740,22 @@ describe("runAgentHostTurn", () => {
       seq: 2,
       sessionId: "host-new",
       at: 2,
+      type: "user/message",
+      payload: {
+        turn: 1,
+        step: 1,
+        message: {
+          id: "prompt-1",
+          role: "user",
+          createdAt: 2,
+          content: [{ type: "text", text: "plan" }],
+        },
+      },
+    });
+    emit({
+      seq: 3,
+      sessionId: "host-new",
+      at: 3,
       type: "assistant/message",
       payload: {
         turn: 1,
@@ -751,9 +769,9 @@ describe("runAgentHostTurn", () => {
       },
     });
     emit({
-      seq: 3,
+      seq: 4,
       sessionId: "host-new",
-      at: 3,
+      at: 4,
       type: "turn/completed",
       payload: { turn: 1, reason: { kind: "completed" } },
     });
@@ -761,15 +779,22 @@ describe("runAgentHostTurn", () => {
       expect(mocks.waitAgentSessionIdle).toHaveBeenCalledWith("host-new");
     });
     emit({
-      seq: 4,
+      seq: 5,
       sessionId: "host-new",
-      at: 4,
+      at: 5,
+      type: "turn/started",
+      payload: { turn: 2 },
+    });
+    emit({
+      seq: 6,
+      sessionId: "host-new",
+      at: 6,
       type: "user/message",
       payload: {
         turn: 2,
         step: 1,
         message: {
-          id: "steer-1",
+          id: "followup-1",
           role: "user",
           createdAt: 4,
           content: [{ type: "text", text: "补充" }],
@@ -777,9 +802,9 @@ describe("runAgentHostTurn", () => {
       },
     });
     emit({
-      seq: 5,
+      seq: 7,
       sessionId: "host-new",
-      at: 5,
+      at: 6,
       type: "assistant/message",
       payload: {
         turn: 2,
@@ -793,22 +818,35 @@ describe("runAgentHostTurn", () => {
       },
     });
     emit({
-      seq: 6,
+      seq: 8,
       sessionId: "host-new",
-      at: 6,
+      at: 7,
       type: "turn/completed",
-      payload: { turn: 2, reason: { kind: "completed" } },
+      payload: { turn: 2, reason: status === "failed"
+        ? { kind: "failed", code: "MODEL_ERROR", message: "follow-up failed" }
+        : { kind: status } },
     });
     resolveIdle();
 
+    const replies = [
+      { turn: 1, promptIds: ["prompt-1"], message: expect.objectContaining({ content: "first" }) },
+      { turn: 2, promptIds: ["followup-1"], message: expect.objectContaining({ content: "second" }) },
+    ];
+    if (status !== "completed") {
+      await expect(resultPromise).rejects.toThrow(status === "aborted" ? "Request aborted" : "follow-up failed");
+      expect(onInterruptedQueue).toHaveBeenCalledWith(replies);
+      return;
+    }
     await expect(resultPromise).resolves.toMatchObject({
       content: "first\n\nsecond",
       agentHost: {
         sessionId: "host-new",
         turn: 2,
-        completedSeq: 6,
+        completedSeq: 8,
       },
+      agentHostTurnReplies: replies,
     });
+    expect(onInterruptedQueue).not.toHaveBeenCalled();
   });
 });
 
@@ -842,6 +880,20 @@ describe("steerAgentHostTurn", () => {
       { provider: "mock", model: "mock-model" },
       undefined,
       [{ src: "data:image/png;base64,AAAA", name: "shot.png" }],
+    );
+  });
+
+  it("uses the captured Host session and turn for a delayed steering request", async () => {
+    await expect(steerAgentHostTurn({
+      omniSessionId: "omni-1",
+      content: "补充",
+      modelId: "mock-model",
+      expected: { sessionId: "captured-host", turn: 7 },
+    })).resolves.toBe("steer-1");
+
+    expect(mocks.agentSessionStatus).not.toHaveBeenCalled();
+    expect(mocks.steerAgentSession).toHaveBeenCalledWith(
+      "captured-host", "补充", { provider: "mock", model: "mock-model" }, undefined, undefined, 7,
     );
   });
 

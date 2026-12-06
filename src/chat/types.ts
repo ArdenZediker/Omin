@@ -248,9 +248,17 @@ export type ChatExecutionResult = {
   ttftSamples?: number;
   /** Durable Host turn identity when this result came from the Agent Host. */
   agentHost?: AgentHostTurnMetadata;
+  /** Persisted Host responses when a UI task admits extra inputs or spans multiple turns. */
+  agentHostTurnReplies?: Array<{
+    turn: number;
+    promptIds: string[];
+    message: Message;
+  }>;
 };
 
 export type ChatSendOptions = {
+  /** How to route a message submitted while an Agent Host turn is active. */
+  generationInputMode?: "steer" | "followup";
   hiddenContext?: string;
   permissionDraftScope?: string;
   planMode?: boolean;

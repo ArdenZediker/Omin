@@ -52,6 +52,7 @@ import {
   createAgentModelConfig,
   createAgentSession,
   deleteAgentSession,
+  followupAgentSession,
   forkAgentSession,
   ensureAgentHost,
   failAgentHostClientToolCall,
@@ -61,6 +62,7 @@ import {
   rehydrateAgentHostProviders,
   resumeQueuedAgentRun,
   requestAgentHost,
+  removePendingAgentPrompt,
   startAgentHost,
   steerAgentSession,
   subscribeAgentHostClientToolCalls,
@@ -360,6 +362,7 @@ export interface AgentHostTurnOptions {
   onReasoning?: (reasoning: string) => void;
   onToolStep?: (step: ChatStep) => void;
   onInterruptedTurn?: (turn: AgentHostTurnMetadata) => void;
+  onInterruptedQueue?: (replies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>) => void;
   onPromptQueued?: (sessionId: string, promptId: string) => void;
 }
 
@@ -371,6 +374,21 @@ export interface AgentHostSteerOptions {
   system?: string;
   /** Upper bound for waiting until the current Host turn enters running state. */
   startupTimeoutMs?: number;
+  expected?: { sessionId: string; turn: number };
+}
+
+const activeHostTurns = new Map<string, NonNullable<AgentHostSteerOptions["expected"]>>();
+
+export function getActiveAgentHostTurn(omniSessionId: string) {
+  return activeHostTurns.get(omniSessionId);
+}
+
+export interface AgentHostFollowUpOptions {
+  omniSessionId: string;
+  content: string;
+  images?: AgentImage[];
+  modelId: string;
+  system?: string;
 }
 
 function readSessionMap(): SessionMap {
@@ -541,6 +559,8 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   options.signal?.throwIfAborted();
 
   const startedAt = performance.now();
+  const omniSessionId = options.omniSessionId;
+  const turnEvents: AgentEvent[] = [];
   const usage = emptyAgentUsage();
   let reasoning = "";
   const finalAssistants = new Map<number, AgentMessage>();
@@ -551,6 +571,8 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let submissionStarted = false;
   let toolSteps: ChatStep[] = [];
   const toolResults: ChatToolCallResult[] = [];
+  const toolResultsByTurn = new Map<number, ChatToolCallResult[]>();
+  const toolStepsByTurn = new Map<number, ChatStep[]>();
   const skillUsageMap = new Map<string, SkillUsageRecord>();
   for (const record of options.skillUsage ?? []) {
     skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}`, record);
@@ -569,6 +591,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let unlisten: (() => void) | undefined;
   let unlistenClientTools: (() => void) | undefined;
   let cancelSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeTurn: ReturnType<typeof getActiveAgentHostTurn>;
   const resultPromise = new Promise<ChatExecutionResult>((resolve, reject) => {
     resolveTurn = resolve;
     rejectTurn = reject;
@@ -579,6 +602,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    if (omniSessionId && activeHostTurns.get(omniSessionId) === activeTurn) activeHostTurns.delete(omniSessionId);
     for (const controller of clientToolControllers.values()) controller.abort();
     clientToolControllers.clear();
     unlisten?.();
@@ -612,16 +636,44 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     if (closed || finalizationStarted) return;
     finalizationStarted = true;
     try {
-      // A steer can arrive at the same instant the model finishes its last
-      // step. Waiting for idle keeps that late input from starting an unseen
-      // second turn after this UI request has already resolved.
+      // Keep explicitly queued follow-up turns attached to this UI request
+      // until the Host drains its inbox.
       await waitAgentSessionIdle(hostSessionId);
     } catch (error: unknown) {
       settleRejected(error instanceof Error ? error : new Error(String(error)));
       return;
     }
     if (closed) return;
+    const promptIdsByTurn = new Map<number, string[]>();
+    for (const event of turnEvents) {
+      if (event.type !== "user/message") continue;
+      const promptIds = promptIdsByTurn.get(event.payload.turn) ?? [];
+      promptIds.push(event.payload.message.id);
+      promptIdsByTurn.set(event.payload.turn, promptIds);
+    }
+    const agentHostTurnReplies = projectAgentHostTurns(turnEvents, hostSessionId)
+      .filter(({ agentHost }) => promptIdsByTurn.has(agentHost.turn))
+      .map(({ agentHost, message }, index) => {
+        const results = toolResultsByTurn.get(agentHost.turn);
+        const steps = toolStepsByTurn.get(agentHost.turn);
+        const skillUsage = results?.flatMap((result) => result.skillUsage ? [result.skillUsage] : []) ?? [];
+        if (index === 0) skillUsage.unshift(...(options.skillUsage ?? []));
+        return {
+          turn: agentHost.turn,
+          promptIds: promptIdsByTurn.get(agentHost.turn) ?? [],
+          message: {
+            ...message,
+            ...(results?.length ? { toolCallResults: results } : {}),
+            ...(steps?.length ? { steps } : {}),
+            ...(skillUsage.length ? { skillUsage } : {}),
+            ...(index === 0 && options.knowledgeContext ? { knowledgeContext: options.knowledgeContext } : {}),
+          },
+        };
+      });
+
+    const hasQueuedReplies = agentHostTurnReplies.length > 1 || agentHostTurnReplies.some((turn) => turn.promptIds.length > 1);
     if (terminalError) {
+      if (hasQueuedReplies) options.onInterruptedQueue?.(agentHostTurnReplies);
       settleRejected(terminalError);
       return;
     }
@@ -663,6 +715,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         ? { knowledgeContext: options.knowledgeContext }
         : {}),
       ...(completedTurn ? { agentHost: completedTurn } : {}),
+      ...(hasQueuedReplies ? { agentHostTurnReplies } : {}),
       generationDurationMs: elapsed,
       modelDurationMs: elapsed,
     });
@@ -737,11 +790,18 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       if (closed || !submissionStarted || notification.kind !== "event") return;
       const event = notification.event;
       if (event.sessionId !== hostSessionId) return;
+      if (event.type !== "assistant/chunk") turnEvents.push(event);
 
       switch (event.type) {
+        case "turn/started":
+          activeTurn = { sessionId: hostSessionId, turn: event.payload.turn };
+          if (omniSessionId) activeHostTurns.set(omniSessionId, activeTurn);
+          break;
         case "model/retry": {
           const retryStep = projectModelRetry(event);
           toolSteps = upsertModelRetryStep(toolSteps, retryStep);
+          const turn = event.payload.turn;
+          toolStepsByTurn.set(turn, upsertModelRetryStep(toolStepsByTurn.get(turn) ?? [], retryStep));
           options.onToolStep?.(retryStep);
           break;
         }
@@ -777,7 +837,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               record,
             );
           }
-          toolResults.push({
+          const result: ChatToolCallResult = {
             id: event.payload.callId,
             name: event.payload.name,
             arguments: call?.arguments ?? "",
@@ -792,7 +852,13 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             ...(event.payload.name === "use_skill" && clientMetadata?.skillUsage
               ? { skillUsage: clientMetadata.skillUsage }
               : {}),
-          });
+          };
+          toolResults.push(result);
+          const turn = event.payload.turn;
+          const turnResults = toolResultsByTurn.get(turn) ?? [];
+          const turnSteps = toolStepsByTurn.get(turn) ?? [];
+          turnResults.push(result);
+          toolResultsByTurn.set(turn, turnResults);
           const step: ChatStep = {
             type: "tool_call",
             id: event.payload.callId,
@@ -810,6 +876,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               : {}),
           };
           toolSteps.push(step);
+          turnSteps.push(step);
           options.onToolStep?.(step);
           if (clientMetadata?.artifact) {
             const artifactStep: ChatStep = {
@@ -818,12 +885,15 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               title: clientMetadata.artifact.title,
             };
             toolSteps.push(artifactStep);
+            turnSteps.push(artifactStep);
             options.onToolStep?.(artifactStep);
           }
+          toolStepsByTurn.set(turn, turnSteps);
           clientToolMetadata.delete(event.payload.callId);
           break;
         }
         case "turn/completed":
+          if (omniSessionId && activeHostTurns.get(omniSessionId) === activeTurn) activeHostTurns.delete(omniSessionId);
           completedTurn = {
             sessionId: hostSessionId,
             turn: event.payload.turn,
@@ -887,6 +957,12 @@ export async function steerAgentHostTurn(
   options: AgentHostSteerOptions,
 ): Promise<string> {
   await ensureAgentHost();
+  if (options.expected) {
+    return steerAgentSession(
+      options.expected.sessionId, options.content, createAgentModelConfig(options.modelId),
+      options.system, options.images, options.expected.turn,
+    );
+  }
   const deadline = Date.now() + (options.startupTimeoutMs ?? 30_000);
   let sawMappedSession = false;
   let hostSessionId: string | undefined;
@@ -914,6 +990,34 @@ export async function steerAgentHostTurn(
     options.system,
     options.images,
   );
+}
+
+/** Queue input for the next turn without interrupting or changing the active turn. */
+export async function queueAgentHostFollowUp(
+  options: AgentHostFollowUpOptions,
+): Promise<string> {
+  await ensureAgentHost();
+  const hostSessionId = readSessionMap()[options.omniSessionId]?.hostSessionId;
+  if (!hostSessionId) {
+    throw new Error("当前会话尚未连接到 Agent Host，无法排入下一轮");
+  }
+  return followupAgentSession(
+    hostSessionId,
+    options.content,
+    createAgentModelConfig(options.modelId),
+    options.system,
+    options.images,
+  );
+}
+
+/** Remove a prompt only while it remains in the Host inbox; admitted input is immutable. */
+export async function removePendingAgentHostInput(
+  omniSessionId: string,
+  promptId: string,
+): Promise<boolean> {
+  const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return false;
+  return removePendingAgentPrompt(hostSessionId, promptId);
 }
 
 /**
