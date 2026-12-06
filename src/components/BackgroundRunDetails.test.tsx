@@ -53,7 +53,14 @@ describe("BackgroundRunDetails", () => {
           payload: { turn: 1, reason: { kind: "completed" } },
         },
         {
-          seq: 4, sessionId: "child", type: "tool/result", at: 2_100,
+          seq: 4, sessionId: "child", type: "session/tools-rehydrated", at: 2_050,
+          payload: {
+            runId: "run-1", promptId: "dispatch", source: "session/tools-configured",
+            toolSchemaFingerprint: "rehydration-secret", toolCount: 5,
+          },
+        },
+        {
+          seq: 5, sessionId: "child", type: "tool/result", at: 2_100,
           payload: {
             turn: 1, step: 1, callId: "skill-1", name: "use_skill", isError: false,
             skillUsage: {
@@ -97,5 +104,12 @@ describe("BackgroundRunDetails", () => {
     expect(skills).toBeTruthy();
     expect(document.body.textContent).not.toContain("evidence-hash");
     expect(document.body.textContent).not.toContain("skill body");
+  });
+
+  it("renders rehydrated tool count without the schema fingerprint", async () => {
+    render(<BackgroundRunDetails runId="run-1" />);
+    const receipt = await screen.findByText(/已恢复工具目录：1 次 · 5 项/);
+    expect(receipt).toBeTruthy();
+    expect(document.body.textContent).not.toContain("secret");
   });
 });

@@ -41,6 +41,10 @@ export type BackgroundRunDetail = {
     provider: string;
     model: string;
   };
+  /** Durable proof that this queued run restored its persisted tool catalog. */
+  toolRehydrations?: Array<{
+    toolCount: number;
+  }>;
   usage: AgentTokenUsage;
   usageExact: boolean;
 };
@@ -223,6 +227,13 @@ export function projectBackgroundRunDetail(
   const recoveredEvents = runEvents.filter((event) => event.type === "run/recovered"
     && event.payload.runId === record.runId);
   const recovery = recoveredEvents[recoveredEvents.length - 1];
+  const toolRehydrations = sessionEvents.flatMap((event) =>
+    event.type === "session/tools-rehydrated"
+      && event.payload.runId === record.runId
+      && event.payload.promptId === record.hostInput?.promptId
+      ? [{ toolCount: event.payload.toolCount }]
+      : [],
+  );
   const status = eventStatus(record, runEvents);
   const hasLaterTurn = sessionEvents.some((event) =>
     event.type === "turn/started" && event.payload.turn > turn,
@@ -265,6 +276,7 @@ export function projectBackgroundRunDetail(
         model: recovery.payload.model,
       },
     } : {}),
+    ...(toolRehydrations.length ? { toolRehydrations } : {}),
     usage,
     usageExact,
     ...teamLedger,

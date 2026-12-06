@@ -186,6 +186,40 @@ describe("projectBackgroundRunDetail", () => {
     expect(JSON.stringify(detail)).not.toContain("secret");
   });
 
+  it("projects tool rehydration receipts for the bound queued run without fingerprints", () => {
+    const events: AgentEvent[] = [
+      event("agent/inbox/spliced", 800, {
+        target: "next-turn", start: 0,
+        inserted: [{
+          id: "dispatch", content: "", config: { provider: "mock", model: "mock" },
+          run: { runId: "run-1", source: "scheduled" },
+        }],
+      }),
+      event("session/tools-configured", 810, { tools: [] }),
+      event("session/tools-rehydrated", 820, {
+        runId: "run-1", promptId: "dispatch", source: "session/tools-configured",
+        toolSchemaFingerprint: "tool-fingerprint-secret", toolCount: 4,
+      }),
+      event("session/tools-rehydrated", 830, {
+        runId: "other-run", promptId: "dispatch", source: "session/tools-configured",
+        toolSchemaFingerprint: "other-fingerprint-secret", toolCount: 9,
+      }),
+      event("session/tools-rehydrated", 840, {
+        runId: "run-1", promptId: "other-prompt", source: "session/tools-configured",
+        toolSchemaFingerprint: "wrong-prompt-secret", toolCount: 7,
+      }),
+      event("user/message", 900, {
+        turn: 1, step: 1,
+        message: { id: "dispatch", role: "user", content: [], createdAt: 900 },
+      }),
+      event("turn/started", 1_000, { turn: 1 }),
+      event("turn/completed", 2_000, { turn: 1, reason: { kind: "completed" } }),
+    ];
+    const detail = projectBackgroundRunDetail({ ...record, hostInput: { sessionId: "child", promptId: "dispatch" } }, events);
+    expect(detail.toolRehydrations).toEqual([{ toolCount: 4 }]);
+    expect(JSON.stringify(detail)).not.toContain("secret");
+  });
+
   it("shows the dispatch project identity and omits it for legacy records", () => {
     const events: AgentEvent[] = [];
     expect(projectBackgroundRunDetail(record, events).projectLabel).toBe("project-1");
