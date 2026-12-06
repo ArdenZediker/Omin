@@ -85,7 +85,11 @@ import {
 import ChatInput from "./ChatInput";
 import ChatMessage from "./ChatMessage";
 import { readAgentHostTurnOutlineWindow } from "../app/agentHostRuntime";
-import type { AgentHostTurnOutlineEntry } from "../app/agentHostRuntime";
+import { readAgentHostSkillUsage } from "../app/agentHostRuntime";
+import type {
+  AgentHostSkillUsageEvidence,
+  AgentHostTurnOutlineEntry,
+} from "../app/agentHostRuntime";
 import CreateProjectDialog from "./CreateProjectDialog";
 import CreateExpertDialog from "./CreateExpertDialog";
 import OpenWorkspaceMenu from "./OpenWorkspaceMenu";
@@ -449,6 +453,7 @@ export default function MainChatView({
   const [turnOutlineAnchor, setTurnOutlineAnchor] = useState<number | null>(null);
   const [turnOutlineHasMore, setTurnOutlineHasMore] = useState(false);
   const [turnOutlineError, setTurnOutlineError] = useState<string | null>(null);
+  const [hostSkillUsage, setHostSkillUsage] = useState<AgentHostSkillUsageEvidence[]>([]);
   const [marketplaceFilter, setMarketplaceFilter] = useState<{
     kind: PluginKind;
     category: string;
@@ -598,6 +603,24 @@ export default function MainChatView({
     // immediately re-run it and overwrite a newly loaded window.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId, sidePanelTab, resetTurnOutline]);
+
+  // Skill evidence for unloaded Host turns is durable but not present in the
+  // local transcript. Load it only when the evidence tab is opened and merge it
+  // with the already projected messages; never mutate the transcript.
+  useEffect(() => {
+    if (!activeChatId || sidePanelTab !== "skills") return;
+    let cancelled = false;
+    readAgentHostSkillUsage(activeChatId)
+      .then((evidence) => {
+        if (!cancelled) setHostSkillUsage(evidence);
+      })
+      .catch(() => {
+        if (!cancelled) setHostSkillUsage([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatId, sidePanelTab, messages]);
 
   // 点击消息中的产物卡片时：展开右侧边栏并切换到产物 tab，让产物在面板中打开。
   // ArtifactsPanel 自己监听同事件；这里同时保证面板可见。
@@ -3062,7 +3085,14 @@ export default function MainChatView({
                 }
 
           {sidePanelTab === "skills" ? (() => {
-            const skillEvidence = aggregateSkillUsage(messages, pluginRegistry);
+            const skillEvidence = aggregateSkillUsage(
+              [...messages, ...hostSkillUsage.map((record) => ({
+                role: "project",
+                content: "",
+                skillUsage: [record],
+              })) as Message[]],
+              pluginRegistry,
+            );
             return (
               <div className="chat-topic-panel__section">
                 <div className="chat-topic-panel__section-title">

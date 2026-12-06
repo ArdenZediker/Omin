@@ -66,6 +66,7 @@ import {
   deleteAgentHostSession,
   forkAgentHostSessionThroughTurn,
   readAgentHostRunOutcome,
+  readAgentHostSkillUsage,
   readAgentHostTurnOutlineWindow,
   recoverAgentHostSession,
   readAgentHostTurnOutcome,
@@ -1198,6 +1199,118 @@ describe("readAgentHostTurnOutlineWindow", () => {
     mocks.readSqliteBackedJson.mockReturnValue({});
     const page = await readAgentHostTurnOutlineWindow("omni-1");
     expect(page).toEqual({ hostSessionId: "", turns: [], hasMore: false, lastTurnSeq: null });
+    expect(mocks.startAgentHost).not.toHaveBeenCalled();
+  });
+});
+
+describe("readAgentHostSkillUsage", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
+  });
+
+  it("returns deduplicated durable skill evidence with the latest turn", async () => {
+    mocks.readAgentEvents.mockResolvedValue([
+      {
+        seq: 1,
+        sessionId: "host-1",
+        at: 1,
+        type: "tool/result",
+        payload: {
+          turn: 1,
+          step: 1,
+          callId: "skill-1",
+          name: "use_skill",
+          isError: false,
+          skillUsage: {
+            skillId: "report",
+            state: "loaded-by-model",
+            version: "v1",
+            contentHash: "hash-1",
+          },
+          message: {
+            id: "tool-result-1",
+            role: "tool",
+            createdAt: 1,
+            content: [{ type: "text", text: "skill body" }],
+          },
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "host-1",
+        at: 2,
+        type: "tool/result",
+        payload: {
+          turn: 3,
+          step: 1,
+          callId: "skill-2",
+          name: "use_skill",
+          isError: true,
+          skillUsage: {
+            skillId: "report",
+            state: "load-failed",
+            contentHash: "hash-2",
+            failureReason: "missing",
+          },
+          message: {
+            id: "tool-result-2",
+            role: "tool",
+            createdAt: 2,
+            content: [{ type: "text", text: "missing skill" }],
+          },
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "host-1",
+        at: 3,
+        type: "tool/result",
+        payload: {
+          turn: 5,
+          step: 1,
+          callId: "skill-3",
+          name: "use_skill",
+          isError: false,
+          skillUsage: {
+            skillId: "report",
+            state: "loaded-by-model",
+            version: "v2",
+            contentHash: "hash-1",
+          },
+          message: {
+            id: "tool-result-3",
+            role: "tool",
+            createdAt: 3,
+            content: [{ type: "text", text: "latest skill body" }],
+          },
+        },
+      },
+    ] as AgentEvent[]);
+
+    await expect(readAgentHostSkillUsage("omni-1")).resolves.toEqual([
+      {
+        skillId: "report",
+        state: "loaded-by-model",
+        version: "v2",
+        contentHash: "hash-1",
+        turn: 5,
+      },
+      {
+        skillId: "report",
+        state: "load-failed",
+        contentHash: "hash-2",
+        failureReason: "missing",
+        turn: 3,
+      },
+    ]);
+  });
+
+  it("returns no evidence for an unmapped session without starting the Host", async () => {
+    mocks.readSqliteBackedJson.mockReturnValue({});
+    await expect(readAgentHostSkillUsage("omni-1")).resolves.toEqual([]);
     expect(mocks.startAgentHost).not.toHaveBeenCalled();
   });
 });

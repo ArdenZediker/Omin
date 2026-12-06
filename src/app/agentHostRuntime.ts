@@ -47,6 +47,9 @@ import {
 } from "../chat/agentHostProjection";
 
 export type { AgentHostTurnOutlineEntry };
+
+/** Host 事件中的持久技能证据；轮次号用于跨轮聚合。 */
+export type AgentHostSkillUsageEvidence = SkillUsageRecord & { turn?: number };
 import { readSqliteBackedJson, saveSqliteBackedValue } from "./sqliteStorage";
 import {
   agentSessionStatus,
@@ -84,6 +87,35 @@ export async function inspectAgentHostRun(omniSessionId: string): Promise<{ host
   return readSessionMap()[omniSessionId]?.hostSessionId === sessionId
     ? { ...snapshot, hostSessionId: sessionId }
     : { hostSessionId: "", events: [], running: false };
+}
+
+/**
+ * Reads durable skill evidence from the Host transcript for a chat session.
+ * Catalog-visible evidence is injected before each turn and is not persisted;
+ * loaded/failed evidence in `tool/result` is authoritative. Records are
+ * deduplicated by state + skill + content hash and keep the latest turn.
+ */
+export async function readAgentHostSkillUsage(
+  omniSessionId: string,
+): Promise<AgentHostSkillUsageEvidence[]> {
+  const map = readSessionMap();
+  const hostSessionId = map[omniSessionId]?.hostSessionId;
+  if (!hostSessionId) return [];
+
+  const events = await readAgentEvents(hostSessionId);
+  if (map[omniSessionId]?.hostSessionId !== hostSessionId) return [];
+
+  const byKey = new Map<string, AgentHostSkillUsageEvidence>();
+  for (const event of events) {
+    if (event.type !== "tool/result" || !event.payload.skillUsage) continue;
+    const record = event.payload.skillUsage;
+    const key = `${record.state}:${record.skillId}:${record.contentHash}`;
+    const existing = byKey.get(key);
+    if (!existing || event.payload.turn >= (existing.turn ?? -1)) {
+      byKey.set(key, { ...record, turn: event.payload.turn });
+    }
+  }
+  return [...byKey.values()];
 }
 
 /**
