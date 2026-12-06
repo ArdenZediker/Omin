@@ -58,6 +58,7 @@ import {
   type PetThoughtSyncResponsePayload,
   createPreviewThrottler,
   createStructuredOutputFilter,
+  backgroundSubAgentCardProjection,
   resolveBackgroundInterruptOutcome,
   resolveRunReply,
   stripStructuredOutputBlocks,
@@ -847,25 +848,10 @@ export function useChatRuntime({
           transitionBackgroundSubAgent(record.runId, "interrupted", { error: "已由父会话中断" });
         }
         const final = readBackgroundSubAgent(record.runId) ?? latest;
+        const card = backgroundSubAgentCardProjection(final);
         updateExpertTeamParentStep(parentSessionId, {
           type: "action",
-          label: final.status === "completed"
-            ? "后台子 Agent 完成"
-            : final.status === "failed"
-              ? "后台子 Agent 失败"
-              : final.status === "outcome_unknown"
-                ? "后台子 Agent 需要核对"
-                : "后台子 Agent 已中断",
-          title: "Sub Agent",
-          detail: final.report
-            ? `${final.task.slice(0, 64)} · ${final.report.length} 字符`
-            : `${final.task.slice(0, 80)} · ${final.error ?? final.status}`,
-          icon: "UserCog",
-          ...(final.expertTeamId ? { expertTeamId: final.expertTeamId } : {}),
-          ...(final.expertTeamName ? { expertTeamName: final.expertTeamName } : {}),
-          dispatchId: final.runId,
-          backgroundRunId: final.runId,
-          status: final.status === "completed" ? "completed" : "interrupted",
+          ...card,
         });
         return `后台子 Agent ${final.runId} | ${final.status} | ${final.task}${final.report ? `\n\n${final.report}` : ""}${final.error ? `\n\n${final.error}` : ""}`;
       }
@@ -916,17 +902,10 @@ export function useChatRuntime({
             });
         if (next) persistBackgroundSubAgentOutcome(record.childSessionId, record.task, next.report ?? next.error ?? "后台子 Agent 已结束。");
         if (!next) return;
+        const card = backgroundSubAgentCardProjection(next);
         updateBackgroundSubAgentStep(record.parentSessionId, {
           type: "action",
-          label: next.status === "completed" ? "后台子 Agent 完成" : next.status === "running" ? "后台子 Agent 运行中" : "后台子 Agent 需要核对",
-          title: "Sub Agent",
-          detail: next.report ? `${next.task.slice(0, 64)} · ${next.report.length} 字符` : `${next.task.slice(0, 64)} · ${next.error ?? next.status}`,
-          icon: "UserCog",
-          ...(next.expertTeamId ? { expertTeamId: next.expertTeamId } : {}),
-          ...(next.expertTeamName ? { expertTeamName: next.expertTeamName } : {}),
-          dispatchId: next.runId,
-          backgroundRunId: next.runId,
-          status: next.status === "completed" ? "completed" : next.status === "running" ? "running" : "interrupted",
+          ...card,
           subSteps: [],
         });
       } catch (error) {

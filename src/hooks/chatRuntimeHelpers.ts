@@ -367,6 +367,57 @@ export function resolveBackgroundInterruptOutcome(
   };
 }
 
+/**
+ * Shared projection for a settled background sub-agent card.
+ *
+ * Action cards only support running/completed/interrupted; failed and
+ * outcome_unknown states both surface as interrupted but keep distinct labels.
+ */
+export function backgroundSubAgentCardProjection(record: {
+  runId: string;
+  status: string;
+  task: string;
+  report?: string;
+  error?: string;
+  expertTeamId?: string;
+  expertTeamName?: string;
+}): {
+  label: string;
+  title: string;
+  detail: string;
+  status: "running" | "completed" | "interrupted";
+  expertTeamId?: string;
+  expertTeamName?: string;
+  dispatchId: string;
+  backgroundRunId: string;
+} {
+  const label = record.status === "queued" || record.status === "running"
+    ? "后台子 Agent 运行中"
+    : record.status === "completed"
+      ? "后台子 Agent 完成"
+      : record.status === "failed"
+        ? "后台子 Agent 失败"
+        : record.status === "outcome_unknown"
+          ? "后台子 Agent 需要核对"
+          : "后台子 Agent 已中断";
+  return {
+    label,
+    title: "Sub Agent",
+    detail: record.report
+      ? `${record.task.slice(0, 64)} · ${record.report.length} 字符`
+      : `${record.task.slice(0, 80)} · ${record.error ?? record.status}`,
+    status: record.status === "queued" || record.status === "running"
+      ? "running"
+      : record.status === "completed"
+        ? "completed"
+        : "interrupted",
+    ...(record.expertTeamId ? { expertTeamId: record.expertTeamId } : {}),
+    ...(record.expertTeamName ? { expertTeamName: record.expertTeamName } : {}),
+    dispatchId: record.runId,
+    backgroundRunId: record.runId,
+  };
+}
+
 export function canUseTauriEvents() {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
