@@ -589,6 +589,8 @@ export function useChatRuntime({
         model: task.model,
         ...(task.expertId ? { expertId: task.expertId } : {}),
         ...(task.expertName ? { expertName: task.expertName } : {}),
+        ...(task.expertTeamId ? { expertTeamId: task.expertTeamId } : {}),
+        ...(task.expertTeamName ? { expertTeamName: task.expertTeamName } : {}),
         projectId: task.projectId,
       });
       updateChatSessionMessages(childSessionId, [

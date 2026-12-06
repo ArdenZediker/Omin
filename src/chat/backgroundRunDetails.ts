@@ -23,6 +23,7 @@ export type BackgroundRunDetail = {
   unknownToolOutcomes: number;
   toolNames: string[];
   expertLabel?: string;
+  expertTeamLabel?: string;
   projectLabel?: string;
   recoveryCredentials?: {
     attempt: number;
@@ -191,6 +192,7 @@ export function projectBackgroundRunDetail(
     unknownToolOutcomes: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "unknown-outcome").length,
     toolNames,
     ...(record.expertName ? { expertLabel: record.expertName } : {}),
+    ...(record.expertTeamName ? { expertTeamLabel: record.expertTeamName } : {}),
     ...(hostProjectLabel ? { projectLabel: hostProjectLabel } : {}),
     ...(recovery?.type === "run/recovered" ? {
       recoveryCredentials: {
@@ -229,6 +231,7 @@ function emptyDetail(
     unknownToolOutcomes: 0,
     toolNames: [],
     ...(record.expertName ? { expertLabel: record.expertName } : {}),
+    ...(record.expertTeamName ? { expertTeamLabel: record.expertTeamName } : {}),
     ...(projectLabel ? { projectLabel } : {}),
     usage: emptyUsage(),
     usageExact: false,
