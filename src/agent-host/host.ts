@@ -238,6 +238,8 @@ export class AgentHost {
           ...(request.params.afterSeq === undefined ? {} : { afterSeq: request.params.afterSeq }),
           ...(request.params.limit === undefined ? {} : { limit: request.params.limit }),
         });
+      case "run.outcome":
+        return { outcome: await this.runtime.readRunOutcome(request.params.sessionId, request.params.runId) };
       case "session.events": {
         this.trackSession(request.params.sessionId);
         const events = await this.runtime.readEvents(request.params.sessionId, {

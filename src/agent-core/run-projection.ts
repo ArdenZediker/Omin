@@ -1,5 +1,5 @@
 import type { AgentEvent, AgentTurnEndReason } from "./events";
-import type { AgentRunIdentity } from "./types";
+import { textBlocks, type AgentRunIdentity } from "./types";
 
 export type AgentRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "outcome_unknown";
 
@@ -153,4 +153,55 @@ export function projectAgentRuns(events: readonly AgentEvent[]): AgentRunSnapsho
 
 export function findAgentRun(events: readonly AgentEvent[], runId: string): AgentRunSnapshot | null {
   return projectAgentRuns(events).find((run) => run.runId === runId) ?? null;
+}
+
+export type AgentRunOutcome = {
+  status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
+  promptId?: string;
+  source?: AgentRunIdentity["source"];
+  report?: string;
+  error?: string;
+  recovery?: AgentRunSnapshot["recoveryAttempts"][number];
+};
+
+/** Host-facing settlement projection: do not send the full conversation log to the caller. */
+export function projectAgentRunOutcome(
+  events: readonly AgentEvent[], runId: string, running: boolean,
+): AgentRunOutcome | null {
+  const run = findAgentRun(events, runId);
+  if (!run) return null;
+  const recovery = run.recoveryAttempts[run.recoveryAttempts.length - 1];
+  const audit = recovery ? { recovery } : {};
+  // turn/completed is written before run/settled. While the driver is still
+  // live, a missing run receipt is not evidence that the outcome was lost.
+  if (run.finishedAt === null && running) return { status: "running", ...audit };
+
+  switch (run.status) {
+    case "completed": {
+      const assistant = [...events].reverse().find((event) => event.type === "assistant/message"
+        && event.payload.turn === run.turn);
+      const report = assistant?.type === "assistant/message" ? textBlocks(assistant.payload.message).trim() : "";
+      if (report) return { status: "completed", report, ...audit };
+      if (events.some((event) => event.type === "tool/result" && event.payload.turn === run.turn
+        && event.payload.recovery === undefined)) return { status: "completed", ...audit };
+      return { status: "failed", error: "运行已结算，但没有有效报告", ...audit };
+    }
+    case "failed":
+      return { status: "failed", error: run.reason?.kind === "failed" ? run.reason.message : "运行失败", ...audit };
+    case "cancelled":
+      return {
+        status: "interrupted",
+        error: run.reason?.kind === "aborted" ? run.reason.message ?? "任务已中断" : "任务已中断",
+        ...audit,
+      };
+    case "queued":
+      return { status: "queued", promptId: run.promptId, source: run.source, ...audit };
+    case "running":
+    case "outcome_unknown":
+      return {
+        status: "outcome_unknown",
+        error: run.finishedAt === null ? "运行缺少结算凭据，结果需要核对" : "运行中断，外部操作结果需要核对",
+        ...audit,
+      };
+  }
 }

@@ -12,6 +12,7 @@ import type { SessionEventStore } from "./event-store";
 import { AgentInbox, type AgentInboxTarget } from "./inbox";
 import { REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "./tool-repeat-guard";
 import { latestTurn, projectMessages } from "./message-projection";
+import { projectAgentRunOutcome, type AgentRunOutcome } from "./run-projection";
 import type { ModelFinishReason, ModelProvider, ModelRetry, ModelStreamEvent } from "./model";
 import {
   addAgentUsage,
@@ -549,6 +550,21 @@ export class AgentRuntime {
     }
     await this.requireState(sessionId);
     return this.store.read(sessionId, options);
+  }
+
+  /** Reconcile cold state without waking a driver or contacting a provider. */
+  async readRunOutcome(sessionId: AgentSessionId, runId: string): Promise<AgentRunOutcome | null> {
+    if (!this.sessions.has(sessionId) && !this.loading.has(sessionId)) {
+      const [first] = await this.store.read(sessionId, { limit: 1 });
+      if (!first) return null;
+    }
+    const state = await this.requireState(sessionId);
+    const activity = state.activity;
+    const wasRunning = state.running;
+    const events = await this.store.read(sessionId);
+    // If execution overlaps this read, trust a committed terminal receipt,
+    // but do not infer an idle/unknown run from a snapshot taken mid-flight.
+    return projectAgentRunOutcome(events, runId, wasRunning || state.running || state.activity !== activity);
   }
 
   /** Inspect persisted events without loading the session or reconciling its turn. */

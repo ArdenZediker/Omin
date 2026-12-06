@@ -13,6 +13,7 @@ import type {
 } from "./provider-settings";
 import type { NativeToolDescriptor } from "./native-bridge";
 import type { ScheduledTaskRecord } from "../chat/types";
+import type { AgentRunOutcome } from "../agent-core/run-projection";
 
 export type HostRequest =
   | {
@@ -159,6 +160,12 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "run.outcome";
+      params: { sessionId: AgentSessionId; runId: string };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "tools.list";
       params?: { sessionId?: AgentSessionId };
     }
@@ -197,6 +204,7 @@ export type HostResult =
   | { running: boolean }
   | { events: AgentEvent[] }
   | { events: AgentEvent[]; running: boolean }
+  | { outcome: AgentRunOutcome | null }
   | { tools: AgentToolSchema[] }
   | AgentProviderStatus
   | { providers: AgentProviderStatus[] }

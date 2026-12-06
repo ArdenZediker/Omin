@@ -164,9 +164,12 @@ if (!address || typeof address === "string") {
   throw new Error("agent-host smoke: model server did not expose a TCP port");
 }
 
+const activeHosts = new Set();
+
 class HostProcess {
-  constructor(label) {
+  constructor(label, { respondToTools = true } = {}) {
     this.label = label;
+    this.respondToTools = respondToTools;
     this.pending = new Map();
     this.events = [];
     this.waiters = new Set();
@@ -176,6 +179,7 @@ class HostProcess {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    activeHosts.add(this);
     this.child.stderr.setEncoding("utf8");
     this.child.stderr.on("data", (chunk) => {
       this.stderr += chunk;
@@ -186,11 +190,18 @@ class HostProcess {
     });
     this.lines.on("line", (line) => this.receive(line));
     this.exit = new Promise((resolveExit, rejectExit) => {
-      this.child.once("error", rejectExit);
-      this.child.once("exit", (code, signal) => {
+      this.child.once("error", (error) => {
+        activeHosts.delete(this);
+        this.fail(error);
+        rejectExit(error);
+      });
+      this.child.once("close", (code, signal) => {
+        activeHosts.delete(this);
+        this.fail(new Error(`${this.label} exited: ${code ?? signal}`));
         resolveExit({ code, signal });
       });
     });
+    void this.exit.catch(() => undefined);
   }
 
   receive(line) {
@@ -212,6 +223,7 @@ class HostProcess {
       return;
     }
     if (message.kind === "native-tool-call") {
+      if (!this.respondToTools) return;
       this.child.stdin.write(`${JSON.stringify({
         kind: "native-tool-result",
         id: message.id,
@@ -244,13 +256,13 @@ class HostProcess {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         rejectRequest(new Error(
-          `Host request timed out: ${command}; `
+          `Host request timed out: ${this.label}:${command}; `
           + `events=${this.events.map((event) => event.type).join(",")}; `
           + `stderr=${this.stderr}`,
         ));
       }, 15_000);
-    this.pending.set(id, {
-      command,
+      this.pending.set(id, {
+        command,
         resolve(value) {
           clearTimeout(timer);
           resolveRequest(value);
@@ -314,6 +326,11 @@ class HostProcess {
         `Host ${this.label} exited with code ${exit.code}, signal ${exit.signal}; stderr=${this.stderr}`,
       );
     }
+  }
+
+  async kill() {
+    this.child.kill("SIGKILL");
+    return this.exit;
   }
 }
 
@@ -400,13 +417,13 @@ try {
   )) {
     throw new Error("third model request did not include the steered user input");
   }
+  await first.request("session.when-idle", { sessionId: created.sessionId });
   const settledStatus = await first.request("session.status", {
     sessionId: created.sessionId,
   });
   if (settledStatus.running) {
     throw new Error("steered session was still running after turn/completed");
   }
-  await first.request("session.when-idle", { sessionId: created.sessionId });
   await first.close();
 
   const logs = (await readdir(dataDir)).filter((name) => name.endsWith(".jsonl"));
@@ -450,10 +467,57 @@ try {
   }
   await third.close();
 
+  const interrupted = new HostProcess("interrupt", { respondToTools: false });
+  await interrupted.request("provider.configure", {
+    provider: "mock", apiKey: "smoke-token", protocol: "openai",
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+  });
+  const { sessionId } = await interrupted.request("session.create", { cwd: root });
+  await interrupted.request("session.configure-tools", { sessionId, tools: [{
+    name: "read_file", description: "Read a file", parameters: { type: "object" },
+  }] });
+  const model = { provider: "mock", model: "mock-model" };
+  await interrupted.request("session.prompt", {
+    sessionId, model, content: "first scheduled prompt",
+    run: { runId: "interrupted-run", source: "scheduled" },
+  });
+  await interrupted.waitForEvent((event) => event.sessionId === sessionId && event.type === "tool/call");
+  const { promptId } = await interrupted.request("session.followup", {
+    sessionId, model, content: "queued scheduled prompt",
+    run: { runId: "queued-run", source: "scheduled" },
+  });
+  const forcedExit = await interrupted.kill();
+  if (forcedExit.code === 0) throw new Error("fault injection did not force the Host to exit");
+  const requestsAtCrash = modelRequests.length;
+
+  for (const label of ["reconcile", "reconcile-again"]) {
+    const restarted = new HostProcess(label);
+    // This first command recovers the run directly from its log. No UI,
+    // provider reconfiguration or replay request participates in recovery.
+    const unknown = await restarted.request("run.outcome", { sessionId, runId: "interrupted-run" });
+    const queued = await restarted.request("run.outcome", { sessionId, runId: "queued-run" });
+    if (unknown.outcome?.status !== "outcome_unknown" || queued.outcome?.status !== "queued"
+      || queued.outcome.promptId !== promptId || queued.outcome.source !== "scheduled") {
+      throw new Error(`unexpected recovered outcomes: ${JSON.stringify({ unknown, queued })}`);
+    }
+    const { events } = await restarted.request("session.inspect", { sessionId });
+    const calls = events.filter((event) => event.type === "tool/call");
+    const receipts = events.filter((event) => event.type === "tool/result");
+    const settlements = events.filter((event) => event.type === "run/settled");
+    if (calls.length !== 1 || receipts.length !== 1 || receipts[0].payload.recovery !== "unknown-outcome"
+      || settlements.length !== 1 || settlements[0].payload.runId !== "interrupted-run"
+      || modelRequests.length !== requestsAtCrash) {
+      throw new Error("crash reconciliation duplicated or replayed execution");
+    }
+    await restarted.close();
+  }
+
   process.stdout.write(
-    `agent-host smoke passed: ${eventTypes.length} events, ${modelRequests.length} model calls, steer + restart replay + delete ok\n`,
+    `agent-host smoke passed: ${eventTypes.length} events, ${modelRequests.length} model calls, steer + restart + delete + crash reconciliation ok\n`,
   );
 } finally {
+  await Promise.all([...activeHosts].map((host) => host.kill().catch(() => undefined)));
+  modelServer.closeAllConnections();
   await new Promise((resolveClose) => modelServer.close(resolveClose));
   await rm(dataDir, { recursive: true, force: true });
 }

@@ -226,52 +226,29 @@ describe("readAgentHostRunOutcome", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.startAgentHost.mockResolvedValue({ running: true });
-    mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
-    mocks.agentSessionStatus.mockResolvedValue({ running: false });
     mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
   });
 
-  it("projects a scheduled run from its stable identity and excludes later turns", async () => {
-    mocks.readAgentEvents.mockResolvedValue([
-      { seq: 1, sessionId: "host-1", at: 1, type: "agent/inbox/spliced", payload: { target: "next-turn", start: 0, inserted: [
-        { id: "prompt-1", content: "daily", config: { provider: "mock", model: "mock" }, run: { runId: "run-1", source: "scheduled" } },
-      ] } },
-      { seq: 2, sessionId: "host-1", at: 2, type: "run/started", payload: { runId: "run-1", promptId: "prompt-1", source: "scheduled", turn: 1 } },
-      { seq: 3, sessionId: "host-1", at: 3, type: "assistant/message", payload: { turn: 1, step: 1, message: {
-        id: "answer-1", role: "assistant", content: [{ type: "text", text: "report" }], createdAt: 3,
-      } } },
-      { seq: 4, sessionId: "host-1", at: 4, type: "run/settled", payload: {
-        runId: "run-1", promptId: "prompt-1", turn: 1, status: "completed", reason: { kind: "completed" },
-      } },
-      { seq: 5, sessionId: "host-1", at: 5, type: "run/settled", payload: {
-        runId: "run-2", promptId: "prompt-2", turn: 2, status: "completed", reason: { kind: "completed" },
-      } },
-    ] as AgentEvent[]);
-
+  it("reads the exact Host run without fetching the transcript, status, or credentials", async () => {
+    mocks.requestAgentHost.mockResolvedValue({ outcome: { status: "completed", report: "report" } });
     await expect(readAgentHostRunOutcome("omni-1", "run-1"))
       .resolves.toEqual({ status: "completed", report: "report" });
+    expect(mocks.requestAgentHost).toHaveBeenCalledExactlyOnceWith("run.outcome", { sessionId: "host-1", runId: "run-1" });
+    expect(mocks.readAgentEvents).not.toHaveBeenCalled();
+    expect(mocks.agentSessionStatus).not.toHaveBeenCalled();
+    expect(mocks.rehydrateAgentHostProviders).not.toHaveBeenCalled();
   });
 
-  it("does not infer completion when the host turn lacks a run settlement", async () => {
-    mocks.readAgentEvents.mockResolvedValue([
-      { seq: 1, sessionId: "host-1", at: 1, type: "run/started", payload: { runId: "run-1", promptId: "p1", source: "scheduled", turn: 1 } },
-      { seq: 2, sessionId: "host-1", at: 2, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } },
-    ] as AgentEvent[]);
-
-    await expect(readAgentHostRunOutcome("omni-1", "run-1"))
-      .resolves.toMatchObject({ status: "outcome_unknown" });
+  it("does not return an outcome after the Omni session is remapped", async () => {
+    mocks.readSqliteBackedJson
+      .mockReturnValueOnce({ "omni-1": { hostSessionId: "host-1" } })
+      .mockReturnValueOnce({ "omni-1": { hostSessionId: "host-2" } });
+    mocks.requestAgentHost.mockResolvedValue({ outcome: { status: "completed", report: "old" } });
+    await expect(readAgentHostRunOutcome("omni-1", "run-1")).resolves.toBeNull();
   });
 
   it("keeps an accepted unadmitted run queued and exposes its exact resume identity", async () => {
-    mocks.readAgentEvents.mockResolvedValue([
-      { seq: 1, sessionId: "host-1", at: 1, type: "agent/inbox/spliced", payload: {
-        target: "next-turn", start: 0, inserted: [{
-          id: "pending-prompt", content: "daily", config: { provider: "mock", model: "mock-model" },
-          run: { runId: "run-queued", source: "scheduled" },
-        }],
-      } },
-    ] as AgentEvent[]);
-
+    mocks.requestAgentHost.mockResolvedValue({ outcome: { status: "queued", promptId: "pending-prompt", source: "scheduled" } });
     await expect(readAgentHostRunOutcome("omni-1", "run-queued"))
       .resolves.toEqual({ status: "queued", promptId: "pending-prompt", source: "scheduled" });
   });

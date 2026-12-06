@@ -41,17 +41,18 @@ async function main(): Promise<void> {
       });
     });
   }, (message) => nativeTools.receive(message));
-  const input = createInterface({
-    input: process.stdin,
-    crlfDelay: Number.POSITIVE_INFINITY,
-  });
-
   try {
     await app.scheduleController.restore();
   } catch (error: unknown) {
     process.stderr.write(`omni-agent-host: schedule restore failed: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 
+  // readline starts consuming stdin immediately. Attach it only after the
+  // awaited restore so early RPC lines stay buffered in the OS pipe.
+  const input = createInterface({
+    input: process.stdin,
+    crlfDelay: Number.POSITIVE_INFINITY,
+  });
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;

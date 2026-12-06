@@ -524,6 +524,26 @@ describe("scheduled reminder lifecycle", () => {
     expect(result.current.issues[task.id]).toBeUndefined();
   });
 
+  it("retries observation after a Host read failure without retiring or rerunning the claim", async () => {
+    const { args, actions } = fixture();
+    args.desktopActions.readScheduledRunOutcome = vi.fn()
+      .mockRejectedValueOnce(new Error("Host disconnected"))
+      .mockResolvedValue({ status: "completed", report: "original result" });
+    const record = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(record, "run-session-retry-read");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    await flush();
+
+    expect(result.current.issues[task.id]).toMatchObject({ code: "unavailable" });
+    expect(await args.stateStore!.load(task.id)).toMatchObject({ claimId: record.claimId, status: "claimed" });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(result.current.history[record.claimId]).toMatchObject({ status: "delivered", summary: "original result" });
+    expect(args.desktopActions.readScheduledRunOutcome).toHaveBeenCalledTimes(2);
+    expect(actions.setDraft).not.toHaveBeenCalled();
+  });
+
   it("blocks repeated manual runs while the task is already running", async () => {
     const { args, actions } = fixture();
     args.scheduledTasks[0] = { ...args.scheduledTasks[0], cron: "0 13 * * *" };

@@ -283,8 +283,10 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         }
         if (previous?.status === "claimed" && !hostReservationRecord) {
           if (previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
+            let resumeAttempted = false;
             try {
               const outcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
+              if (!owns()) return;
               if (outcome?.status === "queued") {
                 if (!outcome.promptId || outcome.source !== "scheduled"
                   || previous.taskFingerprint !== scheduledTaskFingerprint(task)
@@ -297,6 +299,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                   report({ taskId: task.id, code: "unknown", slotKey: previous.slotKey, message });
                   return;
                 }
+                resumeAttempted = true;
                 const resumed = await current.current.desktopActions.runScheduledSessionTurn(
                   previous.sessionId,
                   task.prompt,
@@ -352,6 +355,13 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 previous = reconciled;
               }
             } catch (error) {
+              if (!resumeAttempted) {
+                // A failed observation is not a failed delivery. Preserve the
+                // claim and let the next sweep read Host evidence again.
+                report({ taskId: task.id, code: "unavailable", slotKey: previous.slotKey,
+                  message: `暂时无法读取定时运行结果，将再次核对：${errorText(error)}` });
+                return;
+              }
               // A recovery dispatch can fail after the Host boundary. Retire this claim as unknown;
               // never poll by repeatedly trying a prompt whose admission may be ambiguous.
               const message = `定时运行恢复未能确认：${errorText(error)}；不会自动重复执行，请核对后手动重试。`;

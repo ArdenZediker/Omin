@@ -4,6 +4,8 @@ import {
   AgentToolRegistry,
   InMemorySessionEventStore,
   fingerprintAgentToolSchemas,
+  type AgentEventDraft,
+  type AgentEventType,
   type ModelProvider,
 } from "../agent-core";
 import { AgentInbox } from "../agent-core/inbox";
@@ -100,6 +102,44 @@ describe("AgentHost schedule restore", () => {
 });
 
 describe("AgentHost", () => {
+  it("keeps a run active between turn completion and durable settlement", async () => {
+    let releaseSettlement!: () => void;
+    const settlementGate = new Promise<void>((resolve) => { releaseSettlement = resolve; });
+    let atSettlement!: () => void;
+    const settlementReached = new Promise<void>((resolve) => { atSettlement = resolve; });
+    class PausedSettlementStore extends InMemorySessionEventStore {
+      override async append<TType extends AgentEventType>(sessionId: string, draft: AgentEventDraft<TType>) {
+        if (draft.type === "run/settled" && "runId" in draft.payload && draft.payload.runId === "original") {
+          atSettlement();
+          await settlementGate;
+        }
+        return super.append(sessionId, draft);
+      }
+    }
+    const engine = new AgentRuntime({
+      store: new PausedSettlementStore(),
+      model: oneTurnModel("original report"),
+      tools: new AgentToolRegistry(),
+    });
+    const host = new AgentHost(engine);
+    const sessionId = await engine.createSession({ cwd: "/workspace" });
+    const outcome = (runId: string) => host.handle(request("lookup", { command: "run.outcome", params: { sessionId, runId } }));
+    const config = { provider: "mock", model: "mock-model" };
+    const original = engine.followup(sessionId, "original prompt", { model: config, run: { runId: "original", source: "scheduled" } });
+    try {
+      await settlementReached;
+      await expect(outcome("original")).resolves.toMatchObject({ ok: true, result: { outcome: { status: "running" } } });
+    } finally {
+      releaseSettlement();
+      await original;
+    }
+    await engine.whenIdle(sessionId);
+    await expect(outcome("original")).resolves.toEqual({
+      kind: "response", id: "lookup", ok: true, result: { outcome: { status: "completed", report: "original report" } },
+    });
+    await expect(outcome("other")).resolves.toMatchObject({ ok: true, result: { outcome: null } });
+  });
+
   it("owns session commands and publishes durable runtime events", async () => {
     const host = new AgentHost(runtime());
     const notifications: HostNotification[] = [];
