@@ -12,10 +12,20 @@ export type WorkspaceFileMention = {
   size: null;
 };
 
-const FILE_PATTERN = /(^|\s)@((?:[A-Za-z]:)?[^\s@,，；;]+)$/;
+const QUOTED_QUERY = /(^|\s)@"((?:\\"|[^"\r\n])*)$/u;
+const BARE_QUERY = /(^|\s)@([^\s@",，；;。！？!?、]+)$/u;
+const FILE_TOKEN = /(^|\s)@(?:"((?:\\"|[^"\r\n])+?)"(?=$|[\s,，；;。！？!?、])|([^\s@",，；;。！？!?、]+))/gu;
 
 function looksLikePath(value: string) {
-  return value.includes("/") || value.includes("\\") || value.includes(".");
+  return /[/\\]/.test(value) || /\.[^.]+$/.test(value) || value.startsWith(".");
+}
+
+function resolveMentionPath(rawPath: string, workspacePath: string) {
+  const normalized = rawPath.replace(/\\/g, "/");
+  const absolute = /^(?:[A-Za-z]:\/|\/)/.test(normalized);
+  return absolute || !workspacePath.trim()
+    ? normalized
+    : `${workspacePath.replace(/[\\/]+$/, "")}/${normalized}`;
 }
 
 export function getFileMentionTrigger(value: string, caretIndex: number): {
@@ -25,17 +35,30 @@ export function getFileMentionTrigger(value: string, caretIndex: number): {
 } | null {
   const safeCaretIndex = Math.max(0, Math.min(caretIndex, value.length));
   const prefix = value.slice(0, safeCaretIndex);
-  const match = prefix.match(FILE_PATTERN);
-  if (!match?.[2]) {
-    return null;
-  }
-  if (!looksLikePath(match[2])) {
-    return null;
-  }
+  const quoted = prefix.match(QUOTED_QUERY);
+  const match = quoted ?? prefix.match(BARE_QUERY);
+  if (!match || (!quoted && !looksLikePath(match[2]))) return null;
+  const suffix = value.slice(safeCaretIndex);
+  const remaining = quoted
+    ? suffix.match(/^(?:\\"|[^"\r\n])*"/u)?.[0]
+    : suffix.match(/^[^\s@",，；;。！？!?、]+/u)?.[0];
   return {
-    start: safeCaretIndex - match[2].length - 1,
-    end: safeCaretIndex,
-    query: match[2],
+    start: (match.index ?? 0) + match[1].length,
+    end: safeCaretIndex + (remaining?.length ?? 0),
+    query: match[2].replace(/\\"/g, '"'),
+  };
+}
+
+/** 搜索只使用工作区相对路径；绝对路径与父目录路径不参与补全。 */
+export function getWorkspaceFileSearch(query: string) {
+  const relative = query.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (/^(?:[A-Za-z]:|\/)/.test(relative) || relative.split("/").includes("..")) return null;
+  const nested = relative.includes("/");
+  const literal = relative.replace(/[*?\[\]{}]/g, (char) => `[${char}]`);
+  return {
+    relative,
+    nested,
+    glob: literal ? `${nested ? "" : "*"}${literal}*` : "*",
   };
 }
 
@@ -46,43 +69,32 @@ export function applyFileMention(
 ): { text: string; caretIndex: number } {
   const before = value.slice(0, trigger.start);
   const after = value.slice(trigger.end);
-  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before) && !/^\s/.test(after);
-  const suffix = after.replace(/^[ \t]+/, "");
-  const separator = suffix.length === 0 || suffix.startsWith("\n") ? "" : " ";
-  const text = `${before}${needsLeadingSpace ? " " : ""}${path}${separator}${suffix}`;
-  return {
-    text,
-    caretIndex: Math.min(before.length + (needsLeadingSpace ? 1 : 0) + path.length + separator.length, text.length),
-  };
+  const token = `@"${path.replace(/"/g, '\\"')}"`;
+  const separator = !after || !/^[\s,，；;。！？!?、]/u.test(after) ? " " : "";
+  const text = `${before}${token}${separator}${after}`;
+  return { text, caretIndex: before.length + token.length + separator.length };
 }
 
+/** 使用 @"路径" 消除含空格文件名与正文的边界歧义。 */
 export function buildWorkspaceFileMentions(
   value: string,
   workspacePath: string,
 ): { context: string | undefined; mentions: WorkspaceFileMention[] } {
-  if (!value.includes("@")) {
-    return { context: undefined, mentions: [] };
-  }
   const seen = new Set<string>();
   const mentions: WorkspaceFileMention[] = [];
-  const contextLines: string[] = [];
-  for (const match of value.matchAll(/(^|\s)@((?:[A-Za-z]:)?[^\s@,，；;]+)/gu)) {
-    const raw = match[2]?.trim();
-    if (!raw || !looksLikePath(raw)) continue;
-    const trimmed = raw.replace(/^[\\/]+/, "");
-    const absolute = /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\\\");
-    const path = absolute
-      ? trimmed.replace(/\\/g, "/")
-      : workspacePath.trim()
-        ? `${workspacePath.replace(/[\\/]+$/, "")}/${trimmed.replace(/\\/g, "/")}`
-        : trimmed;
-    if (seen.has(path.toLocaleLowerCase())) continue;
-    seen.add(path.toLocaleLowerCase());
-    mentions.push({ path, name: path.split(/[\\/]/).pop() || path, size: null });
-    contextLines.push(`- ${path}`);
+  for (const [, , quoted, bare] of value.matchAll(FILE_TOKEN)) {
+    const raw = quoted?.replace(/\\"/g, '"') ?? bare;
+    if (!raw?.trim() || (quoted === undefined && !looksLikePath(raw))) continue;
+    const path = resolveMentionPath(raw, workspacePath);
+    const key = /^[A-Za-z]:\//.test(path) || path.startsWith("//") ? path.toLowerCase() : path;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const pathParts = path.split("/");
+    mentions.push({ path, name: pathParts[pathParts.length - 1] || path, size: null });
   }
-  const context = contextLines.length > 0
-    ? `【用户引用的工作区文件】以下仅为路径引用；相对路径已按当前工作目录补全。按需用文件读取工具访问，不要假设文件内容。\n${contextLines.join("\n")}`
+  const lines = mentions.map(({ path }) => `- ${JSON.stringify(path)}`);
+  const context = lines.length
+    ? `【用户引用的工作区文件】以下仅为路径引用；相对路径已按当前工作目录补全。按需用文件读取工具访问，不要假设文件内容。\n${lines.join("\n")}`
     : undefined;
   return { context, mentions };
 }

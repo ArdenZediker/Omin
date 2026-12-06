@@ -8,6 +8,12 @@ import type { ExpertTeam } from "../plugins/expertTeams";
 import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
 import { setPermissionMode } from "../chat/permissionMode";
 import { clarificationStore } from "../chat/clarification";
+import { invoke } from "@tauri-apps/api/core";
+
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
+  invoke: vi.fn(),
+}));
 
 const knowledgeCollections: KnowledgeCollection[] = [
   {
@@ -49,6 +55,38 @@ describe("ChatInput", () => {
     localStorage.removeItem(BUILTIN_SESSION_STATE_KEY);
     localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY);
     setPermissionMode("default", "draft:default");
+  });
+
+  it("routes path queries to workspace autocomplete and lets the keyboard select or dismiss results", async () => {
+    const invokeMock = vi.mocked(invoke);
+    invokeMock.mockResolvedValue([
+      { path: "docs/my notes/plan a.md", isDir: false },
+      { path: "docs/my notes/plan b.md", isDir: false },
+      { path: "other/my notes/plan b.md", isDir: false },
+    ]);
+    const onSend = vi.fn();
+    render(<ChatInput workspacePath="D:/repo" knowledgeCollections={knowledgeCollections} onSend={onSend} isLoading={false} onStop={vi.fn()} />);
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    const query = '看 @"docs/my notes/pl';
+    fireEvent.change(textarea, { target: { value: query, selectionStart: query.length } });
+
+    await screen.findByRole("listbox", { name: "引用工作区文件" });
+    expect(invokeMock).toHaveBeenCalledWith("list_workspace_files", {
+      projectPath: "D:/repo", glob: "docs/my notes/pl*", limit: 120,
+    });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    fireEvent.keyDown(textarea, { key: "ArrowDown" });
+    expect(screen.getByRole("option", { name: /plan b\.md/, selected: true })).toBeInTheDocument();
+    fireEvent.keyDown(textarea, { key: "Tab" });
+    expect(textarea).toHaveValue('看 @"docs/my notes/plan b.md" ');
+    expect(onSend).not.toHaveBeenCalled();
+
+    const bareQuery = "看 @docs/";
+    fireEvent.change(textarea, { target: { value: bareQuery, selectionStart: bareQuery.length } });
+    await screen.findByRole("listbox", { name: "引用工作区文件" });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "引用工作区文件" })).not.toBeInTheDocument();
+    expect(textarea).toHaveValue(bareQuery);
   });
 
   it("uses the composer seat for the current session’s question and restores the draft after submission", async () => {

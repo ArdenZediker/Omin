@@ -42,7 +42,7 @@ import type { CompactionTrace } from "../chat/compactionTrace";
 import {
   applyFileMention,
   getFileMentionTrigger,
-  type WorkspaceFileMention,
+  getWorkspaceFileSearch,
 } from "../chat/workspaceFileMention";
 import { modelRegistry } from "../adapters/registry";
 import { clarificationStore } from "../chat/clarification";
@@ -240,9 +240,10 @@ export default function ChatInput({
   const [selectedKnowledgeCollection, setSelectedKnowledgeCollection] = useState<KnowledgeCollection | null>(null);
   const [selectedExpert, setSelectedExpert] = useState<PluginManifest | null>(null);
   const [selectedExpertTeam, setSelectedExpertTeam] = useState<ExpertTeam | null>(null);
-  const [selectedWorkspaceFileMentions, setSelectedWorkspaceFileMentions] = useState<WorkspaceFileMention[]>([]);
-  const [workspaceFileSuggestions, setWorkspaceFileSuggestions] = useState<WorkspaceFileSearchResult[]>([]);
-  const [workspaceFileSearchState, setWorkspaceFileSearchState] = useState<"idle" | "loading" | "ready">("idle");
+  const [workspaceFileResult, setWorkspaceFileResult] = useState<{
+    workspace: string; query: string; files: WorkspaceFileSearchResult[];
+  } | null>(null);
+  const [selectedWorkspaceFileIndex, setSelectedWorkspaceFileIndex] = useState(0);
   const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
   const [openToolbarPicker, setOpenToolbarPicker] = useState<"knowledge" | "expert" | "team" | null>(null);
   const [selectedKnowledgeIndex, setSelectedKnowledgeIndex] = useState(0);
@@ -278,6 +279,7 @@ export default function ChatInput({
   const slashSuggestionsRef = useRef<HTMLDivElement>(null);
   const suggestionItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const knowledgeSuggestionItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const workspaceFileSuggestionItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastDraftScopeRef = useRef<string | undefined>(undefined);
   const lastDraftSignalRef = useRef<number | undefined>(undefined);
   const lastBuiltinScopeRef = useRef(builtinScopeKey);
@@ -409,6 +411,8 @@ export default function ChatInput({
   const activeModeLabel = activeModeCommand?.title ?? null;
   const activeModeTypeLabel = activeModeCommand ? (activeModeCommand.kind === "skill" ? "技能模式" : "工具模式") : null;
   const mentionTrigger = getKnowledgeMentionTrigger(input, caretIndex);
+  const fileMentionTrigger = getFileMentionTrigger(input, caretIndex);
+  const fileQuery = fileMentionTrigger?.query;
   const mentionQuery = mentionTrigger?.query ?? null;
   const normalizedMentionQuery = normalizeMentionText(mentionQuery ?? "");
   const matchesMention = (haystack: string) =>
@@ -427,12 +431,8 @@ export default function ChatInput({
       })
       .map((expert) => ({ kind: "expert" as const, expert })),
   ].slice(0, 8);
-  const fileMentionTrigger = getFileMentionTrigger(input, caretIndex);
-  const filteredWorkspaceFileSuggestions = useMemo(() => {
-    const query = fileMentionTrigger?.query.trim().toLocaleLowerCase() ?? "";
-    if (!query) return workspaceFileSuggestions;
-    return workspaceFileSuggestions.filter((item) => item.path.toLocaleLowerCase().includes(query));
-  }, [fileMentionTrigger?.query, workspaceFileSuggestions]);
+  const filteredWorkspaceFileSuggestions = workspaceFileResult?.workspace === workspacePath
+    && workspaceFileResult?.query === fileQuery ? workspaceFileResult?.files ?? [] : [];
   const hasComposerStatus = Boolean(
     activeModeLabel
     || builtinSessionState.goal
@@ -442,15 +442,12 @@ export default function ChatInput({
     || selectedKnowledgeCollection
     || selectedExpert
     || selectedExpertTeam
-    || selectedWorkspaceFileMentions.length > 0
     || currentFollowUps.length > 0,
   );
-  const showMentionSuggestions = Boolean(mentionTrigger && input !== dismissedMentionInput && mentionSuggestions.length > 0);
+  const showMentionSuggestions = Boolean(mentionTrigger && !fileMentionTrigger && input !== dismissedMentionInput && mentionSuggestions.length > 0);
   const showFileSuggestions = Boolean(
     fileMentionTrigger
-    && !mentionTrigger
     && input !== dismissedMentionInput
-    && workspaceFileSearchState !== "loading"
     && filteredWorkspaceFileSuggestions.length > 0,
   );
   const showSlashSuggestions = Boolean(
@@ -458,7 +455,7 @@ export default function ChatInput({
     slashSuggestions.length > 0 &&
     !activeModeLabel &&
     input !== dismissedSlashInput &&
-    !mentionTrigger,
+    !mentionTrigger && !fileMentionTrigger,
   );
   const slashSuggestionGroups = [
     {
@@ -570,31 +567,31 @@ export default function ChatInput({
   ]);
 
   useEffect(() => {
-    if (!fileMentionTrigger || !workspacePath?.trim()) {
-      setWorkspaceFileSuggestions([]);
-      setWorkspaceFileSearchState("idle");
-      return;
-    }
+    if (fileQuery === undefined || !workspacePath?.trim()) return;
+    const search = getWorkspaceFileSearch(fileQuery);
+    if (!search) return;
 
     let cancelled = false;
-    setWorkspaceFileSearchState("loading");
     const timer = window.setTimeout(async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const query = fileMentionTrigger.query.trim().replace(/[\\/]+$/, "");
-        const glob = query ? `*${query.split(/[\\/]/).pop()}*` : "";
+        if (cancelled) return;
         const result = await invoke<WorkspaceFileSearchResult[]>("list_workspace_files", {
           projectPath: workspacePath,
-          glob: glob || undefined,
+          glob: search.glob,
           limit: 120,
         });
         if (cancelled) return;
-        setWorkspaceFileSuggestions(result.filter((item) => !item.isDir));
-        setWorkspaceFileSearchState("ready");
+        setSelectedWorkspaceFileIndex(0);
+        setWorkspaceFileResult({
+          workspace: workspacePath,
+          query: fileQuery,
+          files: result.filter(({ isDir, path }) => !isDir && (search.nested
+            ? path.startsWith(search.relative) : path.includes(search.relative))),
+        });
       } catch {
         if (cancelled) return;
-        setWorkspaceFileSuggestions([]);
-        setWorkspaceFileSearchState("ready");
+        setWorkspaceFileResult(null);
       }
     }, 120);
 
@@ -602,7 +599,7 @@ export default function ChatInput({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [fileMentionTrigger?.end, fileMentionTrigger?.query, fileMentionTrigger, workspacePath]);
+  }, [fileQuery, workspacePath]);
 
   useEffect(() => {
     if (suppressNextDraftReportRef.current) {
@@ -626,6 +623,10 @@ export default function ChatInput({
   }, [mentionSuggestions.length]);
 
   useEffect(() => {
+    workspaceFileSuggestionItemRefs.current = workspaceFileSuggestionItemRefs.current.slice(0, filteredWorkspaceFileSuggestions.length);
+  }, [filteredWorkspaceFileSuggestions.length]);
+
+  useEffect(() => {
     if (!showSlashSuggestions) {
       setSelectedSuggestionIndex(0);
       return;
@@ -644,6 +645,14 @@ export default function ChatInput({
   }, [mentionSuggestions.length, showMentionSuggestions]);
 
   useEffect(() => {
+    if (!showFileSuggestions) {
+      setSelectedWorkspaceFileIndex(0);
+      return;
+    }
+    setSelectedWorkspaceFileIndex((current) => Math.min(current, filteredWorkspaceFileSuggestions.length - 1));
+  }, [filteredWorkspaceFileSuggestions.length, showFileSuggestions]);
+
+  useEffect(() => {
     if (!showSlashSuggestions) {
       return;
     }
@@ -658,6 +667,11 @@ export default function ChatInput({
 
     scrollElementIntoView(knowledgeSuggestionItemRefs.current[selectedKnowledgeIndex]);
   }, [selectedKnowledgeIndex, showMentionSuggestions]);
+
+  useEffect(() => {
+    if (!showFileSuggestions) return;
+    scrollElementIntoView(workspaceFileSuggestionItemRefs.current[selectedWorkspaceFileIndex]);
+  }, [selectedWorkspaceFileIndex, showFileSuggestions]);
 
   useEffect(() => {
     if (!dismissedSlashInput) {
@@ -1041,7 +1055,6 @@ export default function ChatInput({
       ? { kind: activeModeCommand.kind, command: activeSlashCommand, name: activeModeLabel ?? activeSlashCommand }
       : null,
     attachments: attachments.length > 0 ? orderedAttachments : undefined,
-    workspaceFileMentions: selectedWorkspaceFileMentions.length > 0 ? selectedWorkspaceFileMentions : undefined,
   });
 
   const handleSubmit = async () => {
@@ -1104,7 +1117,6 @@ export default function ChatInput({
     setSelectedKnowledgeCollection(null);
     setSelectedExpert(null);
     setSelectedExpertTeam(null);
-    setSelectedWorkspaceFileMentions([]);
     setCaretIndex(0);
     clearSuggestionDismissal();
     clearMentionDismissal();
@@ -1180,12 +1192,7 @@ export default function ChatInput({
   const applyWorkspaceFileSuggestion = (item: WorkspaceFileSearchResult) => {
     if (!fileMentionTrigger) return;
     const applied = applyFileMention(input, fileMentionTrigger, item.path);
-    setSelectedWorkspaceFileMentions((current) => current.some((mention) => mention.path.toLocaleLowerCase() === item.path.toLocaleLowerCase())
-      ? current
-      : [...current, { path: item.path, name: item.path.split(/[\\/]/).pop() || item.path, size: null }]);
     setInput(applied.text);
-    setWorkspaceFileSuggestions([]);
-    setWorkspaceFileSearchState("idle");
     setDismissedMentionInput(applied.text);
     focusTextareaAt(applied.caretIndex);
   };
@@ -1219,6 +1226,34 @@ export default function ChatInput({
   }, [applySuggestion, input, slashSuggestions, selectedSuggestionIndex, showSlashSuggestions]);
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (showFileSuggestions && filteredWorkspaceFileSuggestions.length > 0) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissedMentionInput(input);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        applyWorkspaceFileSuggestion(filteredWorkspaceFileSuggestions[selectedWorkspaceFileIndex] ?? filteredWorkspaceFileSuggestions[0]);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelectedWorkspaceFileIndex((current) => (current + 1) % filteredWorkspaceFileSuggestions.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelectedWorkspaceFileIndex((current) => (current - 1 + filteredWorkspaceFileSuggestions.length) % filteredWorkspaceFileSuggestions.length);
+        return;
+      }
+    }
+
     if (showMentionSuggestions && mentionSuggestions.length > 0) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1643,12 +1678,12 @@ export default function ChatInput({
                   className={`chat-composer__textarea hide-scrollbar${
                     showCommandTextDecoration ? " chat-composer__textarea--command-active" : ""
                   }`}
-                  aria-autocomplete={showSlashSuggestions ? "list" : undefined}
-                  aria-controls={showSlashSuggestions ? "chat-slash-command-listbox" : undefined}
+                  aria-autocomplete={showSlashSuggestions || showFileSuggestions ? "list" : undefined}
+                  aria-controls={showSlashSuggestions ? "chat-slash-command-listbox" : showFileSuggestions ? "chat-file-mention-listbox" : undefined}
                   aria-activedescendant={
                     showSlashSuggestions
                       ? `chat-slash-command-option-${selectedSuggestionIndex}`
-                      : undefined
+                      : showFileSuggestions ? `chat-file-mention-option-${selectedWorkspaceFileIndex}` : undefined
                   }
                   rows={1}
                 />
@@ -2031,15 +2066,25 @@ export default function ChatInput({
 
       {showFileSuggestions && (
         <div className="chat-composer__suggestions chat-composer__suggestions--knowledge">
-          <div className="chat-composer__suggestions-list">
+          <div className="chat-composer__suggestions-list" id="chat-file-mention-listbox" role="listbox" aria-label="引用工作区文件">
             <div className="chat-composer__suggestion-group">
               <div className="chat-composer__suggestion-group-title">引用工作区文件</div>
-              {filteredWorkspaceFileSuggestions.map((item) => (
+              {filteredWorkspaceFileSuggestions.map((item, index) => (
                 <button
                   key={item.path}
+                  id={`chat-file-mention-option-${index}`}
+                  ref={(element) => {
+                    workspaceFileSuggestionItemRefs.current[index] = element;
+                  }}
                   type="button"
-                  className="chat-composer__suggestion chat-composer__suggestion--knowledge"
+                  role="option"
+                  aria-selected={selectedWorkspaceFileIndex === index}
+                  className={`chat-composer__suggestion chat-composer__suggestion--knowledge${
+                    selectedWorkspaceFileIndex === index ? " chat-composer__suggestion--active" : ""
+                  }`}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => applyWorkspaceFileSuggestion(item)}
+                  onMouseEnter={() => setSelectedWorkspaceFileIndex(index)}
                 >
                   <span className="chat-composer__suggestion-icon" aria-hidden="true">
                     <Paperclip size={15} strokeWidth={1.8} />

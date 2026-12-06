@@ -195,6 +195,26 @@ describe("executeInputTask 知识库上下文", () => {
   });
 });
 
+describe("executeInputTask 工作区文件引用上下文", () => {
+  beforeEach(() => mockedTurn.mockClear());
+
+  it("把显式文件路径作为隐藏路径上下文传给模型，不要求读取文件内容", async () => {
+    const mentionContext = "【用户引用的工作区文件】\n- \"D:/repo/docs/my notes.md\"";
+    await executeInputTask({
+      input: '请检查 @"docs/my notes.md"',
+      currentMessages: [],
+      model: "gpt-test",
+      workspaceFileMentionContext: mentionContext,
+      workspaceFileMentions: [{ path: "D:/repo/docs/my notes.md", name: "my notes.md", size: null }],
+      executeTool: vi.fn(async () => undefined),
+    });
+
+    expect(mockedTurn).toHaveBeenCalledWith(expect.objectContaining({
+      systemPrompt: expect.stringContaining(mentionContext),
+    }));
+  });
+});
+
 describe("executeInputTask 专家团按需派遣", () => {
   beforeEach(() => {
     mockedTurn.mockClear();

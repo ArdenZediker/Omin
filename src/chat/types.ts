@@ -278,6 +278,4 @@ export type ChatSendOptions = {
   selectedMode?: { kind: "skill" | "tool"; command: string; name: string } | null;
   /** 本次发送附带的本地文件（绝对路径引用，不内联内容） */
   attachments?: ChatAttachment[];
-  /** 用户显式 @ 的工作区文件路径；只补全路径并注入提示，不读取文件正文。 */
-  workspaceFileMentions?: import("./workspaceFileMention").WorkspaceFileMention[];
 };

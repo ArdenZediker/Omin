@@ -2445,9 +2445,6 @@ export function useChatRuntime({
       const selectedMode = options.selectedMode ?? null;
       // let：发送前会落快照，把路径改写成会话产物目录下的快照路径（见下方 try 内）
       let attachments = options.attachments ?? [];
-      // 会话未创建时先按当前项目/兜底目录解析；@文件 只需要路径引用，不读取正文。
-      const taskWorkspacePath = getWorkspacePathForSession(activeChatId);
-
       if (isSessionLoading(activeChatId)) {
         if (clarificationStore.get(activeChatId)) {
           throw new Error("请先在输入区回答或取消当前追问。");
@@ -2462,6 +2459,10 @@ export function useChatRuntime({
           throw new Error("生成期间追加消息沿用当前会话能力。请在当前任务结束后发送带新选择的消息。");
         }
         const generationRunId = sessionRunIdsRef.current.get(activeChatId);
+        const fileReferences = buildWorkspaceFileMentions(
+          content,
+          getWorkspacePathForSession(activeChatId),
+        );
 
         const pendingMessage: Message = {
           role: "user",
@@ -2472,20 +2473,19 @@ export function useChatRuntime({
           ...(selectedExpert ? { selectedExpert } : {}),
           ...(selectedExpertTeam ? { selectedExpertTeam } : {}),
           ...(selectedMode ? { selectedMode } : {}),
-          ...(options.workspaceFileMentions?.length ? { workspaceFileMentions: options.workspaceFileMentions } : {}),
+          ...(fileReferences.mentions.length ? { workspaceFileMentions: fileReferences.mentions } : {}),
         };
         const pendingId = generateTaskId();
         const pending = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
         pendingAgentHostFollowUpsRef.current.set(activeChatId, [...pending, { id: pendingId, mode, message: pendingMessage }]);
         try {
           const attachmentContext = await buildAttachmentContext(attachments);
-          const followUpMentionContext = buildWorkspaceFileMentions(content, taskWorkspacePath).context;
           if (!isSessionLoading(activeChatId) || sessionRunIdsRef.current.get(activeChatId) !== generationRunId) {
             throw new Error("当前回答已结束，请将这条消息作为新消息发送。");
           }
           const inputOptions = {
             omniSessionId: activeChatId,
-            content: [content, attachmentContext, followUpMentionContext].filter(Boolean).join("\n\n"),
+            content: [content, attachmentContext, fileReferences.context].filter(Boolean).join("\n\n"),
             images,
             modelId: executionModel,
           };
@@ -2783,12 +2783,14 @@ export function useChatRuntime({
           turnSubAgentContext,
           undefined, toolScope,
         );
+        const fileReferences = buildWorkspaceFileMentions(content, taskWs);
         const taskResult = await executeInputTask({
           input: content,
           onTaskState: (task) => persistTaskState(task, sessionId),
           images,
           hiddenContext: [hiddenContext, attachmentContext].filter(Boolean).join("\n\n") || undefined,
-          workspaceFileMentions: options.workspaceFileMentions,
+          workspaceFileMentionContext: fileReferences.context,
+          workspaceFileMentions: fileReferences.mentions,
           attachments,
           currentMessages: scopedCurrentMessages,
           model: executionModel,
