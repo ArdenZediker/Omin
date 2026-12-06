@@ -58,6 +58,7 @@ import {
   type PetThoughtSyncResponsePayload,
   createPreviewThrottler,
   createStructuredOutputFilter,
+  resolveBackgroundInterruptOutcome,
   resolveRunReply,
   stripStructuredOutputBlocks,
   safelyEmitPetThoughtEvent,
@@ -839,20 +840,34 @@ export function useChatRuntime({
       if (request.action === "interrupt") {
         const cancelled = await cancelAgentHostTurn(record.childSessionId, "已由父会话中断");
         if (!cancelled) throw new Error("后台子 Agent 没有可中断的 Agent Host 会话");
-        transitionBackgroundSubAgent(record.runId, "interrupted", { error: "已由父会话中断" });
+        await reconcile();
+        const latest = readBackgroundSubAgent(record.runId) ?? record;
+        const interruptOutcome = resolveBackgroundInterruptOutcome(latest);
+        if (!interruptOutcome.settled) {
+          transitionBackgroundSubAgent(record.runId, "interrupted", { error: "已由父会话中断" });
+        }
+        const final = readBackgroundSubAgent(record.runId) ?? latest;
         updateExpertTeamParentStep(parentSessionId, {
           type: "action",
-          label: "后台子 Agent 已中断",
+          label: final.status === "completed"
+            ? "后台子 Agent 完成"
+            : final.status === "failed"
+              ? "后台子 Agent 失败"
+              : final.status === "outcome_unknown"
+                ? "后台子 Agent 需要核对"
+                : "后台子 Agent 已中断",
           title: "Sub Agent",
-          detail: record.task.slice(0, 80),
+          detail: final.report
+            ? `${final.task.slice(0, 64)} · ${final.report.length} 字符`
+            : `${final.task.slice(0, 80)} · ${final.error ?? final.status}`,
           icon: "UserCog",
-          ...(record.expertTeamId ? { expertTeamId: record.expertTeamId } : {}),
-          ...(record.expertTeamName ? { expertTeamName: record.expertTeamName } : {}),
-          dispatchId: record.runId,
-          backgroundRunId: record.runId,
-          status: "interrupted",
+          ...(final.expertTeamId ? { expertTeamId: final.expertTeamId } : {}),
+          ...(final.expertTeamName ? { expertTeamName: final.expertTeamName } : {}),
+          dispatchId: final.runId,
+          backgroundRunId: final.runId,
+          status: final.status === "completed" ? "completed" : "interrupted",
         });
-        return `后台子 Agent ${record.runId} 已请求中断。`;
+        return `后台子 Agent ${final.runId} | ${final.status} | ${final.task}${final.report ? `\n\n${final.report}` : ""}${final.error ? `\n\n${final.error}` : ""}`;
       }
       if (request.action === "message") {
         if (!request.message?.trim()) throw new Error("追加指令不能为空");
