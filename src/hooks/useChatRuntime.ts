@@ -835,8 +835,16 @@ export function useChatRuntime({
         if (terminal.has(latest.status)) return summarizeRun(latest);
         return `${latest.runId} | wait-timeout | ${latest.task}\n\n等待 ${timeoutMs}ms 后仍在运行；请稍后用 status 查询，不要自动重跑。`;
       }
-      if (!isActive && (request.action === "interrupt" || request.action === "message")) {
-        throw new Error("该后台子 Agent 已结束，请使用 status 查看结果。");
+      if (!isActive && request.action === "interrupt") {
+        // A run can settle between the model's status check and its interrupt
+        // request. Returning the durable summary is more useful than forcing
+        // another status round-trip.
+        await reconcile();
+        const settled = readBackgroundSubAgent(record.runId) ?? record;
+        return `后台子 Agent ${settled.runId} | ${settled.status} | ${settled.task}${settled.report ? `\n\n${settled.report}` : ""}${settled.error ? `\n\n${settled.error}` : ""}`;
+      }
+      if (!isActive && request.action === "message") {
+        throw new Error("该后台子 Agent 已结束，追加指令不生效，请使用 status 查看结果。");
       }
       if (request.action === "interrupt") {
         const cancelled = await cancelAgentHostTurn(record.childSessionId, "已由父会话中断");
