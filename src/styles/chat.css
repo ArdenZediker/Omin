@@ -5041,6 +5041,34 @@
   max-height: min(320px, calc(100vh - 220px));
 }
 
+/* 项目选择与模型选择放在同一行；弹层交给 OmniSelect portal 定位，避免被外层裁剪。 */
+.scheduled-task-chatbox__actions .omni-select {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.scheduled-task-chatbox__actions .omni-select__trigger {
+  min-height: 30px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12px;
+}
+
+.scheduled-task-chatbox__actions .omni-select__trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--omni-accent) 28%, var(--omni-panel-border));
+  background: color-mix(in srgb, var(--omni-accent) 6%, transparent);
+}
+
+.scheduled-task-chatbox__actions .omni-select__trigger:disabled {
+  color: color-mix(in srgb, var(--omni-app-text) 52%, transparent);
+  cursor: not-allowed;
+}
+
+.scheduled-task-chatbox__actions .omni-select__menu {
+  width: min(240px, calc(100vw - 56px));
+}
+
 .scheduled-task-chatbox .permission-mode-selector__panel {
   bottom: calc(100% + 8px);
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import {
   BookOpen, ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plug, Plus, Search, Settings, Sparkles, Trash2, UserRound, X,
 } from "lucide-react";
-import type { ScheduledTaskRecord } from "../chat/types";
+import type { Project, ScheduledTaskRecord } from "../chat/types";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import { parseCron } from "../chat/scheduledTaskCron";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
@@ -12,6 +12,7 @@ import { useDialogFocus } from "../hooks/useDialogFocus";
 import { requestConfirmation } from "../chat/confirmationGate";
 import { omniIconSrc } from "../app/constants";
 import ModelSelector from "./ModelSelector";
+import OmniSelect from "./ui/OmniSelect";
 import { CapabilityIcon, KnowledgeBaseIcon } from "./icons/OmniIcons";
 import { pluginRegistry } from "../plugins/registry";
 import { loadKnowledgeLibrary } from "./knowledge/knowledgeApi";
@@ -41,6 +42,8 @@ type Props = {
   currentModel?: string | null;
   /** 新任务绑定的当前项目；编辑任务保留原绑定。 */
   currentProjectId?: string | null;
+  /** 编辑器中可选择的项目列表；隐藏已删除或未知项目。 */
+  projects?: Array<Pick<Project, "id" | "title">>;
   getSessionProjectId?: (sessionId: string) => string | null;
 };
 
@@ -119,7 +122,7 @@ function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord
 }
 
 export default function ScheduledTasksView({
-  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, currentProjectId, getSessionProjectId,
+  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, currentProjectId, projects, getSessionProjectId,
   onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
   onOpenRunSession,
 }: Props) {
@@ -168,6 +171,20 @@ export default function ScheduledTasksView({
     experts: pluginRegistry.listExperts(),
     connectors: pluginRegistry.listEnabledConnectors(),
   }), [pluginVersion]);
+  /** 项目下拉选项；固定会话任务已有运行会话，项目变更会破坏运行一致性，因此锁住。 */
+  const draftProjectLocked = Boolean(editing?.sessionId);
+  const draftProjectOptions = useMemo(() => {
+    const known = new Set((projects ?? []).map((project) => project.id));
+    return [
+      ...projects ?? [],
+      ...(draftProjectId && !known.has(draftProjectId) ? [{ id: draftProjectId, title: "原绑定项目" }] : []),
+    ].map((project) => ({
+      value: project.id,
+      label: project.title || "默认项目",
+      description: project.id === DEFAULT_PROJECT_ID ? "全局默认上下文" : undefined,
+      disabled: draftProjectLocked,
+    }));
+  }, [projects, draftProjectId, draftProjectLocked]);
   useDialogFocus(dialogRef, creating);
 
   useEffect(() => {
@@ -664,6 +681,14 @@ export default function ScheduledTasksView({
                   </div>
                   <div className="scheduled-task-chatbox__actions">
                     <ModelSelector currentModel={draftModelId} onModelChange={setDraftModelId} />
+                  <OmniSelect
+                    ariaLabel="任务项目"
+                    placeholder="选择项目"
+                    value={draftProjectId ?? ""}
+                    options={draftProjectOptions}
+                    onChange={setDraftProjectId}
+                    disabled={draftProjectLocked}
+                  />
                   </div>
                 </div>
               </div>

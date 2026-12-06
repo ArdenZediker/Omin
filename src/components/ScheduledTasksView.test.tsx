@@ -73,6 +73,61 @@ describe("ScheduledTasksView model binding", () => {
   });
 });
 
+describe("ScheduledTasksView project binding", () => {
+  const projects = [
+    { id: "project-a", title: "研究项目" },
+    { id: "project-b", title: "默认项目" },
+  ];
+  const savedTask: ScheduledTaskRecord = {
+    id: "project-task", title: "项目任务", prompt: "汇总日报", cron: "0 9 * * *",
+    target: "session", projectId: "project-a", enabled: true, createdAt: 1, updatedAt: 1,
+  };
+  const fixedSessionTask: ScheduledTaskRecord = {
+    ...savedTask,
+    id: "fixed-task", sessionId: "session-fixed", projectId: "project-b",
+  };
+
+  it("saves the selected project for a new task", () => {
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ projects, currentModel: "global-model", currentProjectId: "project-a", onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "任务项目" }));
+    fireEvent.click(screen.getByRole("option", { name: /研究项目/ }));
+    fireEvent.change(screen.getByPlaceholderText("输入任务名称"), { target: { value: "项目任务" } });
+    fireEvent.change(screen.getByPlaceholderText("添加提示词"), { target: { value: "汇总日报" } });
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+
+    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "项目任务", projectId: "project-a" });
+  });
+
+  it("allows editing the project for a task without a fixed run session", () => {
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ tasks: [savedTask], projects, onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+
+    const trigger = screen.getByRole("button", { name: "任务项目" });
+    expect(trigger).toBeEnabled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: /默认项目/ }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+
+    expect(onTasksChange.mock.calls[0][0]([savedTask])[0]).toMatchObject({ id: savedTask.id, projectId: "project-b" });
+  });
+
+  it("locks the project for a task bound to a run session", () => {
+    renderScheduledTasks({
+      tasks: [fixedSessionTask],
+      projects,
+      getSessionProjectId: (sessionId) => sessionId === "session-fixed" ? "project-b" : null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+
+    expect(screen.getByRole("button", { name: "任务项目" })).toBeDisabled();
+  });
+});
+
 describe("ScheduledTasksView yearly plan menu", () => {
   it("shows a complete 1-31 day column beside months", () => {
     renderScheduledTasks();

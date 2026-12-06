@@ -1201,6 +1201,7 @@ function MainApp() {
             onTasksChange={(update) => setScheduledTasks(update)}
             currentModel={activeExecutionModel}
             currentProjectId={activeProjectId}
+            projects={projects}
             getSessionProjectId={(sessionId) => getChatSessionById(sessionId)?.projectId ?? null}
             onBackToChat={() => setView("chat")}
             onOpenKnowledge={() => setView("knowledge")}
