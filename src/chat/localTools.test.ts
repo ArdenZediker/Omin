@@ -7,12 +7,15 @@ import { extractToolCallArgs, extractToolCallArgsDetailed } from "../hooks/chatR
 import { pluginRegistry } from "../plugins/registry";
 import { expertTeamRegistry } from "../plugins/expertTeams";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
-import { ToolNotDispatchedError } from "../agent-core/tools";
+import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 
 const mockedInvoke = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mockedInvoke,
+  Channel: class Channel<T> {
+    onmessage: ((message: T) => void) | null = null;
+  },
 }));
 
 vi.mock("./confirmationGate", () => ({
@@ -875,7 +878,7 @@ describe("/bash 自定义 Shell 路径（设置 → 命令执行）", () => {
   it("持久会话不可用时回落一次性 execute_command", async () => {
     const runtime = createRuntime({ activeProject: createProject() });
     mockedInvoke
-      .mockRejectedValueOnce("未找到 bash（持久会话需要 Git Bash / MSYS2）")
+      .mockRejectedValueOnce("OMNI_SHELL_SESSION_UNAVAILABLE: 未找到 bash（持久会话需要 Git Bash / MSYS2）")
       .mockResolvedValueOnce({ exitCode: 0, output: "fallback ok", timedOut: false });
 
     const result = await executeLocalTool(runtime, {
@@ -902,6 +905,38 @@ describe("/bash 自定义 Shell 路径（设置 → 命令执行）", () => {
 
     expect(result?.ok).toBe(true);
     expect(result?.outputText).toContain("持久 shell 已自动重置");
+  });
+
+  it.each(["shell_session_exec", "execute_command"])("%s 在登记后转发早到的取消，保留未知结果", async (method) => {
+    if (method === "execute_command") {
+      localStorage.setItem("omni_basic_settings", JSON.stringify({ sandboxMode: "workspace-write" }));
+    }
+    const abort = new AbortController();
+    const runtime = createRuntime({
+      activeProject: createProject({ workspacePath: "D:/repo" }),
+      confirmationScope: { sessionId: "session-1", workspacePath: "D:/repo", signal: abort.signal },
+    });
+    mockedInvoke.mockImplementationOnce(async (command, { input, ready }) => {
+      expect(command).toBe(method);
+      abort.abort();
+      expect(mockedInvoke).toHaveBeenCalledTimes(1);
+      ready.onmessage(null);
+      expect(mockedInvoke).toHaveBeenLastCalledWith("cancel_execute_command", { executionId: input.executionId });
+      return { exitCode: -1, output: "", timedOut: false, cancelled: true };
+    }).mockResolvedValueOnce(true);
+
+    await expect(executeLocalTool(runtime, {
+      command: "/bash", args: JSON.stringify({ command: "git status" }),
+    })).rejects.toBeInstanceOf(ToolOutcomeUnknownError);
+    expect(mockedInvoke.mock.calls.map(([name]) => name)).toEqual([method, "cancel_execute_command"]);
+  });
+
+  it("PTY 写入结果未知时不回落重跑命令", async () => {
+    mockedInvoke.mockRejectedValueOnce("OMNI_SHELL_OUTCOME_UNKNOWN: write failed");
+    await expect(executeLocalTool(createRuntime(), {
+      command: "/bash", args: JSON.stringify({ command: "pwd" }),
+    })).rejects.toBeInstanceOf(ToolOutcomeUnknownError);
+    expect(mockedInvoke.mock.calls.map(([name]) => name)).toEqual(["shell_session_exec"]);
   });
 });
 
@@ -954,6 +989,7 @@ describe("/bash WorkDSH 文件权限策略", () => {
       exitCode: 1,
       output: "Access is denied.",
       timedOut: false,
+      cancelled: false,
       denied: true,
       enforcement: "partial",
     });

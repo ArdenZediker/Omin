@@ -5,19 +5,30 @@
 //! - Windows 默认走 `cmd /C`，Unix 优先使用用户默认 Shell；统一用 shell 包装，方便 `bun`、`npm`、
 //!   管道、重定向等 CLI 技能包使用。
 //! - 工作目录（cwd）由前端传入（锁定在项目工作区），为空时回落到应用当前目录。
-//! - 内置超时（默认 120s），超时杀掉整个子进程树，避免长命令/卡死耗尽线程。
+//! - 内置超时（默认 120s），超时终止直接 shell 进程；分离的子进程可能仍存活。
 //! - **危险命令拦截在前端工具层做**（见 `src/chat/localTools.ts` 的 `bash` 工具），
 //!   本模块只负责"执行 + 回传输出 + 超时"，不替业务判断风险。
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sandbox::SandboxMode;
 use crate::storage_paths::fallback_workspace_root;
+
+pub(crate) const SHELL_NOT_DISPATCHED: &str = "OMNI_SHELL_NOT_DISPATCHED";
+pub(crate) const SHELL_OUTCOME_UNKNOWN: &str = "OMNI_SHELL_OUTCOME_UNKNOWN";
+
+pub(crate) fn check_shell_dispatch(cancellation: &AtomicBool) -> Result<(), String> {
+    if cancellation.load(Ordering::SeqCst) {
+        return Err(SHELL_NOT_DISPATCHED.to_string());
+    }
+    Ok(())
+}
 
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -60,6 +71,9 @@ pub struct ExecuteCommandInput {
     /// 兼容旧前端：true 等价于 `workspace-write`，false 等价于 `danger-full-access`。
     #[serde(default)]
     pub sandbox: Option<bool>,
+    /// 客户端工具调用的取消关联 ID；只用于活跃调用，不写入持久历史。
+    #[serde(default)]
+    pub execution_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,10 +85,63 @@ pub struct ExecuteCommandResult {
     pub output: String,
     /// 是否因超时被强杀。
     pub timed_out: bool,
+    /// 是否收到取消请求并终止了当前 shell 进程。
+    pub cancelled: bool,
     /// 是否被文件沙箱拒绝。
     pub denied: bool,
     /// 后端强制级别：full / partial / none。
     pub enforcement: String,
+}
+
+fn active_executions() -> &'static Mutex<std::collections::HashMap<String, Arc<AtomicBool>>> {
+    static ACTIVE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>> =
+        std::sync::OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) struct ExecutionRegistration(Option<String>);
+
+impl Drop for ExecutionRegistration {
+    fn drop(&mut self) {
+        if let Some(id) = self.0.take() {
+            if let Ok(mut active) = active_executions().lock() {
+                active.remove(&id);
+            }
+        }
+    }
+}
+
+pub(crate) fn register_execution(
+    id: Option<String>,
+) -> Result<(ExecutionRegistration, Arc<AtomicBool>), String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    if let Some(id) = id {
+        if id.trim().is_empty() || id.len() > 128 {
+            return Err("Shell 执行 ID 无效".to_string());
+        }
+        let mut active = active_executions()
+            .lock()
+            .map_err(|_| "Shell 执行登记锁失败".to_string())?;
+        if active.contains_key(&id) {
+            return Err("Shell 执行 ID 重复".to_string());
+        }
+        active.insert(id.clone(), Arc::clone(&cancelled));
+        Ok((ExecutionRegistration(Some(id)), cancelled))
+    } else {
+        Ok((ExecutionRegistration(None), cancelled))
+    }
+}
+
+#[tauri::command]
+pub(crate) fn cancel_execute_command(execution_id: String) -> Result<bool, String> {
+    let active = active_executions()
+        .lock()
+        .map_err(|_| "Shell 执行登记锁失败".to_string())?;
+    let Some(cancelled) = active.get(&execution_id) else {
+        return Ok(false);
+    };
+    cancelled.store(true, Ordering::SeqCst);
+    Ok(true)
 }
 
 /// 截断超长输出。截断时把**完整**输出落盘并在提示里附路径，
@@ -468,7 +535,10 @@ fn scrub_environment(cmd: &mut Command) {
 }
 
 /// 用系统 shell 执行命令，带超时与跨平台无窗口处理。
-fn run_shell(input: ExecuteCommandInput) -> Result<ExecuteCommandResult, String> {
+fn run_shell(
+    input: ExecuteCommandInput,
+    cancellation: Arc<AtomicBool>,
+) -> Result<ExecuteCommandResult, String> {
     let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
     let cwd = input.cwd.clone();
     let sandbox_mode = resolve_sandbox_mode(input.sandbox_mode, input.sandbox);
@@ -491,11 +561,13 @@ fn run_shell(input: ExecuteCommandInput) -> Result<ExecuteCommandResult, String>
             cwd.as_deref(),
             timeout,
             input.shell_path.as_deref(),
+            &cancellation,
         )?;
         return Ok(ExecuteCommandResult {
             exit_code: exec.exit_code,
             output: exec.output,
             timed_out: exec.timed_out,
+            cancelled: exec.cancelled,
             denied: exec.denied,
             enforcement: exec.enforcement.to_string(),
         });
@@ -517,19 +589,24 @@ fn run_shell(input: ExecuteCommandInput) -> Result<ExecuteCommandResult, String>
         cmd.current_dir(path);
     }
 
+    check_shell_dispatch(&cancellation)?;
     let child = cmd
         .spawn()
         .map_err(|e| format!("无法启动命令（请确认相关可执行文件已在 PATH 中）：{e}"))?;
-    let (status, stdout, stderr) = wait_child_with_timeout(child, timeout)?;
-    let timed_out = status.is_none();
+    let (status, stdout, stderr, cancelled) =
+        wait_child_with_timeout(child, timeout, &cancellation)?;
+    let timed_out = status.is_none() && !cancelled;
     let mut combined = combine(stdout, stderr);
     if timed_out {
         combined.push_str("\n[命令超时已被终止]");
+    } else if cancelled {
+        combined.push_str("\n[已按停止请求终止当前 shell 进程]");
     }
     Ok(ExecuteCommandResult {
         exit_code: status.and_then(|status| status.code()).unwrap_or(-1),
         output: cap_output(&combined, MAX_OUTPUT_CHARS),
         timed_out,
+        cancelled,
         denied: false,
         enforcement: "none".to_string(),
     })
@@ -540,7 +617,8 @@ fn run_shell(input: ExecuteCommandInput) -> Result<ExecuteCommandResult, String>
 fn wait_child_with_timeout(
     mut child: std::process::Child,
     timeout: Duration,
-) -> Result<(Option<std::process::ExitStatus>, String, String), String> {
+    cancellation: &AtomicBool,
+) -> Result<(Option<std::process::ExitStatus>, String, String, bool), String> {
     fn drain<R: Read + Send + 'static>(
         mut pipe: R,
     ) -> (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>) {
@@ -565,9 +643,20 @@ fn wait_child_with_timeout(
     let (stdout, stdout_done) = drain(child.stdout.take().ok_or("子进程标准输出未打开")?);
     let (stderr, stderr_done) = drain(child.stderr.take().ok_or("子进程标准错误未打开")?);
     let deadline = Instant::now() + timeout;
+    let mut cancelled = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
+            Ok(None) if cancellation.load(Ordering::SeqCst) => {
+                child
+                    .kill()
+                    .map_err(|e| format!("终止已取消命令失败：{e}"))?;
+                child
+                    .wait()
+                    .map_err(|e| format!("回收已取消命令失败：{e}"))?;
+                cancelled = true;
+                break None;
+            }
             Ok(None) if Instant::now() >= deadline => {
                 child.kill().map_err(|e| format!("终止超时命令失败：{e}"))?;
                 child.wait().map_err(|e| format!("回收超时命令失败：{e}"))?;
@@ -590,7 +679,7 @@ fn wait_child_with_timeout(
         String::from_utf8_lossy(&stdout.lock().unwrap_or_else(|p| p.into_inner())).into_owned();
     let stderr =
         String::from_utf8_lossy(&stderr.lock().unwrap_or_else(|p| p.into_inner())).into_owned();
-    Ok((status, stdout, stderr))
+    Ok((status, stdout, stderr, cancelled))
 }
 
 fn combine(stdout: String, stderr: String) -> String {
@@ -609,11 +698,14 @@ fn combine(stdout: String, stderr: String) -> String {
 pub(crate) async fn execute_command(
     app: tauri::AppHandle,
     input: ExecuteCommandInput,
+    ready: tauri::ipc::Channel<()>,
 ) -> Result<ExecuteCommandResult, String> {
     let _operation = crate::database::maintenance::operation()?;
     if input.command.trim().is_empty() {
         return Err("命令不能为空".to_string());
     }
+    let (registration, cancellation) = register_execution(input.execution_id.clone())?;
+    ready.send(()).map_err(|error| error.to_string())?;
     let mut input = input;
     // 未传工作目录时回退到兜底目录（仿 codex 永远有 cwd），避免回落到不可控的应用当前目录。
     if input
@@ -626,9 +718,12 @@ pub(crate) async fn execute_command(
             input.cwd = Some(fb.to_string_lossy().into_owned());
         }
     }
-    tauri::async_runtime::spawn_blocking(move || run_shell(input))
-        .await
-        .map_err(|e| format!("execute_command 任务失败: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        run_shell(input, cancellation)
+    })
+    .await
+    .map_err(|e| format!("execute_command 任务失败: {e}"))?
 }
 
 #[derive(Debug, Serialize)]
@@ -774,15 +869,20 @@ mod tests {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     #[test]
     fn sandbox_request_is_rejected_before_running_a_command() {
-        let error = run_shell(ExecuteCommandInput {
-            command: "this-command-must-not-run".into(),
-            cwd: None,
-            shell_path: None,
-            timeout_ms: None,
-            sandbox: Some(true),
-        })
+        let error = run_shell(
+            ExecuteCommandInput {
+                command: "this-command-must-not-run".into(),
+                cwd: None,
+                shell_path: None,
+                timeout_ms: None,
+                sandbox_mode: None,
+                sandbox: Some(true),
+                execution_id: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
         .unwrap_err();
-        assert!(error.contains("尚不支持受限 token 沙箱"));
+        assert!(error.contains("沙箱后端"));
         assert!(error.contains("命令未执行"));
     }
 
@@ -861,8 +961,13 @@ mod tests {
         let command = "echo out & echo err 1>&2";
         #[cfg(unix)]
         let command = "printf out; printf err >&2";
-        let (status, stdout, stderr) =
-            wait_child_with_timeout(test_child(command), Duration::from_secs(2)).unwrap();
+        let (status, stdout, stderr, cancelled) = wait_child_with_timeout(
+            test_child(command),
+            Duration::from_secs(2),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!cancelled);
         assert!(status.unwrap().success());
         assert!(stdout.contains("out"));
         assert!(stderr.contains("err"));
@@ -875,9 +980,45 @@ mod tests {
         #[cfg(unix)]
         let command = "sleep 5";
         let started = Instant::now();
-        let (status, _, _) =
-            wait_child_with_timeout(test_child(command), Duration::from_millis(50)).unwrap();
+        let (status, _, _, cancelled) = wait_child_with_timeout(
+            test_child(command),
+            Duration::from_millis(50),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!cancelled);
         assert!(status.is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancellation_kills_and_reaps_child_promptly() {
+        #[cfg(windows)]
+        let command = "ping -n 5 127.0.0.1 >NUL";
+        #[cfg(unix)]
+        let command = "sleep 5";
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let request = Arc::clone(&cancellation);
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            wait_child_with_timeout(test_child(command), Duration::from_secs(10), &request).unwrap()
+        });
+        thread::sleep(Duration::from_millis(80));
+        cancellation.store(true, Ordering::SeqCst);
+        let (status, _, _, was_cancelled) = worker.join().unwrap();
+        assert!(status.is_none());
+        assert!(was_cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancellation_registry_only_signals_active_execution() {
+        let id = format!("test-{}", uuid::Uuid::new_v4());
+        let (registration, cancellation) = register_execution(Some(id.clone())).unwrap();
+        assert!(!cancel_execute_command("missing-execution".into()).unwrap());
+        assert!(cancel_execute_command(id.clone()).unwrap());
+        assert!(cancellation.load(Ordering::SeqCst));
+        drop(registration);
+        assert!(!cancel_execute_command(id).unwrap());
     }
 }

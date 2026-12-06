@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub(crate) struct SandboxExec {
     pub exit_code: i32,
     pub output: String,
     pub timed_out: bool,
+    pub cancelled: bool,
     pub denied: bool,
     pub enforcement: &'static str,
 }
@@ -205,9 +207,10 @@ pub(crate) fn execute(
     cwd: Option<&str>,
     timeout: Duration,
     shell_path: Option<&str>,
+    cancellation: &AtomicBool,
 ) -> Result<SandboxExec, String> {
     let _ = shell_path;
-    win::execute(policy, command, cwd, timeout)
+    win::execute(policy, command, cwd, timeout, cancellation)
 }
 
 #[cfg(target_os = "macos")]
@@ -217,8 +220,9 @@ pub(crate) fn execute(
     cwd: Option<&str>,
     timeout: Duration,
     shell_path: Option<&str>,
+    cancellation: &AtomicBool,
 ) -> Result<SandboxExec, String> {
-    mac::execute(policy, command, cwd, timeout, shell_path)
+    mac::execute(policy, command, cwd, timeout, shell_path, cancellation)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -228,6 +232,7 @@ pub(crate) fn execute(
     _cwd: Option<&str>,
     _timeout: Duration,
     _shell_path: Option<&str>,
+    _cancellation: &AtomicBool,
 ) -> Result<SandboxExec, String> {
     Err(format!(
         "当前平台尚未实现 {} 沙箱后端；命令未执行。",
@@ -245,7 +250,7 @@ mod mac {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{denied_output, SandboxExec, SandboxMode, SandboxPolicy};
+    use super::{denied_output, AtomicBool, Ordering, SandboxExec, SandboxMode, SandboxPolicy};
     use crate::shellcmd::{cap_output, is_env_allowed, MAX_OUTPUT_CHARS};
 
     const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -394,6 +399,7 @@ mod mac {
         cwd: Option<&str>,
         timeout: Duration,
         shell_path: Option<&str>,
+        cancellation: &AtomicBool,
     ) -> Result<SandboxExec, String> {
         if !policy.mode.is_confined() {
             return Err("danger-full-access 不应进入沙箱后端".to_string());
@@ -430,15 +436,27 @@ mod mac {
             cmd.current_dir(path);
         }
 
+        crate::shellcmd::check_shell_dispatch(cancellation)?;
         let mut child = cmd
             .spawn()
             .map_err(|error| format!("无法启动 macOS Seatbelt 沙箱：{error}"))?;
         let (stdout, stdout_done) = drain(child.stdout.take().ok_or("子进程标准输出未打开")?);
         let (stderr, stderr_done) = drain(child.stderr.take().ok_or("子进程标准错误未打开")?);
         let deadline = Instant::now() + timeout;
+        let mut cancelled = false;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
+                Ok(None) if cancellation.load(Ordering::SeqCst) => {
+                    child
+                        .kill()
+                        .map_err(|error| format!("终止已取消命令失败：{error}"))?;
+                    child
+                        .wait()
+                        .map_err(|error| format!("回收已取消命令失败：{error}"))?;
+                    cancelled = true;
+                    break None;
+                }
                 Ok(None) if Instant::now() >= deadline => {
                     child
                         .kill()
@@ -475,16 +493,19 @@ mod mac {
             }
         }
 
-        let timed_out = status.is_none();
+        let timed_out = status.is_none() && !cancelled;
         let mut output = combine(stdout, stderr);
         if timed_out {
             output.push_str("\n[命令超时已被终止]");
+        } else if cancelled {
+            output.push_str("\n[已按停止请求终止当前沙箱进程]");
         }
         let denied = denied_output(policy.mode, &output);
         Ok(SandboxExec {
             exit_code: status.and_then(|value| value.code()).unwrap_or(-1),
             output: cap_output(&output, MAX_OUTPUT_CHARS),
             timed_out,
+            cancelled,
             denied,
             enforcement: "full",
         })
@@ -530,14 +551,13 @@ mod win {
         STARTF_USESTDHANDLES, STARTUPINFOW,
     };
 
-    use super::{denied_output, SandboxExec, SandboxMode, SandboxPolicy};
+    use super::{denied_output, AtomicBool, Ordering, SandboxExec, SandboxMode, SandboxPolicy};
     use crate::shellcmd::{cap_output, is_env_allowed, MAX_OUTPUT_CHARS};
 
     const TOKEN_QUERY_EXTENDED: u32 = TOKEN_QUERY;
     const TOKEN_ADJUST_DEFAULT_EXTENDED: u32 = TOKEN_ADJUST_DEFAULT;
     const CREATE_NO_WINDOW_EXTENDED: u32 = 0x0800_0000;
     const WAIT_TIMEOUT_EXTENDED: u32 = 0x0000_0102;
-    const INFINITE_EXTENDED: u32 = 0xFFFF_FFFF;
     const SECURITY_MAX_SID_SIZE: usize = 68;
     const GRANT_MASK: u32 = 0x0011_0156;
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
@@ -1129,7 +1149,9 @@ mod win {
         cwd: Option<&str>,
         temp_dir: &Path,
         timeout: Duration,
+        cancellation: &AtomicBool,
     ) -> Result<SandboxExec, String> {
+        crate::shellcmd::check_shell_dispatch(cancellation)?;
         let inherit_attributes = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
                 as u32,
@@ -1190,6 +1212,17 @@ mod win {
         startup.hStdError = stderr_write;
         let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
+        if let Err(error) = crate::shellcmd::check_shell_dispatch(cancellation) {
+            unsafe {
+                CloseHandle(stdout_read);
+                CloseHandle(stdout_write);
+                CloseHandle(stderr_read);
+                CloseHandle(stderr_write);
+                CloseHandle(nul_handle);
+            }
+            return Err(error);
+        }
+
         let created = unsafe {
             CreateProcessAsUserW(
                 token,
@@ -1223,20 +1256,50 @@ mod win {
         let (stdout, stdout_done) = drain(stdout_file);
         let (stderr, stderr_done) = drain(stderr_file);
 
-        let timeout_ms = timeout.as_millis().try_into().unwrap_or(INFINITE_EXTENDED);
-        let wait = unsafe { WaitForSingleObject(process_info.hProcess, timeout_ms) };
-        let timed_out = wait == WAIT_TIMEOUT_EXTENDED;
-        if timed_out {
-            unsafe {
-                TerminateProcess(process_info.hProcess, 1);
-                WaitForSingleObject(process_info.hProcess, 5_000);
+        let deadline = Instant::now() + timeout;
+        let mut timed_out = false;
+        let mut cancelled = false;
+        let wait_error = loop {
+            match unsafe { WaitForSingleObject(process_info.hProcess, 0) } {
+                0 => break None,
+                WAIT_TIMEOUT_EXTENDED => {}
+                _ => break Some(last_err("WaitForSingleObject")),
             }
-        }
+            if cancellation.load(Ordering::SeqCst) {
+                cancelled = true;
+                break None;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                timed_out = true;
+                break None;
+            }
+            let wait_ms = remaining.as_millis().clamp(1, 25) as u32;
+            let wait = unsafe { WaitForSingleObject(process_info.hProcess, wait_ms) };
+            match wait {
+                0 => break None,
+                WAIT_TIMEOUT_EXTENDED => {}
+                _ => break Some(last_err("WaitForSingleObject")),
+            }
+        };
+        let stop_error = if timed_out || cancelled || wait_error.is_some() {
+            unsafe { TerminateProcess(process_info.hProcess, 1) };
+            (unsafe { WaitForSingleObject(process_info.hProcess, 2_000) } != 0)
+                .then(|| "无法确认受限 Shell 进程已退出".to_string())
+        } else {
+            None
+        };
         let mut exit_code = 0u32;
         unsafe {
             GetExitCodeProcess(process_info.hProcess, &mut exit_code);
             CloseHandle(process_info.hThread);
             CloseHandle(process_info.hProcess);
+        }
+        if let Some(error) = stop_error.or(wait_error) {
+            return Err(format!(
+                "{}: {error}",
+                crate::shellcmd::SHELL_OUTCOME_UNKNOWN
+            ));
         }
 
         let drain_deadline = Instant::now() + Duration::from_millis(500);
@@ -1251,12 +1314,15 @@ mod win {
         let mut output = combine(stdout, stderr);
         if timed_out {
             output.push_str("\n[命令超时已被终止]");
+        } else if cancelled {
+            output.push_str("\n[已按停止请求终止当前沙箱进程]");
         }
         Ok(SandboxExec {
             exit_code: exit_code as i32,
             denied: denied_output(SandboxMode::WorkspaceWrite, &output),
             output: cap_output(&output, MAX_OUTPUT_CHARS),
             timed_out,
+            cancelled,
             enforcement: "partial",
         })
     }
@@ -1266,6 +1332,7 @@ mod win {
         command: &str,
         cwd: Option<&str>,
         timeout: Duration,
+        cancellation: &AtomicBool,
     ) -> Result<SandboxExec, String> {
         if !policy.mode.is_confined() {
             return Err("danger-full-access 不应进入沙箱后端".to_string());
@@ -1333,7 +1400,7 @@ mod win {
                 return Err(error);
             }
         };
-        let result = run_token_process(token, command, cwd, &temp_dir, timeout);
+        let result = run_token_process(token, command, cwd, &temp_dir, timeout, cancellation);
         unsafe {
             CloseHandle(token);
         }
@@ -1514,6 +1581,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             Some("/bin/zsh"),
+            &AtomicBool::new(false),
         )
         .expect("workspace-write inside execution");
         assert_eq!(inside.exit_code, 0, "output={}", inside.output);
@@ -1528,6 +1596,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             Some("/bin/zsh"),
+            &AtomicBool::new(false),
         )
         .expect("workspace-write outside execution");
         assert_ne!(outside.exit_code, 0, "outside write unexpectedly succeeded");
@@ -1549,6 +1618,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             Some("/bin/zsh"),
+            &AtomicBool::new(false),
         )
         .expect("read-only execution");
 
@@ -1579,6 +1649,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             None,
+            &std::sync::atomic::AtomicBool::new(false),
         )
         .expect("workspace-write inside execution");
         assert_eq!(inside.exit_code, 0, "output={}", inside.output);
@@ -1593,6 +1664,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             None,
+            &std::sync::atomic::AtomicBool::new(false),
         )
         .expect("workspace-write outside execution");
         assert_ne!(outside.exit_code, 0, "outside write unexpectedly succeeded");
@@ -1614,6 +1686,7 @@ mod tests {
             Some(&workspace_arg),
             Duration::from_secs(30),
             None,
+            &std::sync::atomic::AtomicBool::new(false),
         )
         .expect("read-only execution");
 

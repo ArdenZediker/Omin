@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Message } from "../adapters/types";
 import {
   ALWAYS_ALLOWED_LOCAL_TOOL_IDS,
@@ -2612,60 +2612,73 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           if (signal?.aborted) throw new ToolOutcomeUnknownError();
         }
 
-        let result: {
+        type ShellResult = {
           exitCode: number;
           output: string;
           timedOut: boolean;
+          cancelled?: boolean;
           shellReset?: boolean;
           denied?: boolean;
           enforcement?: "full" | "partial" | "none";
         };
+        const executeShell = async (
+          method: "execute_command" | "shell_session_exec",
+          options: Record<string, unknown>,
+        ): Promise<ShellResult> => {
+          checkToolDispatch(signal);
+          const executionId = globalThis.crypto?.randomUUID?.() ??
+            `shell-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          let registered = false;
+          let finished = false;
+          const cancelOnAbort = () => {
+            if (registered && !finished) {
+              void invoke<boolean>("cancel_execute_command", { executionId }).catch(() => false);
+            }
+          };
+          // Wait for native registration so a cancel cannot overtake the start IPC.
+          const ready = new Channel<null>();
+          ready.onmessage = () => {
+            registered = true;
+            if (signal?.aborted) cancelOnAbort();
+          };
+          signal?.addEventListener("abort", cancelOnAbort, { once: true });
+          try {
+            const response = await invoke<ShellResult>(method, {
+              input: { command, cwd, shellPath, timeoutMs: 120_000, executionId, ...options },
+              ready,
+            });
+            if (response.cancelled) {
+              const status = method === "shell_session_exec"
+                ? "持久 Shell 已收到中断请求，旧会话不再复用"
+                : "当前 Shell 执行进程已终止";
+              throw new ToolOutcomeUnknownError(`${status}；命令启动的后台子进程和已发生的副作用仍需核对。`);
+            }
+            return response;
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            if (detail === "OMNI_SHELL_NOT_DISPATCHED") throw new ToolNotDispatchedError();
+            if (detail.startsWith("OMNI_SHELL_OUTCOME_UNKNOWN:") ||
+                (signal?.aborted && !(error instanceof ToolOutcomeUnknownError))) {
+              throw new ToolOutcomeUnknownError();
+            }
+            throw error;
+          } finally {
+            finished = true;
+            signal?.removeEventListener("abort", cancelOnAbort);
+          }
+        };
+
+        let result: ShellResult;
         if (sandboxEnabled) {
-          result = await invoke<{
-            exitCode: number;
-            output: string;
-            timedOut: boolean;
-          }>("execute_command", {
-            // Rust 端签名为 `execute_command(input: ExecuteCommandInput)`，
-            // 参数必须整体包在 input 键下（扁平传参会报 missing required key input）。
-            input: {
-              command,
-              cwd,
-              shellPath,
-              timeoutMs: 120_000,
-              sandboxMode: effectiveSandboxMode,
-            },
-          });
+          result = await executeShell("execute_command", { sandboxMode: effectiveSandboxMode });
         } else {
           try {
-            result = await invoke<{
-              exitCode: number;
-              output: string;
-              timedOut: boolean;
-              shellReset?: boolean;
-            }>("shell_session_exec", {
-              input: { sessionId, command, cwd, shellPath, timeoutMs: 120_000 },
-            });
-          } catch {
-            // Once the first IPC was sent, do not replay a possibly executed
-            // command via the fallback in response to a stop request.
-            if (signal?.aborted) throw new ToolOutcomeUnknownError();
-            // 持久会话不可用（未找到 bash / 自定义 Shell 非 bash 族）→ 回落一次性执行。
-            result = await invoke<{
-              exitCode: number;
-              output: string;
-              timedOut: boolean;
-            }>("execute_command", {
-              // Rust 端签名为 `execute_command(input: ExecuteCommandInput)`，
-              // 参数必须整体包在 input 键下（扁平传参会报 missing required key input）。
-              input: {
-                command,
-                cwd,
-                shellPath,
-                timeoutMs: 120_000,
-                sandboxMode: "danger-full-access",
-              },
-            });
+            result = await executeShell("shell_session_exec", { sessionId });
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            // Only fall back when native confirmed the user command never reached the PTY.
+            if (!detail.startsWith("OMNI_SHELL_SESSION_UNAVAILABLE:")) throw error;
+            result = await executeShell("execute_command", { sandboxMode: "danger-full-access" });
           }
         }
 

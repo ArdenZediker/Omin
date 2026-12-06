@@ -648,6 +648,7 @@ pub fn run() {
             call_mcp_tool,
             read_mcp_stderr,
             execute_command,
+            shellcmd::cancel_execute_command,
             detect_shell,
             get_shell_status,
             shell_session_exec,
