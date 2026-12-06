@@ -84,6 +84,9 @@ describe("readAgentHostTurnOutcome", () => {
 
   it("reads the bound dispatch turn instead of a later child-session conversation", async () => {
     mocks.agentSessionStatus.mockResolvedValue({ running: false });
+    mocks.requestAgentHost.mockResolvedValue({ outcome: {
+      status: "completed", report: "original report",
+    } });
     mocks.readAgentEvents.mockResolvedValue([
       { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
       { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
@@ -102,6 +105,19 @@ describe("readAgentHostTurnOutcome", () => {
 
     await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
       .resolves.toEqual({ status: "completed", report: "original report" });
+  });
+
+  it("prefers an exact Host outcome snapshot for a durable run input", async () => {
+    mocks.requestAgentHost.mockReset();
+    mocks.requestAgentHost.mockResolvedValueOnce({ outcome: { status: "running" } })
+      .mockResolvedValue({ outcome: null });
+    mocks.readAgentEvents.mockResolvedValue([]);
+    const running = await readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" });
+    expect(running).toEqual({ status: "interrupted", error: "运行仍在准备或执行中" });
+    expect(mocks.requestAgentHost).toHaveBeenCalledExactlyOnceWith("run.outcome", {
+      sessionId: "host-1", promptId: "dispatch",
+    });
+    expect(mocks.readAgentEvents).not.toHaveBeenCalled();
   });
 
   it("keeps a missing or unfinished dispatch turn unknown even when later turns completed", async () => {

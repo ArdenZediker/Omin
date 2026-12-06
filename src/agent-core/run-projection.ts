@@ -164,6 +164,10 @@ export type AgentRunOutcome = {
   recovery?: AgentRunSnapshot["recoveryAttempts"][number];
 };
 
+export type AgentRunSelector =
+  | { runId: string; promptId?: never }
+  | { promptId: string; runId?: never };
+
 /** Host-facing settlement projection: do not send the full conversation log to the caller. */
 export function projectAgentRunOutcome(
   events: readonly AgentEvent[], runId: string, running: boolean,
@@ -204,4 +208,10 @@ export function projectAgentRunOutcome(
         ...audit,
       };
   }
+}
+
+export function findAgentRunByPrompt(
+  events: readonly AgentEvent[], promptId: string,
+): AgentRunSnapshot | null {
+  return projectAgentRuns(events).find((run) => run.promptId === promptId) ?? null;
 }

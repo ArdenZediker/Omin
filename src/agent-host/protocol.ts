@@ -13,7 +13,7 @@ import type {
 } from "./provider-settings";
 import type { NativeToolDescriptor } from "./native-bridge";
 import type { ScheduledTaskRecord } from "../chat/types";
-import type { AgentRunOutcome } from "../agent-core/run-projection";
+import type { AgentRunOutcome, AgentRunSelector } from "../agent-core/run-projection";
 
 export type HostRequest =
   | {
@@ -161,7 +161,7 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "run.outcome";
-      params: { sessionId: AgentSessionId; runId: string };
+      params: { sessionId: AgentSessionId } & AgentRunSelector;
     }
   | {
       kind: "request";

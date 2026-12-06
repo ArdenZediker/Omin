@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "./events";
-import { findAgentRun, projectAgentRunOutcome, projectAgentRuns } from "./run-projection";
+import { findAgentRun, findAgentRunByPrompt, projectAgentRunOutcome, projectAgentRuns } from "./run-projection";
 
 const runPrompt = {
   id: "prompt-1",
@@ -159,5 +159,21 @@ describe("projectAgentRunOutcome", () => {
     });
     expect(projectAgentRunOutcome([accepted, started, result, settled], "run-1", false)).toEqual({ status: "completed" });
     expect(projectAgentRunOutcome([accepted, started, settled], "run-1", false)).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("findAgentRunByPrompt", () => {
+  it("selects only the run admitted by this prompt", () => {
+    const secondPrompt = { ...runPrompt, id: "prompt-2", run: { runId: "run-2", source: "subagent" as const } };
+    const events: AgentEvent[] = [
+      event("agent/inbox/spliced", 1, { target: "next-turn", start: 0, inserted: [runPrompt, secondPrompt] }),
+      event("run/started", 2, { ...runPrompt.run, promptId: runPrompt.id, turn: 1 }),
+      event("run/settled", 3, {
+        runId: runPrompt.run.runId, promptId: runPrompt.id, turn: 1,
+        status: "completed", reason: { kind: "completed" },
+      }),
+    ];
+    expect(findAgentRunByPrompt(events, "prompt-2")).toMatchObject({ runId: "run-2", status: "queued" });
+    expect(findAgentRunByPrompt(events, "missing")).toBeNull();
   });
 });

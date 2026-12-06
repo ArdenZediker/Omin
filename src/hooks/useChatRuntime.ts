@@ -59,6 +59,7 @@ import {
   createPreviewThrottler,
   createStructuredOutputFilter,
   backgroundSubAgentCardProjection,
+  backgroundRunRecordStatus,
   resolveBackgroundInterruptOutcome,
   resolveRunReply,
   stripStructuredOutputBlocks,
@@ -800,7 +801,7 @@ export function useChatRuntime({
         } else if (hostStatus && !hostStatus.running && (record.status === "queued" || record.status === "running")) {
           const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
           if (outcome) {
-            transitionBackgroundSubAgent(record.runId, outcome.status, {
+            transitionBackgroundSubAgent(record.runId, backgroundRunRecordStatus(outcome.status), {
               ...(outcome.report ? { report: outcome.report } : {}),
               ...(outcome.error ? { error: outcome.error } : {}),
             });
@@ -901,7 +902,7 @@ export function useChatRuntime({
         const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
         if (cancelled) return;
         const next = outcome
-          ? transitionBackgroundSubAgent(record.runId, outcome.status, {
+          ? transitionBackgroundSubAgent(record.runId, backgroundRunRecordStatus(outcome.status), {
               ...(outcome.report ? { report: outcome.report } : {}),
               ...(outcome.error ? { error: outcome.error } : {}),
             })

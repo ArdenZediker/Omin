@@ -368,6 +368,17 @@ export function resolveBackgroundInterruptOutcome(
 }
 
 /**
+ * Maps a Host run projection onto the persisted background record's status.
+ * Queued/running observations never rewrite a potentially active run to a
+ * terminal value; the caller leaves those states for its next sweep.
+ */
+export function backgroundRunRecordStatus(
+  status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown",
+): "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown" {
+  return status === "queued" ? "queued" : status === "running" ? "running" : status;
+}
+
+/**
  * Shared projection for a settled background sub-agent card.
  *
  * Action cards only support running/completed/interrupted; failed and

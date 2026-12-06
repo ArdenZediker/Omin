@@ -297,6 +297,18 @@ export async function readAgentHostTurnOutcome(
   if (expectedInput && expectedInput.sessionId !== hostSessionId) {
     return { status: "outcome_unknown", error: "后台任务已不在当前 Host 会话映射中" };
   }
+  if (expectedInput) {
+    await startAgentHost();
+    const { outcome } = await requestAgentHost<{ outcome: AgentRunOutcome | null }>(
+      "run.outcome",
+      { sessionId: hostSessionId, promptId: expectedInput.promptId },
+    );
+    if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
+    if (outcome && outcome.status !== "queued" && outcome.status !== "running") {
+      return { status: outcome.status, ...(outcome.report ? { report: outcome.report } : {}), ...(outcome.error ? { error: outcome.error } : {}) };
+    }
+    if (outcome) return { status: "interrupted" as const, error: "运行仍在准备或执行中" };
+  }
   await rehydrateAgentHostProviders(await startAgentHost());
   const allEvents = await readAgentEvents(hostSessionId);
   if (readSessionMap()[omniSessionId]?.hostSessionId !== hostSessionId) return null;
