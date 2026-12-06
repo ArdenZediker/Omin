@@ -161,7 +161,7 @@ export function parseSubAgentBatchArgs(raw: string): { tasks: SubAgentTaskSpec[]
 
 export type ParsedSubAgentArgs =
   | { tasks: SubAgentTaskSpec[] }
-  | { teamId: string; memberIds: string[]; task: string; workflowId?: string }
+  | { teamId: string; memberIds: string[]; task: string; background: boolean; workflowId?: string }
   | { error: string };
 
 /** Parse a single explicit team dispatch; team/member authorization is rechecked at execution. */
@@ -188,7 +188,7 @@ export function parseSubAgentArgs(raw: string): ParsedSubAgentArgs {
     return { error: "专家团派遣不能与 tasks 批量或 expertId 单专家参数同时使用。" };
   }
   if (workflowId && memberIds.length > 0) return { error: "使用 workflowId 时不要同时传 memberIds，场景会定义成员与阶段。" };
-  return { teamId, memberIds, task, ...(workflowId ? { workflowId } : {}) };
+  return { teamId, memberIds, task, background: record.background === true, ...(workflowId ? { workflowId } : {}) };
 }
 
 /** 过滤出子 Agent 可用工具：只读白名单 ∩ 父运行已启用工具（MCP 与写类工具一律排除）。 */
@@ -538,19 +538,108 @@ export async function runSubAgent(options: {
     if (invalidMember) {
       return { status: "rejected", outputText: `专家团派遣被拒绝：成员 ${invalidMember} 不属于当前团队。` };
     }
-    if (!context.runExpertTeam) {
+    const selectedMembers = selectedMemberIds.map((memberId) => team.members.find((member) => member.id === memberId)!);
+    if (!parsed.background && !context.runExpertTeam) {
       return { status: "rejected", outputText: "专家团运行器尚未就绪，本次未派遣成员。" };
     }
     const available = context.dispatchBudget.max - context.dispatchBudget.used;
     const dispatchCount = parsed.workflowId ? getTeamWorkflowDispatchCount(team, parsed.workflowId) : selectedMemberIds.length;
+    if (parsed.background && !parsed.workflowId && !context.startBackgroundSubAgent) {
+      return { status: "rejected", outputText: "后台专家团服务尚未就绪，本次未派遣。" };
+    }
+    if (parsed.background && parsed.workflowId) {
+      return { status: "rejected", outputText: "协作场景的阶段依赖仍需同步执行；请使用同步派遣，或改用 memberIds 直接并行派遣。" };
+    }
     if (dispatchCount > available) {
       return { status: "rejected", outputText: `派遣预算不足：本轮还可派遣 ${Math.max(0, available)} 个 Agent/团队成员，本次协作场景需要 ${dispatchCount} 次派遣。` };
     }
     context.dispatchBudget.used += dispatchCount;
+    if (parsed.background && !parsed.workflowId) {
+      const startBackgroundSubAgent = context.startBackgroundSubAgent!;
+      const teamContext: SubAgentRunContext = {
+        ...context,
+        allowAnyExpertDelegation: true,
+        project: context.project
+          ? { ...context.project, boundExpertIds: [...new Set([...(context.project.boundExpertIds ?? []), ...selectedMembers.map((member) => member.expertId)])] }
+          : context.project,
+      };
+      const queued: string[] = [];
+      for (const member of selectedMembers) {
+        const expert = teamContext.resolveExpert ? teamContext.resolveExpert(member.expertId) : null;
+        if (!expert || expert.kind !== "expert") {
+          context.dispatchBudget.used -= dispatchCount;
+          return { status: "rejected", outputText: `专家「${member.expertId}」不存在或未启用，后台团队未派遣。` };
+        }
+        const runId = crypto.randomUUID();
+        const memberTask = [
+          `团队成员：${member.name}`,
+          `本轮分工：${member.role}`,
+          `团队共同目标：${parsed.task}`,
+          "请独立完成自己的分工，返回结论、依据和需要其他成员协助的事项。",
+        ].join("\n\n");
+        const model = resolveSubAgentModel(teamContext, { task: memberTask, expertId: expert.id, tier: "capable" });
+        const subSteps: ChatStep[] = [];
+        const publish = (status: "running" | "completed" | "interrupted", detail: string) => {
+          context.onToolStep?.({
+            type: "action",
+            label: status === "completed" ? "后台专家团成员完成" : status === "interrupted" ? "后台专家团成员失败" : "后台专家团成员运行中",
+            title: expert.name,
+            icon: "UserCog",
+            detail,
+            dispatchId: runId,
+            backgroundRunId: runId,
+            status,
+            subSteps: [...subSteps],
+          });
+        };
+        publish("running", `${summarizeTask(memberTask)} · ${model} · 正在启动`);
+        try {
+          await startBackgroundSubAgent({
+            runId,
+            task: memberTask,
+            systemPrompt: [
+              expert.templatePrompt?.trim() || `你是「${expert.name}」专家。`,
+              expert.instruction?.trim() ? `当前项目指令：\n${expert.instruction.trim()}` : "",
+              SUB_AGENT_EXPERT_RULES,
+            ].filter(Boolean).join("\n\n"),
+            tools: teamContext.tools,
+            expertId: expert.id,
+            expertName: expert.name,
+            model,
+            ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
+            ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
+            ...(context.project?.id ? { projectId: context.project.id } : {}),
+            onToolStep: (step) => {
+              subSteps.push(step);
+              publish("running", `${summarizeTask(memberTask)} · ${model}`);
+            },
+            onComplete: (result) => {
+              publish(
+                result.status === "completed" ? "completed" : "interrupted",
+                result.status === "completed"
+                  ? `${summarizeTask(memberTask)} · ${result.report?.length ?? 0} 字符 · 已完成`
+                  : `${summarizeTask(memberTask)} · ${result.error ?? "任务未完成"}`,
+              );
+            },
+          });
+          queued.push(runId);
+        } catch (error) {
+          publish("interrupted", error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (queued.length === 0) {
+        context.dispatchBudget.used -= dispatchCount;
+        return { status: "failed", outputText: "后台专家团派遣启动失败，请使用同步模式或稍后重试。" };
+      }
+      return {
+        status: "completed",
+        outputText: `已派遣 ${queued.length} 个后台专家团成员，任务仍会独立运行。runId：${queued.join("、")}。稍后可查看会话中的后台任务状态。`,
+      };
+    }
     try {
       const result = parsed.workflowId
-        ? await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task, parsed.workflowId)
-        : await context.runExpertTeam(parsed.teamId, selectedMemberIds, parsed.task);
+        ? await context.runExpertTeam!(parsed.teamId, selectedMemberIds, parsed.task, parsed.workflowId)
+        : await context.runExpertTeam!(parsed.teamId, selectedMemberIds, parsed.task);
       context.onToolStep?.(result.teamReportStep ?? {
         type: "action",
         label: "专家团协作",

@@ -108,7 +108,7 @@ describe("parseSubAgentArgs", () => {
       teamId: "team-1",
       memberIds: ["researcher", "reviewer", "researcher"],
       task: "核查发布风险",
-    }))).toEqual({ teamId: "team-1", memberIds: ["researcher", "reviewer"], task: "核查发布风险" });
+    }))).toEqual({ teamId: "team-1", memberIds: ["researcher", "reviewer"], task: "核查发布风险", background: false });
   });
 
   it("requires a task and at least one member for a team dispatch", () => {
@@ -118,7 +118,7 @@ describe("parseSubAgentArgs", () => {
 
   it("parses a saved team workflow without manually selecting members", () => {
     expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", workflowId: "risk-review", task: "评估上线" })))
-      .toEqual({ teamId: "team-1", memberIds: [], task: "评估上线", workflowId: "risk-review" });
+      .toEqual({ teamId: "team-1", memberIds: [], task: "评估上线", background: false, workflowId: "risk-review" });
     expect(parseSubAgentArgs(JSON.stringify({ teamId: "team-1", workflowId: "risk-review", memberIds: ["a"], task: "评估上线" })))
       .toHaveProperty("error");
   });
@@ -633,6 +633,87 @@ describe("runSubAgent", () => {
     });
     expect(overBudget.status).toBe("rejected");
     expect(runExpertTeam).toHaveBeenCalledOnce();
+  });
+
+  it("后台直接并行派遣团队成员，按专家凭据启动持久子会话", async () => {
+    const team = {
+      id: "team-bg", name: "后台评审团", description: "", createdAt: 1, updatedAt: 1,
+      members: [
+        { id: "reviewer", expertId: "writer-expert", name: "评审", role: "检查风险" },
+        { id: "writer", expertId: "ghost-expert", name: "编辑", role: "核对文案" },
+      ],
+    };
+    const startBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.expertId).toBe("writer-expert");
+      expect(options.expertName).toBe("写作专家");
+      expect(options.systemPrompt).toContain("你是写作专家");
+      expect(options.task).toContain("团队共同目标：检查发布");
+      expect(options.tools.map((tool) => tool.name)).toContain("write_file");
+    });
+    const onToolStep = vi.fn();
+    const context = makeExpertContext(expertManifest, {
+      selectedExpertTeam: team,
+      selectedExpertTeamId: team.id,
+      selectedExpertTeamName: team.name,
+      startBackgroundSubAgent,
+      onToolStep,
+      dispatchBudget: { used: 0, max: 2 },
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: team.id, memberIds: ["reviewer"], task: "检查发布", background: true }),
+      context,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("后台专家团成员");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
+    expect(onToolStep.mock.calls.some(([step]) => (step as { title?: string }).title === "写作专家")).toBe(true);
+    expect(context.dispatchBudget.used).toBe(1);
+  });
+
+  it("后台团队派遣遇到未启用专家时回滚预算且不启动", async () => {
+    const team = {
+      id: "team-bg", name: "后台评审团", description: "", createdAt: 1, updatedAt: 1,
+      members: [{ id: "writer", expertId: "ghost-expert", name: "编辑", role: "核对文案" }],
+    };
+    const startBackgroundSubAgent = vi.fn(async () => undefined);
+    const context = makeExpertContext(expertManifest, {
+      selectedExpertTeam: team,
+      startBackgroundSubAgent,
+      dispatchBudget: { used: 0, max: 1 },
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: team.id, memberIds: ["writer"], task: "检查发布", background: true }),
+      context,
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("不存在或未启用");
+    expect(startBackgroundSubAgent).not.toHaveBeenCalled();
+    expect(context.dispatchBudget.used).toBe(0);
+  });
+
+  it("后台模式拒绝带阶段依赖的协作场景，避免假装可恢复", async () => {
+    const team = {
+      id: "team-flow", name: "分阶段评审", description: "", createdAt: 1, updatedAt: 1,
+      members: [{ id: "reviewer", expertId: "reviewer-expert", name: "评审", role: "检查" }],
+      workflows: [{
+        id: "release-flow", name: "发布评审", description: "", triggers: ["上线"],
+        phases: [{ id: "review", name: "检查", description: "", dependsOn: [], assignments: [{ memberId: "reviewer", instruction: "检查变更" }] }],
+      }],
+    };
+    const runExpertTeam = vi.fn(async () => ({ status: "completed" as const, outputText: "不应执行" }));
+    const context = makeContext({ selectedExpertTeam: team, runExpertTeam });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: team.id, workflowId: "release-flow", task: "评估上线", background: true }),
+      context,
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("阶段依赖仍需同步执行");
+    expect(runExpertTeam).not.toHaveBeenCalled();
   });
 
   it("协作场景预算按全部阶段派遣数预留，超额时不启动运行器", async () => {
