@@ -88,8 +88,9 @@ export class AgentInbox {
     });
   }
 
-  append(target: AgentInboxTarget, prompt: AgentPrompt): Promise<void> {
+  append(target: AgentInboxTarget, prompt: AgentPrompt, beforeAppend?: () => void): Promise<void> {
     return this.serialize(async () => {
+      beforeAppend?.();
       if (prompt.run && this.acceptedRunIds.has(prompt.run.runId)) {
         throw new Error(`agent run "${prompt.run.runId}" was already accepted by this session`);
       }
@@ -97,12 +98,34 @@ export class AgentInbox {
     });
   }
 
+  hasNextStepOrClose(close: () => void): Promise<boolean> {
+    return this.serialize(async () => {
+      if (this.nextStep.length > 0) return true;
+      close();
+      return false;
+    });
+  }
+
+  discardSteering(turn?: number): Promise<void> {
+    return this.serialize(async () => {
+      for (const target of ["next-step", "next-turn"] as const) {
+        for (let index = this.state[target].length - 1; index >= 0; index--) {
+          const steerTurn = this.state[target][index].steerTurn;
+          if (steerTurn !== undefined && (turn === undefined || steerTurn === turn)) {
+            await this.splice(target, index, 1, [], "cancelled");
+          }
+        }
+      }
+    });
+  }
+
   /**
    * Consume the entire next-step batch and, when requested, one next-turn
    * prompt. The returned messages retain their model order.
    */
-  claim(target: AgentInboxTarget): Promise<AgentPrompt[]> {
+  claim(target: AgentInboxTarget, beforeClaim?: () => void): Promise<AgentPrompt[]> {
     return this.serialize(async () => {
+      beforeClaim?.();
       const claimed = await this.splice(
         "next-step",
         0,

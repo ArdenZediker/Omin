@@ -360,9 +360,11 @@ export async function steerAgentSession(
   model: AgentModelConfig,
   system?: string,
   images?: AgentImage[],
+  expectedTurn?: number,
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.steer", {
     sessionId,
+    ...(expectedTurn === undefined ? {} : { expectedTurn }),
     content,
     ...(images?.length ? { images } : {}),
     model,

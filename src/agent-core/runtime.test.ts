@@ -661,7 +661,9 @@ describe("AgentRuntime", () => {
 
     const result = runtime.prompt(sessionId, "start", { model: MODEL });
     await firstStarted.promise;
-    await runtime.steer(sessionId, "adjust direction", { model: MODEL });
+    await expect(runtime.steer(sessionId, "intended for a different turn", { model: MODEL }, 2))
+      .rejects.toThrow("下一轮");
+    await runtime.steer(sessionId, "adjust direction", { model: MODEL }, 1);
     releaseFirst.resolve();
 
     await expect(result).resolves.toMatchObject({ content: "steered", turn: 1 });
@@ -673,6 +675,92 @@ describe("AgentRuntime", () => {
     const stepEvents = (await store.read(sessionId))
       .filter((event) => event.type === "step/started");
     expect(stepEvents.map((event) => event.payload.step)).toEqual([1, 2]);
+  });
+
+  it("rejects steering while idle or during the last available model step", async () => {
+    const store = new InMemorySessionEventStore();
+    const started = deferred();
+    const release = deferred();
+    const runtime = new AgentRuntime({
+      store,
+      maxStepsPerTurn: 1,
+      model: {
+        async *stream() {
+          started.resolve();
+          await release.promise;
+          yield { type: "text-delta", text: "answer" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        },
+      },
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+
+    await expect(runtime.steer(sessionId, "idle", { model: MODEL })).rejects.toThrow("下一轮");
+    const result = runtime.prompt(sessionId, "start", { model: MODEL });
+    await started.promise;
+    try {
+      await expect(runtime.steer(sessionId, "too late", { model: MODEL })).rejects.toThrow("下一轮");
+    } finally {
+      release.resolve();
+    }
+    await expect(result).resolves.toMatchObject({ content: "answer", reason: { kind: "completed" } });
+    await runtime.whenIdle(sessionId);
+    expect(projectMessages(await store.read(sessionId)).filter((message) => message.role === "user").map(textBlocks))
+      .toEqual(["start"]);
+  });
+
+  it("does not carry steering from a stopped turn into the next question", async () => {
+    const store = new InMemorySessionEventStore();
+    const started = deferred();
+    const runtime = new AgentRuntime({
+      store,
+      model: {
+        async *stream(request) {
+          if (request.turn === 1) {
+            const abort = new Promise<void>((resolve) => request.signal?.addEventListener("abort", () => resolve(), { once: true }));
+            started.resolve();
+            await abort;
+            return;
+          }
+          yield { type: "text-delta", text: "new answer" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        },
+      },
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const first = runtime.prompt(sessionId, "start", { model: MODEL });
+    await started.promise;
+    const steerId = await runtime.steer(sessionId, "only in first turn", { model: MODEL });
+    await runtime.cancel(sessionId, { keepInbox: true });
+    await expect(first).resolves.toMatchObject({ turn: 1, reason: { kind: "aborted" } });
+    await runtime.whenIdle(sessionId);
+    await expect(runtime.removePending(sessionId, steerId)).resolves.toBe(false);
+    await expect(runtime.followup(sessionId, "next question", { model: MODEL }))
+      .resolves.toMatchObject({ turn: 2, content: "new answer" });
+    expect(projectMessages(await store.read(sessionId)).filter((message) => message.role === "user").map(textBlocks))
+      .toEqual(["start", "next question"]);
+  });
+
+  it("does not admit a steering claim from an interrupted Host after restart", async () => {
+    const store = new InMemorySessionEventStore();
+    const tools = new AgentToolRegistry();
+    const previous = new AgentRuntime({ store, model: scriptedModel([]), tools });
+    const sessionId = await previous.createSession({ cwd: "/workspace" });
+    await store.append(sessionId, { type: "turn/started", payload: { turn: 1 } });
+    const inbox = await AgentInbox.load(sessionId, store);
+    await inbox.append("next-step", { id: "steer-id", content: "only turn 1", config: MODEL, steerTurn: 1 });
+    await inbox.claim("next-step");
+    const runtime = new AgentRuntime({
+      store, tools,
+      model: scriptedModel([[{ type: "text-delta", text: "answer" }, { type: "finish", reason: { kind: "stop" } }]]),
+    });
+
+    await expect(runtime.prompt(sessionId, "new question", { model: MODEL }))
+      .resolves.toMatchObject({ content: "answer", turn: 2 });
+    expect(projectMessages(await store.read(sessionId)).filter((message) => message.role === "user").map(textBlocks))
+      .toEqual(["new question"]);
   });
 
   it("keeps inject pending while idle and claims it when a later wake starts", async () => {

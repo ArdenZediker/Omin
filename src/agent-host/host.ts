@@ -184,6 +184,7 @@ export class AgentHost {
               request.params.sessionId,
               request.params.content,
               options,
+              request.params.expectedTurn,
             )
           : await this.runtime.inject(
               request.params.sessionId,

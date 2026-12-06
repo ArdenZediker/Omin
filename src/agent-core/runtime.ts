@@ -116,6 +116,7 @@ interface SessionState {
   sessionId: AgentSessionId;
   inbox: AgentInbox;
   lastTurn: number;
+  acceptingSteerTurn?: number;
   running: boolean;
   wakeRequested: boolean;
   controller?: AbortController;
@@ -343,8 +344,19 @@ export class AgentRuntime {
     sessionId: AgentSessionId,
     content: string,
     options: PromptOptions,
+    expectedTurn?: number,
   ): Promise<string> {
-    return this.send(sessionId, "next-step", content, options, true);
+    const state = await this.requireState(sessionId);
+    const turn = expectedTurn ?? state.acceptingSteerTurn;
+    const assertActiveTurn = () => {
+      if (turn === undefined || state.acceptingSteerTurn !== turn || state.controller?.signal.aborted) {
+        throw new Error("当前回答已无法接收补充，请作为下一轮发送。");
+      }
+    };
+    assertActiveTurn();
+    const prompt = { ...this.createPrompt(content, options), steerTurn: turn };
+    await state.inbox.append("next-step", prompt, assertActiveTurn);
+    return prompt.id;
   }
 
   async inject(
@@ -352,7 +364,10 @@ export class AgentRuntime {
     content: string,
     options: PromptOptions,
   ): Promise<string> {
-    return this.send(sessionId, "next-step", content, options, false);
+    const state = await this.requireState(sessionId);
+    const prompt = this.createPrompt(content, options);
+    await state.inbox.append("next-step", prompt);
+    return prompt.id;
   }
 
   async cancel(
@@ -539,20 +554,6 @@ export class AgentRuntime {
     return this.toolsFor(sessionId).schemas();
   }
 
-  private async send(
-    sessionId: AgentSessionId,
-    target: AgentInboxTarget,
-    content: string,
-    options: PromptOptions,
-    wake: boolean,
-  ): Promise<string> {
-    const state = await this.requireState(sessionId);
-    const prompt = this.createPrompt(content, options, false, this.toolsFor(sessionId));
-    await state.inbox.append(target, prompt);
-    if (wake) await this.wakeDriver(state);
-    return prompt.id;
-  }
-
   private createPrompt(
     content: string,
     options: PromptOptions,
@@ -603,7 +604,7 @@ export class AgentRuntime {
         payload: { status: "idle" },
       });
       // Pending input left by a failed turn waits for the next explicit wake
-      // (followup, steer, or inject-with-wake). Auto-retrying the same failing
+      // (followup or run recovery). Auto-retrying the same failing
       // turn here would loop indefinitely.
       const shouldWake = state.wakeRequested;
       state.wakeRequested = false;
@@ -626,6 +627,8 @@ export class AgentRuntime {
   }
 
   private async runTurn(state: SessionState, signal: AbortSignal): Promise<boolean> {
+    // Recheck at the next opening in case a previous turn's cleanup failed.
+    await state.inbox.discardSteering();
     const tools = this.toolsFor(state.sessionId);
     const turn = state.lastTurn + 1;
     state.lastTurn = turn;
@@ -651,13 +654,16 @@ export class AgentRuntime {
     try {
       for (let step = 1; step <= this.maxStepsPerTurn; step += 1) {
         signal.throwIfAborted();
-        const stepPrompts = await state.inbox.claim(target);
+        const stepPrompts = await state.inbox.claim(target, () => {
+          if (step === this.maxStepsPerTurn) state.acceptingSteerTurn = undefined;
+        });
         claimed.push(...stepPrompts);
         signal.throwIfAborted();
         // A step after a tool call has no new inbox input: its next model
         // request is driven by the durable tool/result messages. Only an
         // empty *opening* batch means there is no turn work to start.
         if (step === 1 && stepPrompts.length === 0) break;
+        state.acceptingSteerTurn = step < this.maxStepsPerTurn ? turn : undefined;
 
         if (stepPrompts.length > 0) {
           turnConfig ??= stepPrompts[0].config;
@@ -789,7 +795,7 @@ export class AgentRuntime {
         if (stepEnd.kind === "max-tokens" || stepEnd.kind === "failed" || stepEnd.kind === "aborted") break;
         if (
           stepEnd.kind === "completed"
-          && state.inbox.nextStep.length === 0
+          && !await state.inbox.hasNextStepOrClose(() => { state.acceptingSteerTurn = undefined; })
         ) {
           break;
         }
@@ -816,6 +822,8 @@ export class AgentRuntime {
         };
       }
     } finally {
+      state.acceptingSteerTurn = undefined;
+      await state.inbox.discardSteering(turn);
       await this.appendEvent(state.sessionId, {
         type: "turn/completed",
         payload: { turn, reason: turnReason },
@@ -845,7 +853,7 @@ export class AgentRuntime {
       // inbox must not resurrect its discarded input.
       const recoverable = state.discardClaimed
         ? []
-        : claimed.slice(admittedPrompts);
+        : claimed.slice(admittedPrompts).filter((prompt) => prompt.steerTurn === undefined);
       if (state.discardClaimed && claimed.length > admittedPrompts) {
         await this.settleCancelledRuns(
           state.sessionId,
@@ -856,10 +864,7 @@ export class AgentRuntime {
         await this.restoreClaimedPrompts(state, recoverable);
       }
     }
-    // A steer wakes a running driver immediately, then is claimed by this
-    // same turn. Once the inbox is empty there is nothing left to wake for;
-    // retaining the flag starts an empty second driver and can strand
-    // when-idle waiters during shutdown.
+    // Avoid starting an empty driver when the current activity drained the inbox.
     if (!state.inbox.hasPending) {
       state.wakeRequested = false;
     }
@@ -1288,6 +1293,7 @@ export class AgentRuntime {
     }
     const inbox = await AgentInbox.load(sessionId, this.store);
     await inbox.recoverInterrupted();
+    await inbox.discardSteering();
     await this.recoverInterruptedExecution(sessionId, events);
     return this.createState(sessionId, events, inbox);
   }

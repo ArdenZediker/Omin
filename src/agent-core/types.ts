@@ -64,6 +64,8 @@ export interface AgentPrompt {
   images?: AgentImage[];
   config: AgentModelConfig;
   system?: string;
+  /** Steering is valid only for this turn, including after recovery. */
+  steerTurn?: number;
   /** Tool catalog bound to the accepted run; absent on legacy or steer inputs. */
   toolSchemaFingerprint?: string;
   /** Present on run-start inputs. Older logs and steering input may omit it. */

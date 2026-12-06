@@ -84,6 +84,7 @@ export type HostRequest =
       command: "session.steer" | "session.inject";
       params: {
         sessionId: AgentSessionId;
+        expectedTurn?: number;
         content: string;
         images?: AgentImage[];
         model: AgentModelConfig;
