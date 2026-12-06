@@ -298,6 +298,43 @@ describe("ExecutionTimeline · 展示卡（presentView 分发）", () => {
     expect(container.querySelector(".exec-card")).toBeNull();
     expect(container.querySelector(".exec-action__result")!.textContent).toContain("找到 5 个匹配项");
   });
+
+  it("同团后台派遣只显示第一张父卡，成员卡收进团队子步骤", () => {
+    const steps: ChatStep[] = [
+      {
+        type: "action",
+        label: "后台专家团成员运行中",
+        title: "评审",
+        icon: "UserCog",
+        expertTeamId: "team-1",
+        expertTeamName: "评审团",
+        backgroundRunId: "run-reviewer",
+        status: "running",
+        subSteps: [
+          {
+            type: "action",
+            label: "后台专家团成员完成",
+            title: "编辑",
+            icon: "UserCog",
+            expertTeamId: "team-1",
+            expertTeamName: "评审团",
+            backgroundRunId: "run-writer",
+            status: "completed",
+            subSteps: [],
+          },
+        ],
+      },
+      { type: "action", label: "完成", title: "Normal", icon: "Check" },
+    ];
+
+    const { container } = render(<ExecutionTimeline steps={steps} />);
+    const actions = container.querySelectorAll(".exec-action");
+    expect(actions.length).toBe(3);
+    expect(container.textContent).toContain("评审");
+    expect(container.textContent).toContain("编辑");
+    expect(container.textContent).toContain("收起执行过程");
+    expect(container.textContent).toContain("Normal");
+  });
 });
 
 describe("ExecutionTimeline · 单一滚动容器下的「超长内容默认收成预览」", () => {

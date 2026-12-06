@@ -394,6 +394,26 @@ describe("runSubAgent", () => {
     expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
   });
 
+  it("background 派遣步骤携带专家团身份，供父时间线聚合团队卡片", async () => {
+    const startBackgroundSubAgent = vi.fn(async () => undefined);
+    const onToolStep = vi.fn();
+    await runSubAgent({
+      args: JSON.stringify({ task: "长时间只读调查", background: true }),
+      context: makeContext({
+        startBackgroundSubAgent,
+        onToolStep,
+        selectedExpertTeamId: "team-1",
+        selectedExpertTeamName: "评审团",
+      }),
+    });
+    const teamSteps = onToolStep.mock.calls
+      .map(([step]) => step as Extract<ChatStep, { type: "action" }>)
+      .filter((step) => step.type === "action" && step.dispatchId);
+    expect(teamSteps.length).toBeGreaterThan(0);
+    expect(teamSteps.every((step) => step.expertTeamId === "team-1")).toBe(true);
+    expect(teamSteps.every((step) => step.expertTeamName === "评审团")).toBe(true);
+  });
+
   it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
     const startBackgroundSubAgent = vi.fn(async (
       options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],

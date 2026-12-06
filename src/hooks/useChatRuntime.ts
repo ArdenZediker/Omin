@@ -544,6 +544,44 @@ export function useChatRuntime({
     [setMessages, updateChatSessionMessages],
   );
 
+  const updateExpertTeamParentStep = useCallback(
+    (sessionId: string | null | undefined, step: ChatStep) => {
+      if (step.type !== "action" || !step.expertTeamId || !step.backgroundRunId) {
+        updateBackgroundSubAgentStep(sessionId, step);
+        return;
+      }
+      const update = (prev: Message[]) => {
+        if (prev.length === 0) return prev;
+        const lastIndex = prev.length - 1;
+        if (prev[lastIndex].role !== "project") return prev;
+        const steps = [...(prev[lastIndex].steps ?? [])];
+        const existing = steps.find((candidate) =>
+          candidate.type === "action"
+          && candidate.expertTeamId === step.expertTeamId
+          && Boolean(candidate.backgroundRunId));
+        if (!existing || existing.type !== "action") {
+          steps.push(step);
+        } else {
+          const existingMembers = (existing.subSteps ?? []).filter((member) =>
+            member.type === "action" && member.backgroundRunId && member.backgroundRunId !== step.backgroundRunId);
+          const nextExisting: ChatStep = {
+            ...existing,
+            ...(step.detail ? { detail: step.detail } : {}),
+            ...(step.status ? { status: step.status } : { status: existing.status }),
+            subSteps: [...existingMembers, step],
+          };
+          steps[steps.indexOf(existing)] = nextExisting;
+        }
+        const next = [...prev];
+        next[lastIndex] = { ...next[lastIndex], steps };
+        return next;
+      };
+      if (sessionId) updateChatSessionMessages(sessionId, update);
+      else setMessages(update);
+    },
+    [setMessages, updateBackgroundSubAgentStep, updateChatSessionMessages],
+  );
+
   const persistBackgroundSubAgentOutcome = useCallback(
     (sessionId: string, task: string, content: string) => {
       updateChatSessionMessages(sessionId, (current) => {
@@ -718,6 +756,8 @@ export function useChatRuntime({
         ...(task.expertName ? { title: task.expertName } : { title: "Sub Agent" }),
         detail: `${task.task.slice(0, 80)} · ${task.model}`,
         icon: "UserCog",
+        ...(task.expertTeamId ? { expertTeamId: task.expertTeamId } : {}),
+        ...(task.expertTeamName ? { expertTeamName: task.expertTeamName } : {}),
         dispatchId: task.runId,
         backgroundRunId: task.runId,
         status: "running",
@@ -749,12 +789,14 @@ export function useChatRuntime({
         const cancelled = await cancelAgentHostTurn(record.childSessionId, "已由父会话中断");
         if (!cancelled) throw new Error("后台子 Agent 没有可中断的 Agent Host 会话");
         transitionBackgroundSubAgent(record.runId, "interrupted", { error: "已由父会话中断" });
-        updateBackgroundSubAgentStep(parentSessionId, {
+        updateExpertTeamParentStep(parentSessionId, {
           type: "action",
           label: "后台子 Agent 已中断",
           title: "Sub Agent",
           detail: record.task.slice(0, 80),
           icon: "UserCog",
+          ...(record.expertTeamId ? { expertTeamId: record.expertTeamId } : {}),
+          ...(record.expertTeamName ? { expertTeamName: record.expertTeamName } : {}),
           dispatchId: record.runId,
           backgroundRunId: record.runId,
           status: "interrupted",
@@ -794,7 +836,7 @@ export function useChatRuntime({
       }
       const latest = readBackgroundSubAgent(record.runId) ?? record;
       return `${latest.runId} | ${latest.status} | ${latest.task}${latest.report ? `\n\n${latest.report}` : ""}${latest.error ? `\n\n${latest.error}` : ""}`;
-    }, [persistBackgroundSubAgentOutcome, updateBackgroundSubAgentStep],
+    }, [persistBackgroundSubAgentOutcome, updateExpertTeamParentStep],
   );
 
   useEffect(() => {
@@ -834,6 +876,8 @@ export function useChatRuntime({
           title: "Sub Agent",
           detail: next.report ? `${next.task.slice(0, 64)} · ${next.report.length} 字符` : `${next.task.slice(0, 64)} · ${next.error ?? next.status}`,
           icon: "UserCog",
+          ...(next.expertTeamId ? { expertTeamId: next.expertTeamId } : {}),
+          ...(next.expertTeamName ? { expertTeamName: next.expertTeamName } : {}),
           dispatchId: next.runId,
           backgroundRunId: next.runId,
           status: next.status === "completed" ? "completed" : next.status === "running" ? "running" : "interrupted",
@@ -846,7 +890,7 @@ export function useChatRuntime({
       }
     }));
     return () => { cancelled = true; };
-  }, [activeChatId, persistBackgroundSubAgentOutcome, setSessionLoading, updateBackgroundSubAgentStep]);
+  }, [activeChatId, persistBackgroundSubAgentOutcome, setSessionLoading, updateExpertTeamParentStep]);
 
   /** 流式推理增量合入时间线：最后一段是 reasoning 则追加文本（逐字上屏），否则新开一段 reasoning 步骤。
    *  与 appendLastProjectStep 配合，保证流式期间「思考 → 工具 → 思考」在时间线里实时可见。 */
@@ -1405,7 +1449,7 @@ export function useChatRuntime({
         const runTools = [...buildChatTools(executionProject), ...listActiveMcpTools(executionProject?.allowedConnectorIds)];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(sessionId, runId, abortController, step)) {
-            updateBackgroundSubAgentStep(sessionId, step);
+            updateExpertTeamParentStep(sessionId, step);
             return;
           }
           // 实时上屏：每完成一个工具调用立刻把步骤追加到最后一条消息的思考块
@@ -1621,7 +1665,7 @@ export function useChatRuntime({
       resolvePetThoughtTitle,
       resolveProjectSystemPrompt,
       setConversationMessagesForSession,
-      updateBackgroundSubAgentStep,
+      updateExpertTeamParentStep,
       setLastProjectContent,
       setLastProjectReasoning,
       startSessionRun,
@@ -2008,7 +2052,7 @@ export function useChatRuntime({
         ];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(session.id, runId, abortController, step)) {
-            updateBackgroundSubAgentStep(session.id, step);
+            updateExpertTeamParentStep(session.id, step);
             return;
           }
           appendLastProjectStep(session.id, step);
@@ -2537,7 +2581,7 @@ export function useChatRuntime({
         const runTools = [...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(sessionId, runId, abortController, step)) {
-            updateBackgroundSubAgentStep(sessionId, step);
+            updateExpertTeamParentStep(sessionId, step);
             return;
           }
           appendLastProjectStep(sessionId, step);
@@ -2959,12 +3003,14 @@ export function useChatRuntime({
         void cancelAgentHostTurn(activeChatId, "已从子 Agent 会话停止").then((cancelled) => {
           if (!cancelled) return;
           transitionBackgroundSubAgent(backgroundRun.runId, "interrupted", { error: "已从子 Agent 会话停止" });
-          updateBackgroundSubAgentStep(backgroundRun.parentSessionId, {
+          updateExpertTeamParentStep(backgroundRun.parentSessionId, {
             type: "action",
             label: "后台子 Agent 已中断",
             title: "Sub Agent",
             detail: backgroundRun.task.slice(0, 80),
             icon: "UserCog",
+            ...(backgroundRun.expertTeamId ? { expertTeamId: backgroundRun.expertTeamId } : {}),
+            ...(backgroundRun.expertTeamName ? { expertTeamName: backgroundRun.expertTeamName } : {}),
             dispatchId: backgroundRun.runId,
             backgroundRunId: backgroundRun.runId,
             status: "interrupted",
@@ -2986,7 +3032,7 @@ export function useChatRuntime({
     // 时间线不再无限转圈（渲染为「已中断」），该状态随消息持久化。
     setConversationMessagesForSession(activeChatId, (prev) => settleInterruptedSteps(stripPendingPlaceholder(prev)));
     setSessionLoading(activeChatId, false);
-  }, [activeChatId, setConversationMessagesForSession, setError, setSessionLoading, updateBackgroundSubAgentStep]);
+  }, [activeChatId, setConversationMessagesForSession, setError, setSessionLoading]);
 
   const handleEditUserMessage = useCallback(
     (messageIndex: number) => {

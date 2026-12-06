@@ -149,10 +149,18 @@ export function ExecutionTimeline({
               )
             : []),
         ];
+  const visibleItems = items.filter((step, index) => {
+    if (step.type !== "action" || !step.expertTeamId || !step.backgroundRunId) return true;
+    return !items.some((candidate, candidateIndex) =>
+      candidateIndex < index
+      && candidate.type === "action"
+      && candidate.expertTeamId === step.expertTeamId
+      && Boolean(candidate.backgroundRunId));
+  });
 
   return (
     <div className="exec-timeline">
-      {items.map((step, index) => {
+      {visibleItems.map((step, index) => {
         if (step.type === "model_retry" && (mode === "all" || mode === "execution")) {
           const pending = step.phase === "scheduled" || step.phase === "started";
           const waitSeconds = Math.max(1, Math.ceil(step.delayMs / 1000));
@@ -285,6 +293,7 @@ export function ExecutionTimeline({
               dispatchStatus={step.status}
               teamReport={step.teamReport}
               backgroundRunId={step.backgroundRunId}
+              expertTeamId={step.expertTeamId}
               getProjectLabel={getProjectLabel}
               onOpenBackgroundSession={onOpenBackgroundSession}
             />
@@ -371,6 +380,7 @@ function ActionStep({
   subSteps,
   dispatchStatus,
   teamReport,
+  expertTeamId,
   backgroundRunId,
   getProjectLabel,
   onOpenBackgroundSession,
@@ -410,10 +420,12 @@ function ActionStep({
     }>;
   };
   backgroundRunId?: string;
+  /** 同团父卡片在 ActionStep 内默认展开成员子卡。 */
+  expertTeamId?: string;
   getProjectLabel?: (projectId: string) => string | undefined;
   onOpenBackgroundSession?: (runId: string) => void;
 }) {
-  const [subOpen, setSubOpen] = useState(false);
+  const [subOpen, setSubOpen] = useState(Boolean(expertTeamId));
   const [detailsOpen, setDetailsOpen] = useState(false);
   const fileName = file ? file.path.split(/[\\/]/).pop() || file.path : "";
   // 有 result 但 status 字段仍为 running/interrupted（race 兜底）：按完成态渲染，不显示「已中断」。
