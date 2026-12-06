@@ -106,6 +106,7 @@ export function ExecutionTimeline({
   mode = "all",
   onOpenFileLocation,
   onOpenBackgroundSession,
+  getProjectLabel,
 }: {
   steps?: ChatStep[];
   legacyReasoning?: string;
@@ -121,6 +122,8 @@ export function ExecutionTimeline({
   /** 点击 /search_files 命中行回调：参数为匹配路径（相对工作区或绝对路径）与行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
   onOpenBackgroundSession?: (runId: string) => void;
+  /** Resolves a persisted project id into its current title; missing ids fall back in details. */
+  getProjectLabel?: (projectId: string) => string | undefined;
 }) {
   const items: ChatStep[] =
     steps && steps.length > 0
@@ -282,6 +285,7 @@ export function ExecutionTimeline({
               dispatchStatus={step.status}
               teamReport={step.teamReport}
               backgroundRunId={step.backgroundRunId}
+              getProjectLabel={getProjectLabel}
               onOpenBackgroundSession={onOpenBackgroundSession}
             />
           );
@@ -368,6 +372,7 @@ function ActionStep({
   dispatchStatus,
   teamReport,
   backgroundRunId,
+  getProjectLabel,
   onOpenBackgroundSession,
 }: {
   icon: LucideIcon;
@@ -405,6 +410,7 @@ function ActionStep({
     }>;
   };
   backgroundRunId?: string;
+  getProjectLabel?: (projectId: string) => string | undefined;
   onOpenBackgroundSession?: (runId: string) => void;
 }) {
   const [subOpen, setSubOpen] = useState(false);
@@ -515,7 +521,7 @@ function ActionStep({
             )}
           </div>
         ) : null}
-        {backgroundRunId && detailsOpen ? <BackgroundRunDetails runId={backgroundRunId} /> : null}
+        {backgroundRunId && detailsOpen ? <BackgroundRunDetails runId={backgroundRunId} getProjectLabel={getProjectLabel} /> : null}
         {searchMatches && searchMatches.length > 0 ? (
           <div className="exec-search-matches">
             {searchMatches.map((match, matchIndex) => (

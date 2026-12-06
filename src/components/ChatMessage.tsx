@@ -106,6 +106,7 @@ interface ChatMessageProps {
   /** 点击消息中的文件附件：在右侧产物面板打开该文件 */
   onOpenAttachment?: (path: string) => void;
   onOpenBackgroundSession?: (runId: string) => void;
+  getProjectLabel?: (projectId: string) => string | undefined;
 }
 
 export default function ChatMessage({
@@ -123,6 +124,7 @@ export default function ChatMessage({
   onOpenFileLocation,
   onOpenAttachment,
   onOpenBackgroundSession,
+  getProjectLabel,
 }: ChatMessageProps) {
   // 工具结果消息已合并到对应 assistant 的 toolCallResults，不单独渲染
   if (message.role === "tool") return null;
@@ -523,6 +525,7 @@ export default function ChatMessage({
             turnDurationMs={message.turnUsage?.turnDurationMs ?? message.turnUsage?.modelDurationMs}
             onOpenFileLocation={onOpenFileLocation}
             onOpenBackgroundSession={onOpenBackgroundSession}
+            getProjectLabel={getProjectLabel}
           />
           <div className={isStreaming && visibleProjectContent.trim() ? "cursor-blink" : ""}>
             {renderMarkdown(visibleProjectContent)}
@@ -707,6 +710,7 @@ function ProcessBlock({
   forceExpandSignal,
   onOpenFileLocation,
   onOpenBackgroundSession,
+  getProjectLabel,
 }: {
   reasoning?: string;
   toolCallResults?: ChatToolCallResult[];
@@ -719,6 +723,7 @@ function ProcessBlock({
   /** 点击 /search_files 命中行：在产物面板打开文件并定位行号 */
   onOpenFileLocation?: (path: string, line: number) => void;
   onOpenBackgroundSession?: (runId: string) => void;
+  getProjectLabel?: (projectId: string) => string | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   /** 用户手动切换过后，本轮结束时不自动覆盖其选择。 */
@@ -848,6 +853,7 @@ function ProcessBlock({
               isStreaming={isStreaming}
               onOpenFileLocation={onOpenFileLocation}
               onOpenBackgroundSession={onOpenBackgroundSession}
+              getProjectLabel={getProjectLabel}
             />
           )}
         </div>

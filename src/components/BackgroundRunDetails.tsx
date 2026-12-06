@@ -36,7 +36,10 @@ function statusIcon(status: BackgroundRunDetailStatus) {
   return CircleDashed;
 }
 
-export default function BackgroundRunDetails({ runId }: { runId: string }) {
+export default function BackgroundRunDetails({ runId, getProjectLabel }: {
+  runId: string;
+  getProjectLabel?: (projectId: string) => string | undefined;
+}) {
   const [detail, setDetail] = useState<BackgroundRunDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,6 +122,10 @@ export default function BackgroundRunDetails({ runId }: { runId: string }) {
     );
   }
   if (!detail) return null;
+  const projectRecord = readBackgroundSubAgent(runId);
+  const projectLabel = projectRecord?.projectId
+    ? getProjectLabel?.(projectRecord.projectId) ?? detail.projectLabel
+    : detail.projectLabel;
   const StatusIcon = statusIcon(detail.status);
   return (
     <div className="background-run-details" aria-label="后台运行详情">
@@ -139,7 +146,7 @@ export default function BackgroundRunDetails({ runId }: { runId: string }) {
         <span>{detail.toolCalls} 次工具 · {detail.toolResults} 个结果</span>
         {detail.expertLabel ? <span>专家 {detail.expertLabel}</span> : null}
         {detail.expertTeamLabel ? <span>专家团 {detail.expertTeamLabel}</span> : null}
-        {detail.projectLabel ? <span>项目 {detail.projectLabel}</span> : null}
+        {projectLabel ? <span>项目 {projectLabel}</span> : null}
         {detail.modelRetries > 0 ? (
           <span>模型重试 {detail.modelRetries} 次{detail.failedModelRetries > 0 ? ` · ${detail.failedModelRetries} 次失败` : ""}</span>
         ) : null}

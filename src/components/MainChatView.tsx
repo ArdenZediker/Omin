@@ -318,6 +318,7 @@ type MainChatViewProps = {
   onUnbindSessionExpert?: () => void;
   onOpenKnowledge: () => void;
   onOpenBackgroundSession?: (runId: string) => void;
+  getProjectLabel?: (projectId: string) => string | undefined;
   onOpenScheduledTasks: () => void;
   scheduledTasks?: ScheduledTaskRecord[];
   scheduledRunHistory?: ScheduleHistoryEntry[];
@@ -399,6 +400,7 @@ export default function MainChatView({
   onJumpToChat,
   onOpenKnowledge,
   onOpenBackgroundSession,
+  getProjectLabel,
   onOpenScheduledTasks,
   scheduledTasks = [],
   scheduledRunHistory = [],
@@ -2741,6 +2743,7 @@ export default function MainChatView({
                         }}
                         onOpenFileLocation={handleOpenFileLocation}
                         onOpenBackgroundSession={onOpenBackgroundSession}
+                        getProjectLabel={getProjectLabel}
                         onOpenAttachment={handleOpenAttachment}
                       />
                     );

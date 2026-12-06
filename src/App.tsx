@@ -1150,6 +1150,7 @@ function MainApp() {
             const run = readBackgroundSubAgent(runId);
             if (run) handleSelectChat(run.childSessionId);
           }}
+          getProjectLabel={(projectId) => getProjectById(projectId)?.title}
           onOpenScheduledTasks={() => setView("scheduled-tasks")}
           scheduledTasks={scheduledTasks}
           scheduledRunHistory={Object.values(scheduledReminderState.history)}
