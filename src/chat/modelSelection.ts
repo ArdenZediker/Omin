@@ -1,4 +1,5 @@
 import type { ModelConfig } from "../adapters/types";
+import { ScheduledTaskSetupError } from "./scheduledTaskResources";
 
 export function resolveAvailableModelId(
   candidateModelId: string | null | undefined,
@@ -56,5 +57,5 @@ export function resolveScheduledTaskModelId(
   const normalized = scheduledModelId?.trim() ?? "";
   if (!normalized) return null;
   if (availableModels.some((model) => model.id === normalized)) return normalized;
-  throw new Error(`定时任务绑定的模型「${normalized}」当前不可用，请在任务编辑页选择可用模型后重试。`);
+  throw new ScheduledTaskSetupError(`定时任务绑定的模型「${normalized}」当前不可用，请在任务编辑页选择可用模型后重试。`);
 }

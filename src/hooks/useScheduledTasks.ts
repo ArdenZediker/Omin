@@ -12,6 +12,7 @@ import type { ScheduledTaskRecord } from "../chat/types";
 import type { ChatImage } from "../adapters/types";
 import { findLatestScheduleOccurrence } from "../chat/scheduledTaskCron";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
+import { ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
 import { scheduleHistoryStore, scheduleStateStore,
   type ScheduleDeliveryRecord, type ScheduleDeliveryStatus, type ScheduleHistoryEntry, type ScheduleRecoveryAudit, type ScheduleStateStore } from "./scheduledTaskState";
 
@@ -424,7 +425,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           setDeliveries((old) => ({ ...old, [record.taskId]: record }));
         }
         let summary: string | undefined;
-        let status: "delivered" | "unknown" = "unknown";
+        let status: Exclude<ScheduleDeliveryStatus, "claimed"> = "unknown";
         let message: string | undefined;
         if (!canDispatch()) {
           if (record.hostReserved) return;
@@ -480,7 +481,13 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
               report({ taskId: task.id, code: "unavailable", slotKey: record.slotKey, message: errorText(error) });
               return;
             }
-            message = `提醒投递未确认：${errorText(error)}；不会自动重复，可手动再提醒。`;
+            if (error instanceof ScheduledTaskSetupError) {
+              status = "failed";
+              message = error.message;
+              report({ taskId: task.id, code: "unavailable", slotKey: record.slotKey, message });
+            } else {
+              message = `提醒投递未确认：${errorText(error)}；不会自动重复，可手动再提醒。`;
+            }
           }
         }
         try {

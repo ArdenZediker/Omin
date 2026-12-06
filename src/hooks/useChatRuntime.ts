@@ -21,6 +21,8 @@ import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, listBackgroundSubAgents, readBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
+import { resolveScheduledTaskResources, ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
+import { assembleSkillCatalog } from "../chat/skillCatalog";
 import { settleInterruptedSteps } from "../chat/stepSettlement";
 import { createTurnUsage } from "../chat/turnUsage";
 import { executeLocalTool } from "../chat/localTools";
@@ -36,7 +38,7 @@ import { promoteDraftPermissionMode } from "../chat/permissionMode";
 import { CLARIFICATION_TOOL, clarificationStore, createClarificationHandler } from "../chat/clarification";
 import { CLARIFICATION_TOOL_NAME } from "../chat/clarificationProtocol";
 import { appendArtifact, notifyArtifactsChanged, NO_PROJECT_ARTIFACT_KEY, type Artifact } from "../chat/artifacts";
-import { executeMcpToolCall, listActiveMcpTools } from "../plugins/mcp";
+import { executeMcpToolCall, isConnectorTrusted, listActiveMcpTools, listConnectedMcpServers } from "../plugins/mcp";
 import type { TaskExecutionResult, TaskRuntimeState } from "../chat/taskTypes";
 import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession, ScheduledTaskRecord } from "../chat/types";
 import type { ProjectMemoryRecord, SessionSummaryRecord } from "../chat/types";
@@ -1869,16 +1871,18 @@ export function useChatRuntime({
       const targetProjectId = options?.projectId !== undefined ? options.projectId : session.projectId;
       const targetProject = targetProjectId ? getProjectById(targetProjectId) : null;
       if (options?.scheduledTaskRun && options.projectId && session.projectId !== options.projectId) {
-        throw new Error("定时任务运行会话所属项目与任务配置不一致，已停止执行。");
+        throw new ScheduledTaskSetupError("定时任务运行会话所属项目与任务配置不一致，已停止执行。");
       }
       if (options?.scheduledTaskRun && targetProjectId && !targetProject) {
-        throw new Error(`定时任务绑定的项目「${targetProjectId}」已不存在，请恢复该项目或在可用项目下新建任务。`);
+        throw new ScheduledTaskSetupError(`定时任务绑定的项目「${targetProjectId}」已不存在，请恢复该项目或在可用项目下新建任务。`);
       }
       const projectSystemPrompt = resolveProjectSystemPrompt(targetProject);
-      const selectedExpertId = options?.expertId?.trim() || session.expertBinding?.id || null;
+      const selectedExpertId = resolveScheduledTaskResources(options ?? {}, {
+        sessionExpertId: session.expertBinding?.id,
+      }).expertId;
       const selectedExpertManifest = selectedExpertId ? resolveExpertForSubAgent(selectedExpertId) : null;
       if (selectedExpertId && !selectedExpertManifest) {
-        throw new Error(`定时任务绑定的专家「${options?.expertName || session.expertBinding?.name || selectedExpertId}」不存在或未启用`);
+        throw new ScheduledTaskSetupError(`定时任务绑定的专家「${options?.expertName || session.expertBinding?.name || selectedExpertId}」不存在或未启用`);
       }
       const activeExpert = selectedExpertManifest
         ? {
@@ -1887,11 +1891,32 @@ export function useChatRuntime({
             ...pluginRegistry.getExpertCapabilities(selectedExpertManifest.id) ?? {},
           }
         : null;
+      const resources = resolveScheduledTaskResources(options ?? {}, {
+        project: targetProject,
+        expertSkillIds: activeExpert?.defaultSkillIds,
+        scheduled: options?.scheduledTaskRun,
+      });
       const selectedKnowledgeCollectionId = options?.knowledgeCollectionId?.trim() || null;
-      const enabledSkillIds = options?.scheduledTaskRun || options?.skillIds !== undefined
-        ? [...new Set([...(options.skillIds ?? []), ...(activeExpert?.defaultSkillIds ?? [])])]
-        : activeExpert?.defaultSkillIds;
-      const selectedConnectorIds = options?.connectorIds;
+      const { skillIds: enabledSkillIds, connectorIds: selectedConnectorIds } = resources;
+      if (options?.scheduledTaskRun && enabledSkillIds?.length) {
+        const catalog = assembleSkillCatalog({ project: targetProject, expertSkillIds: enabledSkillIds });
+        const usable = new Set([...catalog.modelEntries, ...catalog.userEntries].map((skill) => skill.id));
+        const unavailable = enabledSkillIds.filter((id) => !usable.has(id));
+        if (unavailable.length) throw new ScheduledTaskSetupError(`定时任务选择的技能不可用：${unavailable.join("、")}。请检查任务和项目的技能设置。`);
+      }
+      if (options?.scheduledTaskRun && selectedConnectorIds?.length) {
+        const connected = new Set(listConnectedMcpServers().map((server) => server.connectorId));
+        const connectors = pluginRegistry.listEnabledConnectors();
+        const allowedProjectConnectors = targetProject?.allowedConnectorIds ?? [];
+        const unavailable = selectedConnectorIds.filter((id) => {
+          const manifest = connectors.find((connector) => connector.id === id);
+          const outsideProject = allowedProjectConnectors.length > 0 && !allowedProjectConnectors.includes(id);
+          return !manifest || !isConnectorTrusted(manifest) || !connected.has(id) || outsideProject;
+        });
+        if (unavailable.length) {
+          throw new ScheduledTaskSetupError(`定时任务选择的连接器不可用或不在项目授权范围内：${unavailable.join("、")}。请检查连接器和项目设置。`);
+        }
+      }
       const systemPrompt = [
         activeExpert?.templatePrompt,
         activeExpert?.instruction && !projectSystemPrompt?.includes(activeExpert.instruction) ? activeExpert.instruction : undefined,
@@ -1926,7 +1951,9 @@ export function useChatRuntime({
           availableModels,
         });
       if (!resolvedModelId) {
-        throw new Error("请先在设置中配置一个可用模型");
+        throw new ScheduledTaskSetupError(options?.scheduledTaskRun
+          ? "定时任务无法启动：请先在设置中配置一个可用模型。"
+          : "请先在设置中配置一个可用模型");
       }
 
       const abortController = new AbortController();
@@ -2026,9 +2053,10 @@ export function useChatRuntime({
           },
           signal: abortController.signal,
           systemPrompt,
-          knowledgeCollectionId: selectedKnowledgeCollectionId ?? targetProject?.knowledgeCollectionId ?? null,
-          selectedKnowledgeCollection: selectedKnowledgeCollectionId && options?.knowledgeCollectionName
-            ? { id: selectedKnowledgeCollectionId, name: options.knowledgeCollectionName }
+          project: targetProject,
+          knowledgeCollectionId: resources.knowledgeCollectionId,
+          selectedKnowledgeCollection: selectedKnowledgeCollectionId
+            ? { id: selectedKnowledgeCollectionId, name: options?.knowledgeCollectionName || selectedKnowledgeCollectionId }
             : undefined,
           selectedExpert: activeExpert ? { id: activeExpert.id, name: activeExpert.name } : undefined,
           hiddenContext: [
@@ -2054,7 +2082,12 @@ export function useChatRuntime({
             updateReasoningPreview();
           },
           onToolStep: handleToolStep,
-          executeTool: (command) => executeTool(command, enabledSkillIds, toolScope),
+          executeTool: (command) => {
+            if (options?.scheduledTaskRun && command.command === "/save_scheduled_task") {
+              throw new Error("定时任务执行期间不能创建或修改定时任务。");
+            }
+            return executeTool(command, enabledSkillIds, toolScope);
+          },
           tools: [...runTools, ...(builtin.planMode ? [PLAN_APPROVAL_TOOL] : [])],
           executeToolCall: (toolCall, callSignal) => executeRunToolCall(toolCall, turnSubAgentContext, callSignal),
           enabledSkillIds,
@@ -2155,6 +2188,9 @@ export function useChatRuntime({
         finishTaskResult(applyProjectReplyToTaskResult(taskResult, projectReply), session.id, conversationMessages);
         return projectReply;
       } catch (replyError) {
+        if (options?.scheduledTaskRun && replyError instanceof ScheduledTaskSetupError) {
+          throw replyError;
+        }
         // 同主发送流程：不能用 isCurrentSessionRun 守卫——abort 后它恒为 false，
         // 会让下面的清理与超时提示分支永远不可达。
         if (sessionRunIdsRef.current.get(session.id) !== runId) {
