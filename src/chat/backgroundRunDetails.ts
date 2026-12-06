@@ -24,6 +24,8 @@ export type BackgroundRunDetail = {
   pendingToolCalls: number;
   unknownToolOutcomes: number;
   toolNames: string[];
+  /** Unique loaded/invoked/failed skill ids from durable tool results. */
+  skillIds: string[];
   expertLabel?: string;
   expertTeamLabel?: string;
   /** Team ledger projected from sibling dispatches in the same parent session. */
@@ -201,6 +203,9 @@ export function projectBackgroundRunDetail(
   const callIds = new Set(calls.flatMap((event) => event.type === "tool/call" ? [event.payload.call.id] : []));
   const resultIds = new Set(results.flatMap((event) => event.type === "tool/result" ? [event.payload.callId] : []));
   const toolNames = [...new Set(calls.flatMap((event) => event.type === "tool/call" ? [event.payload.call.name] : []))];
+  const skillIds = [...new Set(results.flatMap((event) =>
+    event.type === "tool/result" && event.payload.skillUsage ? [event.payload.skillUsage.skillId] : [],
+  ))].filter((skillId) => skillId && skillId !== "(empty)");
   const usage = emptyUsage();
   let assistantMessages = 0;
   let usageExact = true;
@@ -249,6 +254,7 @@ export function projectBackgroundRunDetail(
     pendingToolCalls: [...callIds].filter((id) => !resultIds.has(id)).length,
     unknownToolOutcomes: results.filter((event) => event.type === "tool/result" && event.payload.recovery === "unknown-outcome").length,
     toolNames,
+    skillIds,
     ...(record.expertName ? { expertLabel: record.expertName } : {}),
     ...(record.expertTeamName ? { expertTeamLabel: record.expertTeamName } : {}),
     ...(hostProjectLabel ? { projectLabel: hostProjectLabel } : {}),
@@ -289,6 +295,7 @@ function emptyDetail(
     pendingToolCalls: 0,
     unknownToolOutcomes: 0,
     toolNames: [],
+    skillIds: [],
     ...(record.expertName ? { expertLabel: record.expertName } : {}),
     ...(record.expertTeamName ? { expertTeamLabel: record.expertTeamName } : {}),
     ...(projectLabel ? { projectLabel } : {}),

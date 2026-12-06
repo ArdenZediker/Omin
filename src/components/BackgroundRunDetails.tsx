@@ -192,6 +192,11 @@ export default function BackgroundRunDetails({ runId, getProjectLabel }: {
           工具：{detail.toolNames.slice(0, 4).join("、")}{detail.toolNames.length > 4 ? ` 等 ${detail.toolNames.length} 项` : ""}
         </div>
       ) : null}
+      {detail.skillIds.length > 0 ? (
+        <div className="background-run-details__tools" title={detail.skillIds.join("、")}>
+          技能：{detail.skillIds.slice(0, 4).join("、")}{detail.skillIds.length > 4 ? ` 等 ${detail.skillIds.length} 项` : ""}
+        </div>
+      ) : null}
       {detail.recoveryCredentials ? (
         <div className="background-run-details__recovery">
           已安全恢复：执行凭据 {detail.recoveryCredentials.provider} · {detail.recoveryCredentials.model}，第 {detail.recoveryCredentials.attempt} 次恢复。

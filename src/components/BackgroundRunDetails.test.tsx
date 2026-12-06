@@ -52,6 +52,20 @@ describe("BackgroundRunDetails", () => {
           seq: 3, sessionId: "child", type: "turn/completed", at: 2_000,
           payload: { turn: 1, reason: { kind: "completed" } },
         },
+        {
+          seq: 4, sessionId: "child", type: "tool/result", at: 2_100,
+          payload: {
+            turn: 1, step: 1, callId: "skill-1", name: "use_skill", isError: false,
+            skillUsage: {
+              skillId: "report", state: "loaded-by-model", version: "v1",
+              contentHash: "evidence-hash", failureReason: undefined,
+            },
+            message: {
+              id: "tool-result-1", role: "tool", createdAt: 2_100,
+              content: [{ type: "text", text: "skill body" }],
+            },
+          },
+        },
       ],
       running: false,
     });
@@ -75,5 +89,13 @@ describe("BackgroundRunDetails", () => {
     const badge = await screen.findByText(/已安全恢复：执行凭据 mock · mock-model，第 3 次恢复/);
     expect(badge).toBeTruthy();
     expect(document.body.textContent).not.toContain("secret");
+  });
+
+  it("renders durable skill evidence without revealing evidence hashes", async () => {
+    render(<BackgroundRunDetails runId="run-1" />);
+    const skills = await screen.findByText(/^技能：report$/);
+    expect(skills).toBeTruthy();
+    expect(document.body.textContent).not.toContain("evidence-hash");
+    expect(document.body.textContent).not.toContain("skill body");
   });
 });
