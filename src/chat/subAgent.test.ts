@@ -414,6 +414,38 @@ describe("runSubAgent", () => {
     expect(teamSteps.every((step) => step.expertTeamName === "评审团")).toBe(true);
   });
 
+  it("后台 wait 操作透传 runId、timeout 和取消信号", async () => {
+    const manageBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["manageBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.action).toBe("wait");
+      expect(options.runId).toBe("run-1");
+      expect(options.timeoutMs).toBe(45_000);
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      return "run-1 | completed | 报告";
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({ action: "wait", runId: "run-1", timeoutMs: 45_000 }),
+      context: makeContext({ manageBackgroundSubAgent, signal: new AbortController().signal }),
+    });
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("run-1 | completed");
+  });
+
+  it("后台 wait 超时上限收敛到 120 秒", async () => {
+    const manageBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["manageBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.timeoutMs).toBe(120_000);
+      return "run-1 | running";
+    });
+    await runSubAgent({
+      args: JSON.stringify({ action: "wait", runId: "run-1", timeoutMs: 500_000 }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+    expect(manageBackgroundSubAgent).toHaveBeenCalledOnce();
+  });
+
   it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
     const startBackgroundSubAgent = vi.fn(async (
       options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],

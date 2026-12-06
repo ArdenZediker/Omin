@@ -235,6 +235,8 @@ export function useChatRuntime({
   const currentTaskIdRef = useRef<Map<string, string>>(new Map());
   const workspaceWriteQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const workspaceWriteOwnerRef = useRef<Map<string, string>>(new Map());
+  /** Latest turn's run signal; background wait uses it only when no per-call signal is available. */
+  const contextSignalRef = useRef<AbortSignal | undefined>(undefined);
   /** 子 Agent 调度上下文：每轮任务开始时注入（模型/项目/信号/工具/执行器/步骤回调），
    *  executeToolCall 拦截 `agent` 调用时读取；运行结束在 finishSessionRun 中清除。 */
   const subAgentContextRef = useRef<SubAgentRunContext | null>(null);
@@ -782,6 +784,55 @@ export function useChatRuntime({
         throw new Error("找不到当前会话拥有的后台子 Agent runId");
       }
       const isActive = record.status === "queued" || record.status === "running";
+      const terminal: ReadonlySet<string> = new Set([
+        "completed", "failed", "interrupted", "outcome_unknown",
+      ]);
+      const reconcile = async () => {
+        const hostStatus = isActive && !abortControllersRef.current.has(record.childSessionId)
+          ? await getAgentHostTurnStatus(record.childSessionId)
+          : { running: true };
+        if (!hostStatus && (record.status === "queued" || record.status === "running")) {
+          const message = "Agent Host 中没有该子会话的运行映射，执行结果需要核对；系统不会自动重跑。";
+          transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
+          persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
+        } else if (hostStatus && !hostStatus.running && (record.status === "queued" || record.status === "running")) {
+          const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
+          if (outcome) {
+            transitionBackgroundSubAgent(record.runId, outcome.status, {
+              ...(outcome.report ? { report: outcome.report } : {}),
+              ...(outcome.error ? { error: outcome.error } : {}),
+            });
+            persistBackgroundSubAgentOutcome(record.childSessionId, record.task, outcome.report ?? outcome.error ?? "后台子 Agent 已结束。");
+          } else {
+            const message = "Agent Host 当前没有该子会话的持久事件记录，执行结果需要核对；系统不会自动重跑。";
+            transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
+            persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
+          }
+        }
+      };
+      const summarizeRun = (latest: ReturnType<typeof readBackgroundSubAgent>) => {
+        const current = latest ?? record;
+        return `${current.runId} | ${current.status} | ${current.task}${current.report ? `\n\n${current.report}` : ""}${current.error ? `\n\n${current.error}` : ""}`;
+      };
+      if (request.action === "wait") {
+        if (!isActive) {
+          await reconcile();
+          return summarizeRun(readBackgroundSubAgent(record.runId) ?? record);
+        }
+        const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? 30_000, 120_000));
+        const deadline = Date.now() + timeoutMs;
+        const poll = request.signal ?? contextSignalRef.current;
+        while (Date.now() < deadline) {
+          const current = readBackgroundSubAgent(record.runId);
+          if (current && terminal.has(current.status)) return summarizeRun(current);
+          if (poll?.aborted) throw new Error("等待后台子 Agent 已取消");
+          await new Promise((resolve) => setTimeout(resolve, Math.min(500, Math.max(1, deadline - Date.now()))));
+        }
+        await reconcile();
+        const latest = readBackgroundSubAgent(record.runId) ?? record;
+        if (terminal.has(latest.status)) return summarizeRun(latest);
+        return `${latest.runId} | wait-timeout | ${latest.task}\n\n等待 ${timeoutMs}ms 后仍在运行；请稍后用 status 查询，不要自动重跑。`;
+      }
       if (!isActive && (request.action === "interrupt" || request.action === "message")) {
         throw new Error("该后台子 Agent 已结束，请使用 status 查看结果。");
       }
@@ -813,29 +864,9 @@ export function useChatRuntime({
         });
         return `已将补充指令发送给后台子 Agent ${record.runId}。`;
       }
-      const hostStatus = isActive && !abortControllersRef.current.has(record.childSessionId)
-        ? await getAgentHostTurnStatus(record.childSessionId)
-        : { running: true };
-      if (!hostStatus && (record.status === "queued" || record.status === "running")) {
-        const message = "Agent Host 中没有该子会话的运行映射，执行结果需要核对；系统不会自动重跑。";
-        transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
-        persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
-      } else if (hostStatus && !hostStatus.running && (record.status === "queued" || record.status === "running")) {
-        const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
-        if (outcome) {
-          transitionBackgroundSubAgent(record.runId, outcome.status, {
-            ...(outcome.report ? { report: outcome.report } : {}),
-            ...(outcome.error ? { error: outcome.error } : {}),
-          });
-          persistBackgroundSubAgentOutcome(record.childSessionId, record.task, outcome.report ?? outcome.error ?? "后台子 Agent 已结束。");
-        } else {
-          const message = "Agent Host 当前没有该子会话的持久事件记录，执行结果需要核对；系统不会自动重跑。";
-          transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
-          persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
-        }
-      }
+      await reconcile();
       const latest = readBackgroundSubAgent(record.runId) ?? record;
-      return `${latest.runId} | ${latest.status} | ${latest.task}${latest.report ? `\n\n${latest.report}` : ""}${latest.error ? `\n\n${latest.error}` : ""}`;
+      return summarizeRun(latest);
     }, [persistBackgroundSubAgentOutcome, updateExpertTeamParentStep],
   );
 
@@ -1456,6 +1487,7 @@ export function useChatRuntime({
           appendLastProjectStep(sessionId, step);
         };
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
+        contextSignalRef.current = abortController.signal;
         subAgentContextRef.current = {
           model: executionModel,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
@@ -1473,6 +1505,7 @@ export function useChatRuntime({
         turnSubAgentContext.executeToolCall = (toolCall, callSignal) =>
           executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope, callSignal);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
+        turnSubAgentContext.signal = abortController.signal;
         if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => sessionId,
@@ -2064,6 +2097,7 @@ export function useChatRuntime({
           }
           return makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, enabledSkillIds, context, selectedConnectorIds, toolScope)(toolCall, callSignal);
         };
+        contextSignalRef.current = abortController.signal;
         subAgentContextRef.current = {
           model: resolvedModelId,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
@@ -2080,6 +2114,7 @@ export function useChatRuntime({
         const turnSubAgentContext = subAgentContextRef.current;
         turnSubAgentContext.executeToolCall = (toolCall) => executeRunToolCall(toolCall, turnSubAgentContext);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => session.id);
+        turnSubAgentContext.signal = abortController.signal;
         if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => session.id,
@@ -2587,6 +2622,7 @@ export function useChatRuntime({
           appendLastProjectStep(sessionId, step);
         };
         const subAgentSettings = loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS);
+        contextSignalRef.current = abortController.signal;
         subAgentContextRef.current = {
           model: executionModel,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
@@ -2623,6 +2659,7 @@ export function useChatRuntime({
           undefined, toolScope,
         );
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
+        turnSubAgentContext.signal = abortController.signal;
         if (ENABLE_AGENT_HOST_TURNS) {
           turnSubAgentContext.startBackgroundSubAgent = createBackgroundSubAgentStarter({
             getParentSessionId: () => sessionId,

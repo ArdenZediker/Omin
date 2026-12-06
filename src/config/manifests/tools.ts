@@ -661,7 +661,8 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "For several INDEPENDENT subtasks, dispatch them in ONE call via the tasks array (max 5) — they run in parallel and you receive one combined report; " +
       "the single-task {task, expertId, tier} form also works. " +
       "For a long generic read-only task, set background:true to start a persistent child session and continue the main conversation immediately; do not use background mode for experts or teams. " +
-      "Manage background work with {action:'list'}, {action:'status',runId}, {action:'message',runId,message}, or {action:'interrupt',runId}; only operate on run ids returned for this parent session. " +
+      "Manage background work with {action:'list'}, {action:'status',runId}, {action:'wait',runId,timeoutMs}, {action:'message',runId,message}, or {action:'interrupt',runId}; " +
+      "wait polls briefly and returns an explicit timeout instead of hanging (timeoutMs defaults to 30000, max 120000). Only operate on run ids returned for this parent session. " +
       "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
       "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
       "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
@@ -670,7 +671,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       properties: {
         action: {
           type: "string",
-          enum: ["list", "status", "message", "interrupt"],
+          enum: ["list", "status", "wait", "message", "interrupt"],
           description: "Background task control operation. When provided, use runId/message instead of task.",
         },
         runId: {
@@ -680,6 +681,10 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         message: {
           type: "string",
           description: "Supplemental instruction for action=message.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Optional wait cap for action=wait (1..120000; default 30000).",
         },
         task: {
           type: "string",

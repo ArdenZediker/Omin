@@ -295,9 +295,12 @@ export type SubAgentRunContext = {
     onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
   }) => Promise<void>;
   manageBackgroundSubAgent?: (options: {
-    action: "list" | "status" | "message" | "interrupt";
+    action: "list" | "status" | "wait" | "message" | "interrupt";
     runId?: string;
     message?: string;
+    timeoutMs?: number;
+    /** Wait cancellation; supplied by the interactive parent context when available. */
+    signal?: AbortSignal;
   }) => Promise<string>;
   /**
    * 全局放宽开关（设置 → 子 Agent 模型 → 允许模型指派任意专家）。
@@ -494,8 +497,8 @@ export async function runSubAgent(options: {
     const value = JSON.parse(args) as Record<string, unknown>;
     if (value && typeof value === "object" && typeof value.action === "string") {
       const action = value.action;
-      if (!["list", "status", "message", "interrupt"].includes(action)) {
-        return { status: "rejected", outputText: "后台任务操作仅支持 list、status、message、interrupt。" };
+      if (!["list", "status", "wait", "message", "interrupt"].includes(action)) {
+        return { status: "rejected", outputText: "后台任务操作仅支持 list、status、wait、message、interrupt。" };
       }
       if (!context.manageBackgroundSubAgent) {
         return { status: "rejected", outputText: "后台子 Agent 控制服务尚未就绪。" };
@@ -508,10 +511,17 @@ export async function runSubAgent(options: {
       if (action === "message" && !message) {
         return { status: "rejected", outputText: "message 操作需要非空 message。" };
       }
+      const timeoutMs = typeof value.timeoutMs === "number"
+        && Number.isFinite(value.timeoutMs)
+        && value.timeoutMs > 0
+        ? Math.min(Math.floor(value.timeoutMs), 120_000)
+        : undefined;
       return { status: "completed", outputText: await context.manageBackgroundSubAgent({
-        action: action as "list" | "status" | "message" | "interrupt",
+        action: action as "list" | "status" | "wait" | "message" | "interrupt",
         ...(runId ? { runId } : {}),
         ...(message ? { message } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
       }) };
     }
   } catch {
