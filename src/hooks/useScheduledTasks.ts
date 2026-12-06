@@ -35,6 +35,7 @@ export type ScheduledReminderActions = {
     scheduledTaskRun?: boolean;
     runId?: string;
     modelId?: string;
+    projectId?: string;
     skillIds?: string[];
     knowledgeCollectionId?: string | null;
     knowledgeCollectionName?: string | null;
@@ -58,6 +59,8 @@ export type ScheduledReminderActions = {
     taskTitle: string;
     scheduledAt: number;
     source: "scheduled" | "manual";
+    projectId?: string;
+    taskSessionId?: string | null;
   }) => string | null;
   openChat?: (focusInput?: boolean) => Promise<void>;
   notify?: (title: string, body: string) => void | Promise<void>;
@@ -108,6 +111,7 @@ function deliveryFor(task: ScheduledTaskRecord, actions: ScheduledReminderAction
       if (actions.runScheduledSessionTurn) {
         return () => actions.runScheduledSessionTurn!(task.sessionId!, task.prompt, {
           ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
+          ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
           ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
           ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
           ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -302,6 +306,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                     resumePromptId: outcome.promptId,
                     taskFingerprint: previous.taskFingerprint,
                     ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
+                    ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
                     ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                     ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                     ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -432,6 +437,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 taskTitle: task.title,
                 scheduledAt: record.scheduledAt,
                 source: "scheduled",
+                ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+                ...(task.sessionId ? { taskSessionId: task.sessionId } : {}),
               });
               if (!runSessionId) throw new Error("运行会话创建失败");
               if (!canDispatch() && record.hostReserved) return;
@@ -448,6 +455,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 runId: record.claimId,
                 taskFingerprint: fingerprint,
                 ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
+                ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -537,6 +545,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             taskTitle: task.title,
             scheduledAt: startedAt,
             source: "manual",
+            ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+            ...(task.sessionId ? { taskSessionId: task.sessionId } : {}),
           });
           if (!runSessionId) throw new Error("运行会话创建失败");
           if (!await recordHistory({ id: manualRunId, taskId, scheduledAt: startedAt, status: "claimed", source: "manual", sessionId: runSessionId })) {
@@ -547,6 +557,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             scheduledTaskRun: true,
             runId: manualRunId,
             ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
+            ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
               ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
               ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
               ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),

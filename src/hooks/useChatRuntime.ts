@@ -1847,6 +1847,7 @@ export function useChatRuntime({
       scheduledTaskRun?: boolean;
       runId?: string;
       modelId?: string;
+      projectId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -1865,7 +1866,14 @@ export function useChatRuntime({
         return;
       }
 
-      const targetProject = session.projectId ? getProjectById(session.projectId) : null;
+      const targetProjectId = options?.projectId !== undefined ? options.projectId : session.projectId;
+      const targetProject = targetProjectId ? getProjectById(targetProjectId) : null;
+      if (options?.scheduledTaskRun && options.projectId && session.projectId !== options.projectId) {
+        throw new Error("定时任务运行会话所属项目与任务配置不一致，已停止执行。");
+      }
+      if (options?.scheduledTaskRun && targetProjectId && !targetProject) {
+        throw new Error(`定时任务绑定的项目「${targetProjectId}」已不存在，请恢复该项目或在可用项目下新建任务。`);
+      }
       const projectSystemPrompt = resolveProjectSystemPrompt(targetProject);
       const selectedExpertId = options?.expertId?.trim() || session.expertBinding?.id || null;
       const selectedExpertManifest = selectedExpertId ? resolveExpertForSubAgent(selectedExpertId) : null;
@@ -1889,7 +1897,7 @@ export function useChatRuntime({
         activeExpert?.instruction && !projectSystemPrompt?.includes(activeExpert.instruction) ? activeExpert.instruction : undefined,
         projectSystemPrompt,
       ].filter(Boolean).join("\n\n") || undefined;
-      if (targetProject) {
+      if (targetProject && !options?.background) {
         setActiveProjectId(targetProject.id);
       }
       if (!options?.background) {
@@ -1925,7 +1933,9 @@ export function useChatRuntime({
       const runId = startSessionRun(session.id, abortController);
       const taskId = generateTaskId();
       currentTaskIdRef.current.set(session.id, taskId);
-      const taskWs = getWorkspacePathForSession(session.id);
+      const taskWs = options?.scheduledTaskRun
+        ? resolveSessionWorkspace({ sessionId, session, sessionProject: targetProject, defaultWorkspacePath })
+        : getWorkspacePathForSession(session.id);
       const builtin = readBuiltinSessionState(session.id);
       const unattended = options?.background || options?.scheduledTaskRun;
       const toolScope: ToolRunScope = {
@@ -2188,6 +2198,7 @@ export function useChatRuntime({
       applyProjectReplyToTaskResult,
       clearPetThoughtSession,
       completePetThought,
+      defaultWorkspacePath,
       executeTool,
       executionModel,
       finishTaskResult,
@@ -2224,6 +2235,7 @@ export function useChatRuntime({
       scheduledTaskRun?: boolean;
       runId?: string;
       modelId?: string;
+      projectId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;

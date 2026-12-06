@@ -19,6 +19,7 @@ export function scheduledTaskFingerprint(task: ScheduledTaskRecord): string {
     task.createdAt,
     // Keep the original fingerprint for already-persisted legacy reservations.
     ...(task.modelId ? [task.modelId] : []),
+    ...(task.projectId ? [["projectId", task.projectId]] : []),
   ]);
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(source)) {

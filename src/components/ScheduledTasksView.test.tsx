@@ -30,7 +30,7 @@ function renderScheduledTasks(props: Partial<ComponentProps<typeof ScheduledTask
 describe("ScheduledTasksView model binding", () => {
   const task: ScheduledTaskRecord = {
     id: "model-task", title: "模型任务", prompt: "汇总日报", cron: "0 9 * * *",
-    target: "session", modelId: "task-model", enabled: true, createdAt: 1, updatedAt: 1,
+    target: "session", modelId: "task-model", projectId: "task-project", enabled: true, createdAt: 1, updatedAt: 1,
   };
 
   function mockModels() {
@@ -46,7 +46,7 @@ describe("ScheduledTasksView model binding", () => {
   it("saves the editor selection and leaves the next draft's default unchanged", () => {
     mockModels();
     const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
-    renderScheduledTasks({ currentModel: "global-model", onTasksChange });
+    renderScheduledTasks({ currentModel: "global-model", currentProjectId: "task-project", onTasksChange });
     fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
     fireEvent.change(screen.getByPlaceholderText("输入任务名称"), { target: { value: "汇总" } });
     fireEvent.change(screen.getByPlaceholderText("添加提示词"), { target: { value: "汇总日报" } });
@@ -55,7 +55,7 @@ describe("ScheduledTasksView model binding", () => {
     fireEvent.click(Array.from(document.querySelectorAll(".model-selector__option")).find((option) => option.textContent?.includes("任务模型"))!);
     fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(onTasksChange).toHaveBeenCalledTimes(1);
-    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "汇总", modelId: "task-model" });
+    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "汇总", modelId: "task-model", projectId: "task-project" });
 
     fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
     expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("主聊天模型");
@@ -69,7 +69,7 @@ describe("ScheduledTasksView model binding", () => {
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
     expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("任务模型");
     fireEvent.click(screen.getByRole("button", { name: "确定" }));
-    expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, modelId: "task-model" });
+    expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, modelId: "task-model", projectId: "task-project" });
   });
 });
 

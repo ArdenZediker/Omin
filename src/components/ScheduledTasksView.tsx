@@ -5,6 +5,7 @@ import {
 import type { ScheduledTaskRecord } from "../chat/types";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import { parseCron } from "../chat/scheduledTaskCron";
+import { DEFAULT_PROJECT_ID } from "../chat/storage";
 import type { ScheduleDeliveryRecord, ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
 import type { ScheduleIssue } from "../hooks/useScheduledTasks";
 import { useDialogFocus } from "../hooks/useDialogFocus";
@@ -35,9 +36,12 @@ type Props = {
   onSettingsOpen: () => void;
   windowControls?: React.ReactNode;
   /** 确认创建后回聊天：新建会话并返回会话 id，供任务投递绑定。 */
-  onCreateChatSession?: (input: { title: string; prompt: string }) => string | null;
+  onCreateChatSession?: (input: { title: string; prompt: string; projectId?: string }) => string | null;
   /** 新任务的初始模型；保存后由任务单独固定。 */
   currentModel?: string | null;
+  /** 新任务绑定的当前项目；编辑任务保留原绑定。 */
+  currentProjectId?: string | null;
+  getSessionProjectId?: (sessionId: string) => string | null;
 };
 
 type Filter = "all" | "enabled" | "paused";
@@ -115,7 +119,7 @@ function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord
 }
 
 export default function ScheduledTasksView({
-  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel,
+  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, currentProjectId, getSessionProjectId,
   onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
   onOpenRunSession,
 }: Props) {
@@ -133,6 +137,7 @@ export default function ScheduledTasksView({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [draftModelId, setDraftModelId] = useState("");
+  const [draftProjectId, setDraftProjectId] = useState<string | undefined>();
   const [interval, setInterval] = useState<ScheduleInterval>("daily");
   /** 每周/每双周选的周几（0=周日）；每月/每年选的几号（1-31）。 */
   const [weekday, setWeekday] = useState<number>(1);
@@ -210,6 +215,7 @@ export default function ScheduledTasksView({
     setEditing(null);
     setDraft(EMPTY_DRAFT);
     setDraftModelId(currentModel ?? "");
+    setDraftProjectId(currentProjectId ?? undefined);
     setError("");
     setCreating(true);
     setCreateMenuOpen(false);
@@ -226,6 +232,7 @@ export default function ScheduledTasksView({
   const applyTemplate = (template: typeof TASK_TEMPLATES[number]) => {
     setEditing(null);
     setDraftModelId(currentModel ?? "");
+    setDraftProjectId(currentProjectId ?? undefined);
     const timeMatch = /^(\d{1,2}) (\d{1,2}) /.exec(template.cron);
     const nextTime = timeMatch ? `${timeMatch[2].padStart(2, "0")}:${timeMatch[1].padStart(2, "0")}` : "09:00";
     setInterval("daily");
@@ -246,6 +253,8 @@ export default function ScheduledTasksView({
   const openEdit = (task: ScheduledTaskRecord) => {
     setEditing(task);
     setDraftModelId(task.modelId ?? currentModel ?? "");
+    const previousSessionProject = task.sessionId ? getSessionProjectId?.(task.sessionId) : null;
+    setDraftProjectId(task.projectId ?? previousSessionProject ?? DEFAULT_PROJECT_ID);
     const cronMatch = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(task.cron);
     setInterval(cronMatch ? "daily" : "daily");
     setRunTime(cronMatch ? `${cronMatch[2].padStart(2, "0")}:${cronMatch[1].padStart(2, "0")}` : "09:00");
@@ -320,13 +329,14 @@ export default function ScheduledTasksView({
     catch (cause) { setError(cause instanceof Error ? cause.message : "Cron 表达式无效。"); return; }
     let sessionId = editing?.sessionId ?? null;
     if (!editing && onCreateChatSession) {
-      sessionId = onCreateChatSession({ title, prompt });
+      sessionId = onCreateChatSession({ title, prompt, projectId: draftProjectId });
       if (!sessionId) { setError("任务会话创建失败，请稍后重试。"); return; }
     }
     const now = Date.now();
     const value: ScheduledTaskRecord = {
       id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
       ...(draftModelId ? { modelId: draftModelId } : {}),
+      ...(draftProjectId ? { projectId: draftProjectId } : {}),
       sessionId,
       skillIds: [...new Set(draft.skillIds ?? [])],
       knowledgeCollectionId: draft.knowledgeCollectionId ?? null,

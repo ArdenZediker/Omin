@@ -90,6 +90,7 @@ function isScheduledTaskSnapshot(value: unknown): value is ScheduledTaskRecord {
   return typeof task.id === "string" && task.id.length > 0
     && typeof task.title === "string" && typeof task.prompt === "string" && typeof task.cron === "string"
     && (task.modelId === undefined || typeof task.modelId === "string")
+    && (task.projectId === undefined || typeof task.projectId === "string")
     && (task.target === "desktop" || task.target === "notification" || task.target === "session")
     && typeof task.enabled === "boolean"
     && typeof task.createdAt === "number" && Number.isFinite(task.createdAt)

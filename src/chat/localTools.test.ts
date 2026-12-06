@@ -2018,6 +2018,7 @@ describe("/update_persona（长期记忆写入：JSON 与文本两形态都要�
     expect(saved.title).toBe("每日复盘提醒");
     expect(saved.cron).toBe("0 9 * * *");
     expect(saved.modelId).toBe("deepseek-chat");
+    expect(saved.projectId).toBe("project-1");
     expect(saved.enabled).toBe(true);
   });
 

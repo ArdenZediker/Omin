@@ -169,6 +169,7 @@ export type LocalToolSession = {
   id: string;
   title: string;
   messages: Message[];
+  projectId?: string;
   /** 会话创建时间（ms）。导出/附件归档按它分日期桶；缺省时退化为当前时刻。 */
   createdAt?: number;
 };
@@ -749,11 +750,15 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         return { ok: false, error: "已取消：未确认保存定时任务" };
       }
       const now = Date.now();
+      const projectId = target === "session" && sessionId
+        ? runtime.getChatSessionById(sessionId)?.projectId
+        : runtime.activeProject?.id;
       runtime.onScheduledTaskUpsert({
         ...(editingTaskId ? { id: editingTaskId } : { id: crypto.randomUUID() }),
         title,
         prompt,
         ...(runtime.currentModelId ? { modelId: runtime.currentModelId } : {}),
+        ...(projectId ? { projectId } : {}),
         cron,
         target,
         ...(target === "session" && sessionId ? { sessionId } : {}),

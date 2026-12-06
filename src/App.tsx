@@ -53,7 +53,7 @@ import {
 } from "./app/window";
 import { useChatSessions } from "./hooks/useChatSessions";
 import { useChatRuntime } from "./hooks/useChatRuntime";
-import { useScheduledTasks } from "./hooks/useScheduledTasks";
+import { useScheduledTasks, type ScheduledReminderActions } from "./hooks/useScheduledTasks";
 import { useMainWindowController } from "./hooks/useMainWindowController";
 import { useCompactWindowController } from "./hooks/useCompactWindowController";
 import { useWindowRoundedCorners } from "./hooks/useWindowRoundedCorners";
@@ -67,7 +67,7 @@ import {
 import { initializePluginRegistry } from "./plugins/registry";
 import { useThemeSync } from "./hooks/useThemeSync";
 import { formatMessageClipboardText, writeClipboardWithFiles } from "./chat/messageClipboard";
-import { isPendingProjectPlaceholder } from "./chat/storage";
+import { DEFAULT_PROJECT_ID, isPendingProjectPlaceholder } from "./chat/storage";
 import { readAgentHostRunOutcome, recoverAgentHostSession } from "./app/agentHostRuntime";
 import { readBackgroundSubAgent } from "./chat/backgroundSubAgent";
 import "./App.css";
@@ -556,7 +556,13 @@ function MainApp() {
       setScheduledTasks((current) => {
         if (current.some((item) => item.id === task.id)) {
           return current.map((item) => (item.id === task.id
-            ? { ...task, modelId: item.modelId ?? task.modelId, createdAt: item.createdAt, lastRunAt: item.lastRunAt }
+            ? {
+                ...task,
+                modelId: item.modelId ?? task.modelId,
+                projectId: task.sessionId ? (task.projectId ?? item.projectId) : (item.projectId ?? task.projectId),
+                createdAt: item.createdAt,
+                lastRunAt: item.lastRunAt,
+              }
             : item));
         }
         return [{ ...task, createdAt: Date.now() }, ...current];
@@ -891,35 +897,23 @@ function MainApp() {
     [handleNewChat, handleRestoreMain]
   );
 
-  const scheduledReminderActions = useMemo(() => ({
+  const scheduledReminderActions = useMemo<ScheduledReminderActions>(() => ({
     ...desktopActions,
     sendSystemNotification,
-    runScheduledSessionTurn: async (sessionId: string, prompt: string, taskOptions?: {
-      runId?: string;
-      modelId?: string;
-      skillIds?: string[];
-      knowledgeCollectionId?: string | null;
-      knowledgeCollectionName?: string | null;
-      expertId?: string | null;
-      expertName?: string | null;
-      connectorIds?: string[];
-      resumePromptId?: string;
-      taskFingerprint?: string;
-    }) => {
+    runScheduledSessionTurn: async (sessionId, prompt, taskOptions) => {
       return await runScheduledSessionTurn(sessionId, prompt, { ...taskOptions, background: true, scheduledTaskRun: true });
     },
     readScheduledRunOutcome: readAgentHostRunOutcome,
-    createScheduledRunSession: (input: { taskId: string; taskTitle: string; scheduledAt: number; source: "scheduled" | "manual" }) => {
-      const previousChatId = activeChatId;
-      const session = createSessionFromMessages([], activeProjectId);
+    createScheduledRunSession: (input) => {
+      const taskSession = input.taskSessionId ? getChatSessionById(input.taskSessionId) : null;
+      const projectId = input.projectId ?? taskSession?.projectId ?? DEFAULT_PROJECT_ID;
       const occurred = new Intl.DateTimeFormat("zh-CN", {
         month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
       }).format(input.scheduledAt);
-      renameChatSession(session.id, `${input.taskTitle} · ${occurred}`);
-      // 手动运行应直接跳到这次运行；定时触发保持后台，不打断用户当前会话。
-      if (input.source === "scheduled" && previousChatId && previousChatId !== session.id && getChatSessionById(previousChatId)) {
-        selectChatSession(previousChatId);
-      }
+      const title = `${input.taskTitle} · ${occurred}`;
+      if (input.source === "scheduled") return createDetachedSession(projectId, title).id;
+      const session = createSessionFromMessages([], projectId);
+      renameChatSession(session.id, title);
       return session.id;
     },
     async openSessionReminder(sessionId: string, draft: string) {
@@ -930,7 +924,7 @@ function MainApp() {
       updateProjectDraft(session.projectId, (current) => ({ ...current, text: draft, images: [] }));
       setInputDraftKey((value) => value + 1);
     },
-  }), [activeChatId, activeProjectId, createSessionFromMessages, desktopActions, getChatSessionById, handleRestoreMain, renameChatSession, runScheduledSessionTurn, selectChatSession, setInputDraftKey, updateProjectDraft]);
+  }), [createDetachedSession, createSessionFromMessages, desktopActions, getChatSessionById, handleRestoreMain, renameChatSession, runScheduledSessionTurn, selectChatSession, setInputDraftKey, updateProjectDraft]);
 
   const scheduledReminderState = useScheduledTasks({
     scheduledTasks,
@@ -1206,6 +1200,8 @@ function MainApp() {
             }}
             onTasksChange={(update) => setScheduledTasks(update)}
             currentModel={activeExecutionModel}
+            currentProjectId={activeProjectId}
+            getSessionProjectId={(sessionId) => getChatSessionById(sessionId)?.projectId ?? null}
             onBackToChat={() => setView("chat")}
             onOpenKnowledge={() => setView("knowledge")}
             onOpenRunSession={(sessionId) => {
@@ -1213,7 +1209,7 @@ function MainApp() {
             }}
             onJumpToChat={handleJumpToChat}
             onCreateChatSession={(input) => {
-              const session = createSessionFromMessages([], activeProjectId);
+              const session = createSessionFromMessages([], input.projectId ?? activeProjectId);
               if (input.title.trim()) renameChatSession(session.id, input.title);
               return session.id;
             }}
