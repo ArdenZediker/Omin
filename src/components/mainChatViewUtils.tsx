@@ -1,4 +1,6 @@
 import type { Project } from "../chat/types";
+import type { Message } from "../adapters/types";
+import type { SkillUsageRecord } from "../adapters/types";
 import { FolderOpen } from "lucide-react";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 
@@ -70,6 +72,73 @@ export function readStoredPanelWidth(
 
 export function normalizeSearchText(value: string) {
   return value.toLocaleLowerCase().replace(/\s+/g, "");
+}
+
+export type AggregatedSkillUsage = {
+  skillId: string;
+  displayName: string;
+  lastState: SkillUsageRecord["state"];
+  lastStateAt: number | null;
+  lastVersion?: string;
+  lastContentHash: string;
+  lastFailureReason?: string;
+  loadedTurns: number[];
+  failedTurns: number[];
+};
+
+const STATE_RANK: Record<SkillUsageRecord["state"], number> = {
+  "catalog-visible": 0,
+  "load-failed": 1,
+  "loaded-by-model": 2,
+  "explicit-user-invoked": 3,
+};
+
+/**
+ * Aggregates per-turn skill evidence across the whole active transcript. The
+ * strongest observed state wins for display, but loaded and failed turn
+ * identities remain separate so the panel never hides a failed load behind a
+ * later successful one.
+ */
+export function aggregateSkillUsage(messages: readonly Message[], registry: {
+  getManifest: (id: string) => { name?: string } | null;
+}): AggregatedSkillUsage[] {
+  const bySkill = new Map<string, AggregatedSkillUsage>();
+  for (const message of messages) {
+    const turn = message.agentHost?.turn;
+    for (const record of message.skillUsage ?? []) {
+      if (!record.skillId || record.skillId === "(empty)") continue;
+      const existing = bySkill.get(record.skillId);
+      const displayName = registry.getManifest(record.skillId)?.name?.trim() || record.skillId;
+      const next: AggregatedSkillUsage = existing ?? {
+        skillId: record.skillId,
+        displayName,
+        lastState: record.state,
+        lastStateAt: null,
+        lastContentHash: record.contentHash,
+        loadedTurns: [],
+        failedTurns: [],
+      };
+      next.displayName = displayName;
+      if (STATE_RANK[record.state] >= STATE_RANK[next.lastState]) {
+        next.lastState = record.state;
+        next.lastVersion = record.version;
+        next.lastContentHash = record.contentHash;
+        next.lastFailureReason = record.failureReason;
+        next.lastStateAt = turn ?? null;
+      }
+      if (record.state === "loaded-by-model" || record.state === "explicit-user-invoked") {
+        if (turn !== undefined && !next.loadedTurns.includes(turn)) next.loadedTurns.push(turn);
+      }
+      if (record.state === "load-failed") {
+        if (turn !== undefined && !next.failedTurns.includes(turn)) next.failedTurns.push(turn);
+      }
+      if (record.state === "load-failed" && turn !== undefined && !next.loadedTurns.includes(turn)) {
+        next.loadedTurns.push(turn);
+      }
+      bySkill.set(record.skillId, next);
+    }
+  }
+  return [...bySkill.values()].sort((left, right) => left.skillId.localeCompare(right.skillId));
 }
 
 export function renderProjectAvatar(project: Project | null) {

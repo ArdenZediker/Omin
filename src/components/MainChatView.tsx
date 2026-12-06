@@ -61,6 +61,7 @@ import { buildScheduledSessionActivityMap } from "../chat/scheduledSessionActivi
 import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
+import { aggregateSkillUsage } from "./mainChatViewUtils";
 import { openArtifactPath } from "./ArtifactCards";
 import type { ChangeEntry } from "../chat/toolActionMap";
 import {
@@ -128,7 +129,7 @@ type SessionGroup = {
   sessions: ChatSession[];
 };
 
-type SidePanelTab = "history" | "outline" | "artifacts" | "changes" | "runs";
+type SidePanelTab = "history" | "outline" | "artifacts" | "changes" | "runs" | "skills";
 
 type ProjectDeleteConfirmState = {
   projectId: string;
@@ -2880,6 +2881,13 @@ export default function MainChatView({
             >
               <span>轮次大纲</span>
             </button>
+            <button
+              type="button"
+              className={`chat-topic-panel__tab ${sidePanelTab === "skills" ? "chat-topic-panel__tab--active" : ""}`}
+              onClick={() => setSidePanelTab("skills")}
+            >
+              <span>技能证据</span>
+            </button>
           </div>
 
           {sidePanelTab === "outline" ? (
@@ -3048,6 +3056,47 @@ export default function MainChatView({
                 } catch {
                   return false;
                 }
+
+          {sidePanelTab === "skills" ? (() => {
+            const skillEvidence = aggregateSkillUsage(messages, pluginRegistry);
+            return (
+              <div className="chat-topic-panel__section">
+                <div className="chat-topic-panel__section-title">
+                  <BookOpen size={13} strokeWidth={1.8} />
+                  <span>技能证据</span>
+                  <span className="chat-topic-panel__section-count">{skillEvidence.length}</span>
+                </div>
+                {skillEvidence.length === 0 ? (
+                  <div className="chat-topic-panel__empty">本轮会话还没有技能证据</div>
+                ) : (
+                  <div className="chat-topic-panel__list skill-evidence-list">
+                    {skillEvidence.map((entry) => {
+                      const stateLabel = entry.lastState === "explicit-user-invoked" ? "用户调用"
+                        : entry.lastState === "loaded-by-model" ? "已加载"
+                        : entry.lastState === "load-failed" ? "加载失败"
+                        : "目录可见";
+                      const turnSummary = [
+                        entry.loadedTurns.length ? `加载 ${entry.loadedTurns.length} 轮` : "",
+                        entry.failedTurns.length ? `失败 ${entry.failedTurns.length} 轮` : "",
+                      ].filter(Boolean).join(" · ") || "仅目录可见";
+                      return (
+                        <div
+                          key={entry.skillId}
+                          className="chat-topic-panel__item skill-evidence-item"
+                          title={`${entry.skillId}${entry.lastVersion ? ` v${entry.lastVersion}` : ""}${entry.lastFailureReason ? ` · ${entry.lastFailureReason}` : ""}`}
+                        >
+                          <span className="chat-topic-panel__item-copy">
+                            <span className="chat-topic-panel__item-title">{entry.displayName}</span>
+                            <span className="chat-topic-panel__item-meta">{stateLabel} · {turnSummary}</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })() : null}
               }}
             />
           ) : null}
