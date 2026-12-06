@@ -22,6 +22,7 @@ export type BackgroundRunDetail = {
   pendingToolCalls: number;
   unknownToolOutcomes: number;
   toolNames: string[];
+  projectLabel?: string;
   recoveryCredentials?: {
     attempt: number;
     provider: string;
@@ -211,6 +212,7 @@ function emptyDetail(record: BackgroundSubAgentRecord, status: BackgroundRunDeta
     pendingToolCalls: 0,
     unknownToolOutcomes: 0,
     toolNames: [],
+    ...(record.projectId ? { projectLabel: record.projectId } : {}),
     usage: emptyUsage(),
     usageExact: false,
   };

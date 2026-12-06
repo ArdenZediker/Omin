@@ -286,6 +286,7 @@ export type SubAgentRunContext = {
     systemPrompt: string;
     tools: ChatToolParam[];
     expertId?: string;
+    projectId?: string;
     expertTeamId?: string;
     expertTeamName?: string;
     onToolStep: (step: ChatStep) => void;
@@ -618,6 +619,7 @@ export async function runSubAgent(options: {
           tools: taskTools,
           ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
           ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
+          ...(context.project?.id ? { projectId: context.project.id } : {}),
           onToolStep: (step) => {
             subSteps.push(step);
             publish("running", `${summarizeTask(spec.task)} · ${model}`);

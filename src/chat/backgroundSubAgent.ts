@@ -16,6 +16,7 @@ export type BackgroundSubAgentRecord = {
   task: string;
   model: string;
   expertId?: string;
+  projectId?: string;
   status: BackgroundSubAgentStatus;
   createdAt: number;
   updatedAt: number;
@@ -125,6 +126,7 @@ export function createBackgroundSubAgentRecord(options: {
   task: string;
   model: string;
   expertId?: string;
+  projectId?: string;
 }): BackgroundSubAgentRecord {
   const now = Date.now();
   const record: BackgroundSubAgentRecord = {

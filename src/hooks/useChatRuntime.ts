@@ -587,6 +587,7 @@ export function useChatRuntime({
         childSessionId,
         task: task.task,
         model: task.model,
+        projectId: task.projectId,
       });
       updateChatSessionMessages(childSessionId, [
         { role: "user", content: task.task },

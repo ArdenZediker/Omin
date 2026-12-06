@@ -9,6 +9,7 @@ const record = {
   childSessionId: "child",
   task: "inspect files",
   model: "model-1",
+  projectId: "project-1",
   status: "running" as const,
   createdAt: 1_000,
   updatedAt: 4_000,
@@ -177,5 +178,12 @@ describe("projectBackgroundRunDetail", () => {
       attempt: 3, provider: "mock", model: "mock-model",
     });
     expect(JSON.stringify(detail)).not.toContain("secret");
+  });
+
+  it("shows the dispatch project identity and omits it for legacy records", () => {
+    const events: AgentEvent[] = [];
+    expect(projectBackgroundRunDetail(record, events).projectLabel).toBe("project-1");
+    const { projectId: _projectId, ...legacyRecord } = record;
+    expect(projectBackgroundRunDetail(legacyRecord, events).projectLabel).toBeUndefined();
   });
 });
