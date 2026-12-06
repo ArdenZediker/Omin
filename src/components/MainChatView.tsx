@@ -593,7 +593,11 @@ export default function MainChatView({
       return;
     }
     void loadTurnOutlinePage();
-  }, [activeChatId, sidePanelTab, loadTurnOutlinePage, resetTurnOutline]);
+    // loadTurnOutlinePage changes whenever pagination state changes; keep the
+    // initial page load tied to the session/tab so async state updates cannot
+    // immediately re-run it and overwrite a newly loaded window.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeChatId, sidePanelTab, resetTurnOutline]);
 
   // 点击消息中的产物卡片时：展开右侧边栏并切换到产物 tab，让产物在面板中打开。
   // ArtifactsPanel 自己监听同事件；这里同时保证面板可见。
