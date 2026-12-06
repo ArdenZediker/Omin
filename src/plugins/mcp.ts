@@ -8,10 +8,10 @@
  * call_mcp_tool 执行并回填结果。
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { pluginRegistry } from "./registry";
 import type { ChatToolParam } from "../adapters/types";
-import { checkToolDispatch, ToolOutcomeUnknownError } from "../agent-core/tools";
+import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import type { PluginManifest } from "./types";
 
 export interface McpToolInfo {
@@ -158,8 +158,46 @@ export async function callMcpTool(
   id: string,
   name: string,
   arguments_: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<McpToolResult> {
-  return invoke<McpToolResult>("call_mcp_tool", { id, name, arguments: arguments_ });
+  checkToolDispatch(signal);
+  const callId = globalThis.crypto?.randomUUID?.() ??
+    `mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const server = connectedServers.get(id);
+  let registered = false;
+  let settled = false;
+  let requested = false;
+  const cancel = () => {
+    if (!registered || settled || requested) return;
+    requested = true;
+    // This IPC only requests cancellation. Settlement comes from call_mcp_tool.
+    void invoke<boolean>("cancel_mcp_tool", { callId }).catch(() => undefined);
+  };
+  const ready = new Channel<null>();
+  ready.onmessage = () => {
+    registered = true;
+    if (signal?.aborted) cancel();
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke<McpToolResult>("call_mcp_tool", { id, name, arguments: arguments_, callId, ready });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const disconnected = detail.startsWith("OMNI_MCP_DISCONNECTED:");
+    const status = disconnected ? detail.slice("OMNI_MCP_DISCONNECTED:".length).trimStart() : detail;
+    if (disconnected && connectedServers.get(id) === server) connectedServers.delete(id);
+    if (status === "OMNI_MCP_NOT_DISPATCHED" || (disconnected && !status.startsWith("OMNI_MCP_OUTCOME_UNKNOWN:"))) {
+      throw new ToolNotDispatchedError();
+    }
+    if (status.startsWith("OMNI_MCP_OUTCOME_UNKNOWN:") || signal?.aborted) {
+      throw new ToolOutcomeUnknownError(`MCP 工具「${name}」未返回可确认的结果，请核对外部操作是否已生效。`);
+    }
+    if (disconnected) throw new Error(status);
+    throw error;
+  } finally {
+    settled = true;
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -482,15 +520,13 @@ export async function executeMcpToolCall(
   }
   checkToolDispatch(signal);
   try {
-    const result = await callMcpTool(serverId, toolName, parsed);
+    const result = await callMcpTool(serverId, toolName, parsed, signal);
     if (!result.ok) {
       return `MCP 工具执行失败：${result.error ?? (result.text || "未知错误")}`;
     }
     return result.text || "工具执行完成（无输出）";
   } catch (error) {
-    if (signal?.aborted) {
-      throw new ToolOutcomeUnknownError(`MCP 工具「${toolName}」已派发，但停止后没有收到可信结果。`);
-    }
+    if (error instanceof ToolNotDispatchedError || error instanceof ToolOutcomeUnknownError) throw error;
     return `MCP 工具调用出错：${error instanceof Error ? error.message : String(error)}`;
   }
 }

@@ -646,6 +646,7 @@ pub fn run() {
             stop_mcp_server,
             list_mcp_tools,
             call_mcp_tool,
+            cancel_mcp_tool,
             read_mcp_stderr,
             execute_command,
             shellcmd::cancel_execute_command,

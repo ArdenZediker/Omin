@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import { disconnectMcpConnector } from "./mcp";
 import type { PluginManifest } from "./types";
 
@@ -40,6 +42,9 @@ const startedServers: string[] = [];
 const stoppedServers: string[] = [];
 
 vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage: (value: null) => void = () => {};
+  },
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "start_mcp_server") {
       startedServers.push(String(args.id));
@@ -64,6 +69,73 @@ vi.mock("@tauri-apps/api/core", () => ({
     return null;
   }),
 }));
+
+describe("MCP 逐调用取消桥", () => {
+  it("派发前取消不会进入 Tauri IPC", async () => {
+    const { callMcpTool } = await import("./mcp");
+    const abort = new AbortController();
+    abort.abort();
+    vi.mocked(invoke).mockClear();
+
+    await expect(callMcpTool("mcp-test", "test", {}, abort.signal)).rejects.toBeInstanceOf(ToolNotDispatchedError);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("缓存早到的中断，等登记回执后只发送一次，且复用同一调用 ID", async () => {
+    const { callMcpTool } = await import("./mcp");
+    const abort = new AbortController();
+    let registration!: { callId: string; ready: { onmessage: (message: null) => void } };
+    let reject!: (reason: unknown) => void;
+    vi.mocked(invoke).mockClear().mockImplementationOnce((_command, args) => {
+      registration = args as typeof registration;
+      return new Promise((_resolve, fail) => { reject = fail; });
+    });
+    const result = callMcpTool("mcp-test", "test", {}, abort.signal);
+    const assertion = expect(result).rejects.toBeInstanceOf(ToolNotDispatchedError);
+
+    abort.abort();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    registration.ready.onmessage(null);
+    registration.ready.onmessage(null);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith("cancel_mcp_tool", { callId: registration.callId });
+    reject("OMNI_MCP_NOT_DISPATCHED");
+    await assertion;
+  });
+
+  it("取消 IPC 回执不丢弃已经返回的可信工具结果", async () => {
+    const { callMcpTool } = await import("./mcp");
+    const abort = new AbortController();
+    const response = { ok: true, text: "completed" };
+    vi.mocked(invoke).mockClear().mockImplementationOnce(async (_command, args) => {
+      (args as { ready: { onmessage: (message: null) => void } }).ready.onmessage(null);
+      abort.abort();
+      return response;
+    }).mockResolvedValueOnce(true);
+
+    await expect(callMcpTool("mcp-test", "test", {}, abort.signal)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("结果未知穿过聊天入口，且失效的连接不再注入工具", async () => {
+    const { ensureMcpConnector, executeMcpToolCall, listActiveMcpTools, setConnectorTrusted } = await import("./mcp");
+    const manifest = setupConnector("mcp-cancelled-test");
+    setConnectorTrusted(manifest, true);
+    try {
+      await ensureMcpConnector(manifest);
+      expect(listActiveMcpTools().some((tool) => tool.name === "mcp__mcp-cancelled-test__read_file")).toBe(true);
+      vi.mocked(invoke).mockRejectedValueOnce("OMNI_MCP_DISCONNECTED: OMNI_MCP_OUTCOME_UNKNOWN: incomplete stdio frame");
+
+      await expect(executeMcpToolCall("mcp__mcp-cancelled-test__read_file", "{}"))
+        .rejects.toBeInstanceOf(ToolOutcomeUnknownError);
+      expect(listActiveMcpTools().some((tool) => tool.name === "mcp__mcp-cancelled-test__read_file")).toBe(false);
+    } finally {
+      await disconnectMcpConnector(manifest.id);
+      state.enabled.delete(manifest.id);
+      state.configs.delete(manifest.id);
+    }
+  });
+});
 
 const makeManifest = (id: string): PluginManifest =>
   ({
