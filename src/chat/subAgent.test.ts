@@ -394,15 +394,39 @@ describe("runSubAgent", () => {
     expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
   });
 
-  it("background 模式不允许绕过专家同步派遣路径", async () => {
+  it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
+    const startBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.expertId).toBe("writer-expert");
+      expect(options.expertName).toBe("写作专家");
+      expect(options.systemPrompt).toContain("你是写作专家");
+      expect(options.systemPrompt).toContain("子 Agent 运行规则");
+      expect(options.tools.map((tool) => tool.name)).toContain("write_file");
+    });
+    const onToolStep = vi.fn();
+    const result = await runSubAgent({
+      args: JSON.stringify({ task: "专家任务", expertId: "writer-expert", background: true }),
+      context: makeExpertContext(expertManifest, { startBackgroundSubAgent, onToolStep }),
+    });
+
+    expect(result.status).toBe("completed");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
+    expect(onToolStep.mock.calls.some(([step]) => (step as { title?: string }).title === "写作专家")).toBe(true);
+  });
+
+  it("background 专家派遣仍受项目绑定约束", async () => {
     const startBackgroundSubAgent = vi.fn(async () => undefined);
     const result = await runSubAgent({
       args: JSON.stringify({ task: "专家任务", expertId: "writer-expert", background: true }),
-      context: makeExpertContext(expertManifest, { startBackgroundSubAgent }),
+      context: makeExpertContext(expertManifest, {
+        startBackgroundSubAgent,
+        project: { id: "project-2", boundExpertIds: ["dev-expert"] } as unknown as Project,
+      }),
     });
 
     expect(result.status).toBe("rejected");
-    expect(result.outputText).toContain("当前只支持通用只读");
+    expect(result.outputText).toContain("未绑定到当前项目");
     expect(startBackgroundSubAgent).not.toHaveBeenCalled();
   });
 

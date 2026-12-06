@@ -587,6 +587,8 @@ export function useChatRuntime({
         childSessionId,
         task: task.task,
         model: task.model,
+        ...(task.expertId ? { expertId: task.expertId } : {}),
+        ...(task.expertName ? { expertName: task.expertName } : {}),
         projectId: task.projectId,
       });
       updateChatSessionMessages(childSessionId, [
@@ -711,7 +713,7 @@ export function useChatRuntime({
       updateBackgroundSubAgentStep(parentSessionId, {
         type: "action",
         label: "后台子 Agent 运行中",
-        title: "Sub Agent",
+        ...(task.expertName ? { title: task.expertName } : { title: "Sub Agent" }),
         detail: `${task.task.slice(0, 80)} · ${task.model}`,
         icon: "UserCog",
         dispatchId: task.runId,

@@ -256,6 +256,8 @@ export type ChatStep =
   dispatchId?: string;
       /** 持久后台子 Agent 的任务身份，可用于恢复和控制 */
       backgroundRunId?: string;
+  /** 后台专家派遣的只读显示名；详情和状态卡用它标明角色。 */
+  backgroundExpertName?: string;
   /** 动作卡片状态：派遣运行中 / 已完成 / 已中断（缺省为普通最终态动作） */
   status?: "running" | "completed" | "interrupted";
   /** 专家团协作卡片：按阶段分组的成员执行状态（替代纯 Markdown 报告展示） */

@@ -137,6 +137,7 @@ export default function BackgroundRunDetails({ runId }: { runId: string }) {
         <span><Clock3 size={12} aria-hidden="true" />{formatDuration(detail.durationMs)}</span>
         <span><Square size={11} aria-hidden="true" />{detail.turns} 轮 · {detail.steps} 步</span>
         <span>{detail.toolCalls} 次工具 · {detail.toolResults} 个结果</span>
+        {detail.expertLabel ? <span>专家 {detail.expertLabel}</span> : null}
         {detail.projectLabel ? <span>项目 {detail.projectLabel}</span> : null}
         {detail.modelRetries > 0 ? (
           <span>模型重试 {detail.modelRetries} 次{detail.failedModelRetries > 0 ? ` · ${detail.failedModelRetries} 次失败` : ""}</span>

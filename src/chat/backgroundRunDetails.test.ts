@@ -193,4 +193,10 @@ describe("projectBackgroundRunDetail", () => {
     ];
     expect(projectBackgroundRunDetail(record, events).projectLabel).toBe("研究项目");
   });
+
+  it("exposes the expert label for expert-backed background dispatches", () => {
+    const events: AgentEvent[] = [];
+    expect(projectBackgroundRunDetail({ ...record, expertId: "writer-expert", expertName: "写作专家" }, events).expertLabel)
+      .toBe("写作专家");
+  });
 });

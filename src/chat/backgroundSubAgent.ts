@@ -16,6 +16,8 @@ export type BackgroundSubAgentRecord = {
   task: string;
   model: string;
   expertId?: string;
+  /** 专家显示名；专家后台派遣的只读凭据，用于步骤标题与详情投影。 */
+  expertName?: string;
   projectId?: string;
   status: BackgroundSubAgentStatus;
   createdAt: number;

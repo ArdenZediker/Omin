@@ -286,6 +286,8 @@ export type SubAgentRunContext = {
     systemPrompt: string;
     tools: ChatToolParam[];
     expertId?: string;
+    /** Expert display name for durable records and timeline cards. */
+    expertName?: string;
     projectId?: string;
     expertTeamId?: string;
     expertTeamName?: string;
@@ -582,16 +584,31 @@ export async function runSubAgent(options: {
       context.dispatchBudget.used -= specs.length;
       return { status: "rejected", outputText: "后台子 Agent 服务尚未就绪，本次未派遣。" };
     }
-    if (specs.some((spec) => spec.expertId)) {
-      context.dispatchBudget.used -= specs.length;
-      return { status: "rejected", outputText: "后台模式当前只支持通用只读子 Agent；专家委派仍使用同步模式。" };
-    }
     const queued: string[] = [];
     for (const spec of specs) {
-      const taskTools = filterSubAgentTools(context.tools);
+      let expert: PluginManifest | null = null;
+      if (spec.expertId) {
+        const resolved = context.resolveExpert?.(spec.expertId) ?? null;
+        if (!resolved || resolved.kind !== "expert") {
+          context.dispatchBudget.used -= specs.length;
+          return { status: "rejected", outputText: `专家「${spec.expertId}」不存在或不是有效的专家定义，后台未派遣。` };
+        }
+        if (!canDelegateExpert({
+          expertId: resolved.id,
+          project: context.project,
+          allowAnyExpert: context.allowAnyExpertDelegation === true,
+        })) {
+          context.dispatchBudget.used -= specs.length;
+          return { status: "rejected", outputText: `专家「${resolved.name}」未绑定到当前项目，无法后台派遣。请改用通用只读子 Agent，或在项目设置里绑定该专家。` };
+        }
+        expert = resolved;
+      }
+      const taskTools = expert ? context.tools : filterSubAgentTools(context.tools);
       if (taskTools.length === 0) {
         context.dispatchBudget.used -= specs.length;
-        return { status: "rejected", outputText: "后台子 Agent 无可用只读工具，本次未派遣。" };
+        return { status: "rejected", outputText: expert
+          ? `后台专家「${expert.name}」没有可用的父会话工具，本次未派遣。`
+          : "后台子 Agent 无可用只读工具，本次未派遣。" };
       }
       const runId = crypto.randomUUID();
       const model = resolveSubAgentModel(context, spec);
@@ -601,8 +618,10 @@ export async function runSubAgent(options: {
           type: "action",
           label: status === "completed" ? "后台子 Agent 完成" : status === "interrupted" ? "后台子 Agent 失败" : "后台子 Agent 运行中",
           title: "Sub Agent",
+          ...(expert ? { title: expert.name } : {}),
           icon: "UserCog",
           detail,
+          ...(expert ? { backgroundExpertName: expert.name } : {}),
           dispatchId: runId,
           backgroundRunId: runId,
           status,
@@ -614,9 +633,16 @@ export async function runSubAgent(options: {
         await context.startBackgroundSubAgent({
           runId,
           task: spec.task,
-          model,
-          systemPrompt: SUB_AGENT_RESEARCH_PROMPT,
+          ...(expert ? {
+            systemPrompt: [
+              expert.templatePrompt?.trim() || `你是「${expert.name}」专家。`,
+              expert.instruction?.trim() ? `当前项目指令：\n${expert.instruction.trim()}` : "",
+              SUB_AGENT_EXPERT_RULES,
+            ].filter(Boolean).join("\n\n"),
+          } : { systemPrompt: SUB_AGENT_RESEARCH_PROMPT }),
           tools: taskTools,
+          ...(expert ? { expertId: expert.id, expertName: expert.name } : {}),
+          model,
           ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
           ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
           ...(context.project?.id ? { projectId: context.project.id } : {}),
