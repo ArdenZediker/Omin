@@ -311,6 +311,42 @@ function completedTurnEvents(): AgentEvent[] {
   ] as AgentEvent[];
 }
 
+function completedTurnEventsWithCatalogEvidence(): AgentEvent[] {
+  const base = completedTurnEvents().map((event) => ({
+    ...event,
+    seq: event.seq + 1,
+    at: event.at + 1,
+  }));
+  return [
+    ...base,
+    {
+      seq: 5,
+      sessionId: "host-1",
+      at: 5,
+      type: "tool/result",
+      payload: {
+        turn: 1,
+        step: 1,
+        callId: "skill-1",
+        name: "use_skill",
+        isError: false,
+        skillUsage: {
+          skillId: "report",
+          state: "loaded-by-model",
+          version: "v1",
+          contentHash: "evidence-hash",
+        },
+        message: {
+          id: "tool-result-1",
+          role: "tool",
+          createdAt: 4,
+          content: [{ type: "text", text: "skill body" }],
+        },
+      },
+    },
+  ] as AgentEvent[];
+}
+
 describe("recoverAgentHostSession", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -358,6 +394,60 @@ describe("recoverAgentHostSession", () => {
 
     expect(mocks.startAgentHost).not.toHaveBeenCalled();
     expect(mocks.readAgentEvents).not.toHaveBeenCalled();
+  });
+
+  it("recovers durable skill evidence and compaction traces for missing turns", async () => {
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
+    mocks.readAgentEvents
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          seq: 1,
+          sessionId: "host-1",
+          at: 1,
+          type: "session/compacted",
+          payload: {
+            trace: {
+              id: "compact-precheck-1",
+              at: 1,
+              trigger: "precheck",
+              method: "summarize",
+              state: "applied",
+              removedCount: 5,
+              beforeTokens: 1_400,
+              afterTokens: 500,
+            },
+            beforeMessageCount: 24,
+            afterMessageCount: 19,
+          },
+        },
+        ...completedTurnEventsWithCatalogEvidence(),
+      ]);
+
+    const messages = await recoverAgentHostSession({
+      omniSessionId: "omni-1",
+      messages: [{ role: "user", content: "hello" }],
+    });
+
+    expect(messages).not.toBeNull();
+    const recovered = messages![1];
+    expect(recovered.skillUsage).toEqual([{
+      skillId: "report",
+      state: "loaded-by-model",
+      version: "v1",
+      contentHash: "evidence-hash",
+    }]);
+    expect(recovered.compactionTraces).toEqual([{
+      id: "compact-precheck-1",
+      at: 1,
+      trigger: "precheck",
+      method: "summarize",
+      state: "applied",
+      removedCount: 5,
+      beforeTokens: 1_400,
+      afterTokens: 500,
+    }]);
+    expect(recovered.content).not.toContain("skill body");
   });
 });
 
