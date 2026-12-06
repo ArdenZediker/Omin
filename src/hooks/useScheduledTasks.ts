@@ -34,6 +34,7 @@ export type ScheduledReminderActions = {
     background?: boolean;
     scheduledTaskRun?: boolean;
     runId?: string;
+    modelId?: string;
     skillIds?: string[];
     knowledgeCollectionId?: string | null;
     knowledgeCollectionName?: string | null;
@@ -106,6 +107,7 @@ function deliveryFor(task: ScheduledTaskRecord, actions: ScheduledReminderAction
       }
       if (actions.runScheduledSessionTurn) {
         return () => actions.runScheduledSessionTurn!(task.sessionId!, task.prompt, {
+          ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
           ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
           ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
           ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -299,6 +301,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                     runId: previous.claimId,
                     resumePromptId: outcome.promptId,
                     taskFingerprint: previous.taskFingerprint,
+                    ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
                     ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                     ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                     ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -444,6 +447,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 scheduledTaskRun: true,
                 runId: record.claimId,
                 taskFingerprint: fingerprint,
+                ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -542,6 +546,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
           deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId!, task.prompt, {
             scheduledTaskRun: true,
             runId: manualRunId,
+            ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
               ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
               ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
               ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),

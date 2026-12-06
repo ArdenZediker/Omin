@@ -1,8 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
+import { modelRegistry } from "../adapters/registry";
+import type { ModelConfig } from "../adapters/types";
+import type { ScheduledTaskRecord } from "../chat/types";
 import ScheduledTasksView from "./ScheduledTasksView";
 
-function renderScheduledTasks() {
+function renderScheduledTasks(props: Partial<ComponentProps<typeof ScheduledTasksView>> = {}) {
   return render(
     <ScheduledTasksView
       tasks={[]}
@@ -18,9 +22,56 @@ function renderScheduledTasks() {
       onOpenKnowledge={vi.fn()}
       onOpenMarketplace={vi.fn()}
       onSettingsOpen={vi.fn()}
+      {...props}
     />,
   );
 }
+
+describe("ScheduledTasksView model binding", () => {
+  const task: ScheduledTaskRecord = {
+    id: "model-task", title: "模型任务", prompt: "汇总日报", cron: "0 9 * * *",
+    target: "session", modelId: "task-model", enabled: true, createdAt: 1, updatedAt: 1,
+  };
+
+  function mockModels() {
+    const models: ModelConfig[] = [["global-model", "主聊天模型"], ["task-model", "任务模型"]].map(([id, name]) => ({
+      id, name, provider: "openai", maxTokens: 65536, supportsVision: false, supportsStreaming: true,
+    }));
+    vi.spyOn(modelRegistry, "getAvailableModels").mockReturnValue(models);
+    vi.spyOn(modelRegistry, "getModelConfig").mockImplementation((id) => models.find((model) => model.id === id));
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("saves the editor selection and leaves the next draft's default unchanged", () => {
+    mockModels();
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ currentModel: "global-model", onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.change(screen.getByPlaceholderText("输入任务名称"), { target: { value: "汇总" } });
+    fireEvent.change(screen.getByPlaceholderText("添加提示词"), { target: { value: "汇总日报" } });
+    expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("主聊天模型");
+    fireEvent.click(document.querySelector(".model-selector__trigger")!);
+    fireEvent.click(Array.from(document.querySelectorAll(".model-selector__option")).find((option) => option.textContent?.includes("任务模型"))!);
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    expect(onTasksChange).toHaveBeenCalledTimes(1);
+    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "汇总", modelId: "task-model" });
+
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("主聊天模型");
+  });
+
+  it("opens a saved task with its own model instead of the current chat model", () => {
+    mockModels();
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ tasks: [task], currentModel: "global-model", onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：模型任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("任务模型");
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, modelId: "task-model" });
+  });
+});
 
 describe("ScheduledTasksView yearly plan menu", () => {
   it("shows a complete 1-31 day column beside months", () => {

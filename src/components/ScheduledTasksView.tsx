@@ -36,9 +36,8 @@ type Props = {
   windowControls?: React.ReactNode;
   /** 确认创建后回聊天：新建会话并返回会话 id，供任务投递绑定。 */
   onCreateChatSession?: (input: { title: string; prompt: string }) => string | null;
-  /** 当前会话执行模型；弹窗内可临时切换，保存的任务触发时使用该模型链路。 */
+  /** 新任务的初始模型；保存后由任务单独固定。 */
   currentModel?: string | null;
-  onModelChange?: (modelId: string) => void;
 };
 
 type Filter = "all" | "enabled" | "paused";
@@ -116,7 +115,7 @@ function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord
 }
 
 export default function ScheduledTasksView({
-  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, onModelChange,
+  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel,
   onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
   onOpenRunSession,
 }: Props) {
@@ -133,6 +132,7 @@ export default function ScheduledTasksView({
   const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [draftModelId, setDraftModelId] = useState("");
   const [interval, setInterval] = useState<ScheduleInterval>("daily");
   /** 每周/每双周选的周几（0=周日）；每月/每年选的几号（1-31）。 */
   const [weekday, setWeekday] = useState<number>(1);
@@ -209,6 +209,7 @@ export default function ScheduledTasksView({
   const openCreate = () => {
     setEditing(null);
     setDraft(EMPTY_DRAFT);
+    setDraftModelId(currentModel ?? "");
     setError("");
     setCreating(true);
     setCreateMenuOpen(false);
@@ -224,6 +225,7 @@ export default function ScheduledTasksView({
   };
   const applyTemplate = (template: typeof TASK_TEMPLATES[number]) => {
     setEditing(null);
+    setDraftModelId(currentModel ?? "");
     const timeMatch = /^(\d{1,2}) (\d{1,2}) /.exec(template.cron);
     const nextTime = timeMatch ? `${timeMatch[2].padStart(2, "0")}:${timeMatch[1].padStart(2, "0")}` : "09:00";
     setInterval("daily");
@@ -243,6 +245,7 @@ export default function ScheduledTasksView({
   };
   const openEdit = (task: ScheduledTaskRecord) => {
     setEditing(task);
+    setDraftModelId(task.modelId ?? currentModel ?? "");
     const cronMatch = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(task.cron);
     setInterval(cronMatch ? "daily" : "daily");
     setRunTime(cronMatch ? `${cronMatch[2].padStart(2, "0")}:${cronMatch[1].padStart(2, "0")}` : "09:00");
@@ -283,6 +286,7 @@ export default function ScheduledTasksView({
     const title = draft.title.trim();
     const prompt = draft.prompt.trim();
     if (!title || !prompt) { setError("请填写任务名称和提醒内容。"); return; }
+    if (!editing && !draftModelId) { setError("请选择任务的执行模型。未配置模型时，请先前往设置。"); return; }
     let cron = "";
     let taskExpiresAt: number | null = null;
     let taskCreatedAt = editing?.createdAt ?? Date.now();
@@ -322,6 +326,7 @@ export default function ScheduledTasksView({
     const now = Date.now();
     const value: ScheduledTaskRecord = {
       id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
+      ...(draftModelId ? { modelId: draftModelId } : {}),
       sessionId,
       skillIds: [...new Set(draft.skillIds ?? [])],
       knowledgeCollectionId: draft.knowledgeCollectionId ?? null,
@@ -648,9 +653,7 @@ export default function ScheduledTasksView({
                     </div>
                   </div>
                   <div className="scheduled-task-chatbox__actions">
-                    {typeof currentModel === "string" && currentModel && (
-                      <ModelSelector currentModel={currentModel} onModelChange={onModelChange ?? (() => undefined)} />
-                    )}
+                    <ModelSelector currentModel={draftModelId} onModelChange={setDraftModelId} />
                   </div>
                 </div>
               </div>

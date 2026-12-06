@@ -556,7 +556,7 @@ function MainApp() {
       setScheduledTasks((current) => {
         if (current.some((item) => item.id === task.id)) {
           return current.map((item) => (item.id === task.id
-            ? { ...task, createdAt: item.createdAt, lastRunAt: item.lastRunAt }
+            ? { ...task, modelId: item.modelId ?? task.modelId, createdAt: item.createdAt, lastRunAt: item.lastRunAt }
             : item));
         }
         return [{ ...task, createdAt: Date.now() }, ...current];
@@ -896,6 +896,7 @@ function MainApp() {
     sendSystemNotification,
     runScheduledSessionTurn: async (sessionId: string, prompt: string, taskOptions?: {
       runId?: string;
+      modelId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -1204,8 +1205,7 @@ function MainApp() {
               void scheduledReminderState.runNow(taskId);
             }}
             onTasksChange={(update) => setScheduledTasks(update)}
-            currentModel={currentModel}
-            onModelChange={handleModelChange}
+            currentModel={activeExecutionModel}
             onBackToChat={() => setView("chat")}
             onOpenKnowledge={() => setView("knowledge")}
             onOpenRunSession={(sessionId) => {

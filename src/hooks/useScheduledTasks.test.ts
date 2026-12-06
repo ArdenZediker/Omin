@@ -180,7 +180,7 @@ describe("scheduled reminder lifecycle", () => {
 
   it("resumes a matching scheduled run that is still queued in Agent Host", async () => {
     const { args, actions } = fixture();
-    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", skillIds: ["skill-a"] };
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", modelId: "deepseek-chat", skillIds: ["skill-a"] };
     const runScheduledSessionTurn = vi.fn(async () => "恢复后的回答");
     const readScheduledRunOutcome = vi.fn()
       .mockResolvedValueOnce({ status: "queued", promptId: "prompt-1", source: "scheduled" })
@@ -209,6 +209,7 @@ describe("scheduled reminder lifecycle", () => {
       background: true,
       scheduledTaskRun: true,
       runId: claim.claimId,
+      modelId: "deepseek-chat",
       resumePromptId: "prompt-1",
       taskFingerprint: claim.taskFingerprint,
       skillIds: ["skill-a"],
@@ -225,9 +226,9 @@ describe("scheduled reminder lifecycle", () => {
     expect(readScheduledRunOutcome).toHaveBeenCalledTimes(2);
   });
 
-  it("does not replay a queued run when its task fingerprint no longer matches", async () => {
+  it("does not replay a queued run after its bound model changes", async () => {
     const { args, actions } = fixture();
-    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", modelId: "previous-model" };
     const runScheduledSessionTurn = vi.fn(async () => "should not run");
     args.desktopActions = {
       ...actions,
@@ -243,7 +244,7 @@ describe("scheduled reminder lifecycle", () => {
       scheduledTaskFingerprint(original),
     )).record!;
     await args.stateStore!.attachSession(claim, "run-session-stale");
-    args.scheduledTasks[0] = { ...original, prompt: "changed after queue acceptance" };
+    args.scheduledTasks[0] = { ...original, modelId: "replacement-model" };
     const { result } = renderHook(() => useScheduledTasks(args));
     await flush();
 
@@ -438,7 +439,7 @@ describe("scheduled reminder lifecycle", () => {
 
   it("creates an isolated session for each scheduled and manual run", async () => {
     const { args, actions } = fixture();
-    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", connectorIds: ["drive"] };
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", modelId: "deepseek-chat", connectorIds: ["drive"] };
     let runNumber = 0;
     const createdSessionIds: string[] = [];
     const sessionActions = actions as ScheduledReminderActions;
@@ -461,6 +462,7 @@ describe("scheduled reminder lifecycle", () => {
     expect(sessionActions.runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("run-session-1", task.prompt, {
       background: true,
       scheduledTaskRun: true,
+      modelId: "deepseek-chat",
       runId: expect.any(String),
       taskFingerprint: expect.any(String),
       connectorIds: ["drive"],
@@ -475,6 +477,7 @@ describe("scheduled reminder lifecycle", () => {
     expect(sessionActions.createScheduledRunSession).toHaveBeenCalledTimes(2);
     expect(sessionActions.runScheduledSessionTurn).toHaveBeenNthCalledWith(2, "run-session-2", task.prompt, {
       scheduledTaskRun: true,
+      modelId: "deepseek-chat",
       runId: expect.any(String),
       connectorIds: ["drive"],
     });
@@ -607,6 +610,7 @@ describe("scheduled reminder lifecycle", () => {
     const scheduled = {
       ...task,
       target: "session" as const,
+      modelId: "persisted-model",
       createdAt: now - 60_000,
       cron: "1 12 * * *",
     };
@@ -640,7 +644,7 @@ describe("scheduled reminder lifecycle", () => {
     expect(runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith(
       "offline-recovered-session",
       scheduled.prompt,
-      expect.objectContaining({ runId: record.claimId, taskFingerprint: fingerprint }),
+      expect.objectContaining({ runId: record.claimId, taskFingerprint: fingerprint, modelId: "persisted-model" }),
     );
     expect(result.current.history[record.claimId]).toMatchObject({
       status: "delivered",
@@ -710,5 +714,14 @@ describe("scheduled reminder lifecycle", () => {
     rendered.rerender({ ...args, ready: true });
     await flush();
     expect(actions.setDraft).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("scheduled task model binding", () => {
+  it("includes the selected model in the Host wake fingerprint", () => {
+    expect(scheduledTaskFingerprint({ ...task, modelId: "deepseek-chat" }))
+      .not.toBe(scheduledTaskFingerprint({ ...task, modelId: "gpt-4o-mini" }));
+    expect(scheduledTaskFingerprint(task))
+      .not.toBe(scheduledTaskFingerprint({ ...task, modelId: "deepseek-chat" }));
   });
 });

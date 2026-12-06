@@ -175,6 +175,8 @@ export type LocalToolSession = {
 
 export type LocalToolRuntime = {
   activeProject: Project | null;
+  /** Model used by this turn; scheduled tasks freeze it for later runs. */
+  currentModelId?: string;
   /**
    * 当前任务的专家技能边界。`undefined` = 不额外收窄；空数组 = 不允许技能。
    * 必须随运行上下文传入，不能从 UI 当前选择反查，否则后台任务会串范围。
@@ -751,6 +753,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         ...(editingTaskId ? { id: editingTaskId } : { id: crypto.randomUUID() }),
         title,
         prompt,
+        ...(runtime.currentModelId ? { modelId: runtime.currentModelId } : {}),
         cron,
         target,
         ...(target === "session" && sessionId ? { sessionId } : {}),

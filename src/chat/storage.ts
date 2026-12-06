@@ -613,7 +613,8 @@ export function parseScheduledTasksSnapshot(raw: string | null | undefined): Sch
           typeof item?.id === "string" &&
           typeof item?.title === "string" &&
           typeof item?.prompt === "string" &&
-          typeof item?.cron === "string"
+          typeof item?.cron === "string" &&
+          (item.modelId === undefined || typeof item.modelId === "string")
       )
       .map((item) => ({
         ...item,

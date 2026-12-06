@@ -163,6 +163,8 @@ export type ScheduledTaskRecord = {
   id: string;
   title: string;
   prompt: string;
+  /** Frozen model selected when the task is saved; absent only on legacy tasks. */
+  modelId?: string;
   cron: string;
   target: "desktop" | "notification" | "session";
   sessionId?: string | null;

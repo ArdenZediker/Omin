@@ -16,7 +16,7 @@ import { buildWorkspaceFileMentions } from "../chat/workspaceFileMention";
 import { MAX_SUB_AGENT_DISPATCHES_PER_TURN, runExpertTeamMembers, runSubAgent, type SubAgentRunContext } from "../chat/subAgent";
 import { formatExpertTeamReports, runExpertTeamRound } from "../chat/expertTeamRuntime";
 import type { ToolCallOutcome } from "../chat/engine";
-import { resolveCurrentModelId, resolveExecutionModelId } from "../chat/modelSelection";
+import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, listBackgroundSubAgents, readBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
@@ -85,6 +85,7 @@ const WRITE_TOOL_IDS = new Set<string>([
 
 type ToolRunScope = ConfirmationScope & {
   project: Project | null;
+  modelId: string;
   plan?: ReturnType<typeof createPlanApprovalRun>;
 };
 
@@ -1356,6 +1357,7 @@ export function useChatRuntime({
       const toolScope: ToolRunScope = {
         sessionId,
         project: executionProject,
+        modelId: executionModel,
         workspacePath: getWorkspacePathForSession(sessionId),
         signal: abortController.signal,
       };
@@ -1637,6 +1639,7 @@ export function useChatRuntime({
       const result = await executeLocalTool(
         {
           activeProject: scope ? scope.project : resolvedActiveProject,
+          currentModelId: scope?.modelId ?? executionModel,
           allowedSkillIds,
           activeChatId: toolSessionId,
           confirmationScope: scope ?? {
@@ -1669,6 +1672,7 @@ export function useChatRuntime({
     },
     [
       resolvedActiveProject,
+      executionModel,
       getChatSessionById,
       searchChatSessions,
       onScheduledTaskUpsert,
@@ -1734,6 +1738,7 @@ export function useChatRuntime({
         sessionId: sessionId ?? activeChatIdRef.current,
         workspacePath: workspacePathResolverRef.current(sessionId ?? activeChatIdRef.current),
         project: resolvedActiveProject,
+        modelId: executionModel,
         }),
         signal: callSignal ?? toolRunScope?.signal ?? signal,
       });
@@ -1841,6 +1846,7 @@ export function useChatRuntime({
       background?: boolean;
       scheduledTaskRun?: boolean;
       runId?: string;
+      modelId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -1898,11 +1904,13 @@ export function useChatRuntime({
       }
 
       const preferredProjectModelId = targetProject?.defaultModelId?.trim() ?? "";
-      const resolvedModelId =
+      const availableConfiguredModels = modelRegistry.getAvailableModels();
+      const boundModelId = resolveScheduledTaskModelId(options?.modelId, availableConfiguredModels);
+      const resolvedModelId = boundModelId ||
         resolveExecutionModelId({
           projectModelId: preferredProjectModelId,
           currentModelId: readSqliteBackedValue(CURRENT_MODEL_STORAGE_KEY) ?? modelRegistry.getCurrentModel(),
-          availableModels: modelRegistry.getAvailableModels(),
+          availableModels: availableConfiguredModels,
         }) ||
         resolveCurrentModelId({
           savedModelId: executionModel,
@@ -1923,6 +1931,7 @@ export function useChatRuntime({
       const toolScope: ToolRunScope = {
         sessionId: session.id,
         project: targetProject,
+        modelId: resolvedModelId,
         workspacePath: taskWs,
         signal: abortController.signal,
         unattended,
@@ -2214,6 +2223,7 @@ export function useChatRuntime({
       background?: boolean;
       scheduledTaskRun?: boolean;
       runId?: string;
+      modelId?: string;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -2379,6 +2389,7 @@ export function useChatRuntime({
       const toolScope: ToolRunScope = {
         sessionId,
         project: resolvedActiveProject,
+        modelId: executionModel,
         workspacePath: taskWs,
         signal: abortController.signal,
       };

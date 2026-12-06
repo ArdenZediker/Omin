@@ -47,3 +47,14 @@ export function resolveExecutionModelId(options: {
 
   return options.availableModels[0]?.id ?? "";
 }
+
+/** Scheduled tasks keep their selected model stable across runs and restarts. */
+export function resolveScheduledTaskModelId(
+  scheduledModelId: string | null | undefined,
+  availableModels: ModelConfig[],
+): string | null {
+  const normalized = scheduledModelId?.trim() ?? "";
+  if (!normalized) return null;
+  if (availableModels.some((model) => model.id === normalized)) return normalized;
+  throw new Error(`定时任务绑定的模型「${normalized}」当前不可用，请在任务编辑页选择可用模型后重试。`);
+}

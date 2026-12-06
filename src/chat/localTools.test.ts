@@ -1995,7 +1995,7 @@ describe("/update_persona（长期记忆写入：JSON 与文本两形态都要�
 
   it("从对话保存定时任务：校验 cron、回写任务状态并返回确认文案", async () => {
     const onScheduledTaskUpsert = vi.fn();
-    const runtime = createRuntime({ onScheduledTaskUpsert });
+    const runtime = createRuntime({ onScheduledTaskUpsert, currentModelId: "deepseek-chat" });
     const { args, rawObject } = extractToolCallArgsDetailed(
       JSON.stringify({
         title: "每日复盘提醒",
@@ -2017,6 +2017,7 @@ describe("/update_persona（长期记忆写入：JSON 与文本两形态都要�
     const saved = onScheduledTaskUpsert.mock.calls[0][0];
     expect(saved.title).toBe("每日复盘提醒");
     expect(saved.cron).toBe("0 9 * * *");
+    expect(saved.modelId).toBe("deepseek-chat");
     expect(saved.enabled).toBe(true);
   });
 
