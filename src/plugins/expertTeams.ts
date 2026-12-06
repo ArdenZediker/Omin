@@ -160,6 +160,10 @@ export const expertTeamRegistry = {
     return teamId ? runs.filter((run) => run.teamId === teamId) : runs;
   },
 
+  listRunsForParentSession(sessionId: string): ExpertTeamRun[] {
+    return readStore().runs.filter((run) => run.sessionId === sessionId);
+  },
+
   startRun(run: ExpertTeamRun): ExpertTeamRun {
     const store = readStore();
     if (!store.teams.some((team) => team.id === run.teamId)) throw new Error("找不到对应的专家团");

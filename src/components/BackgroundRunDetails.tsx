@@ -152,6 +152,33 @@ export default function BackgroundRunDetails({ runId, getProjectLabel }: {
         ) : null}
         <span>{formatTokens(detail)}</span>
       </div>
+      {detail.expertTeamTasks && detail.expertTeamTasks.length > 0 ? (
+        <div className="background-run-details__team-ledger" aria-label="专家团运行台账">
+          <span className="background-run-details__ledger-title">任务台账</span>
+          {detail.expertTeamTasks.map((task) => (
+            <div key={task.id} className="background-run-details__ledger-row">
+              <span className="background-run-details__ledger-name">{task.title}</span>
+              <span className={`background-run-details__ledger-state background-run-details__ledger-state--${task.status}`}>
+                {task.status === "completed" ? "已完成" : task.status === "in_progress" ? "进行中" : task.status === "blocked" ? "受阻" : "待处理"}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {detail.expertTeamReports && detail.expertTeamReports.length > 0 ? (
+        <div className="background-run-details__team-ledger" aria-label="专家团成员汇报">
+          <span className="background-run-details__ledger-title">成员汇报</span>
+          {detail.expertTeamReports.slice(0, 4).map((report) => (
+            <article key={`${report.runId}:${report.fromMemberId}:${report.createdAt}`} className="background-run-details__report">
+              <strong>{report.memberName}</strong>
+              <p>{report.content}</p>
+            </article>
+          ))}
+          {detail.expertTeamReports.length > 4 ? (
+            <span className="background-run-details__ledger-more">还有 {detail.expertTeamReports.length - 4} 条汇报</span>
+          ) : null}
+        </div>
+      ) : null}
       {detail.toolFailures > 0 || detail.notDispatchedTools > 0 || detail.pendingToolCalls > 0 || detail.unknownToolOutcomes > 0 ? (
         <div className="background-run-details__notice">
           {detail.toolFailures > 0 ? `${detail.toolFailures} 次工具执行失败` : null}

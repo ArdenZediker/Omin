@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../agent-core";
+import { afterEach, describe, expect, it } from "vitest";
+import { readSqliteBackedJson, saveSqliteBackedValue } from "../app/sqliteStorage";
 import { projectBackgroundRunDetail } from "./backgroundRunDetails";
+import { createBackgroundSubAgentRecord } from "./backgroundSubAgent";
+import { expertTeamRegistry, EXPERT_TEAMS_STORAGE_KEY } from "../plugins/expertTeams";
 
 const record = {
   version: 1 as const,
@@ -20,6 +23,9 @@ function event<T extends AgentEvent["type"]>(type: T, at: number, payload: Extra
 }
 
 describe("projectBackgroundRunDetail", () => {
+  afterEach(() => {
+    saveSqliteBackedValue(EXPERT_TEAMS_STORAGE_KEY, JSON.stringify({ teams: [], runs: [] }));
+  });
   it("counts unique model retries and failures only for the dispatch turn", () => {
     const retry = { turn: 1, step: 1, attempt: 1, delayMs: 1_000, reason: "server-error" as const };
     const events = [
@@ -204,5 +210,68 @@ describe("projectBackgroundRunDetail", () => {
     const events: AgentEvent[] = [];
     expect(projectBackgroundRunDetail({ ...record, expertTeamId: "team-1", expertTeamName: "评审团" }, events).expertTeamLabel)
       .toBe("评审团");
+  });
+
+  it("projects the sibling team run ledger without duplicating shared members", () => {
+    const parent = "parent-session";
+    const now = Date.now();
+    const team = {
+      id: "team-ledger",
+      name: "评审团",
+      description: "check",
+      members: [
+        { id: "member-a", expertId: "expert-a", name: "写作", role: "writer" },
+        { id: "member-b", expertId: "expert-b", name: "复核", role: "reviewer" },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const run = {
+      id: "team-run-1",
+      teamId: team.id,
+      sessionId: parent,
+      status: "completed" as const,
+      createdAt: now,
+      updatedAt: now,
+      events: [
+        {
+          type: "task_created" as const,
+          task: {
+            id: "task-1", title: "初稿", description: "draft", ownerMemberId: "member-a",
+            blockedBy: [], status: "completed" as const, revision: 1, updatedAt: now,
+          },
+        },
+        {
+          type: "message_sent" as const,
+          message: { id: "message-1", fromMemberId: "member-a", toMemberId: "lead" as const, content: "结论：可以发布", createdAt: now + 1 },
+        },
+      ],
+    };
+    const prior = readSqliteBackedJson<{ teams?: unknown[]; runs?: unknown[] }>(EXPERT_TEAMS_STORAGE_KEY, {});
+    saveSqliteBackedValue(EXPERT_TEAMS_STORAGE_KEY, JSON.stringify({ teams: [...prior.teams ?? [], team], runs: [run] }));
+    const sibling = [
+      { ...record, runId: "run-a", parentSessionId: parent, childSessionId: "child-a", expertId: "expert-a", expertName: "写作", expertTeamId: team.id, expertTeamName: team.name },
+      { ...record, runId: "run-b", parentSessionId: parent, childSessionId: "child-b", expertId: "expert-b", expertName: "复核", expertTeamId: team.id, expertTeamName: team.name },
+    ];
+    for (const entry of sibling) {
+      createBackgroundSubAgentRecord({
+        runId: entry.runId,
+        parentSessionId: entry.parentSessionId,
+        childSessionId: entry.childSessionId,
+        task: entry.task,
+        model: entry.model,
+        expertId: entry.expertId,
+        expertTeamId: entry.expertTeamId,
+        expertTeamName: entry.expertTeamName,
+        projectId: entry.projectId,
+      });
+    }
+    const first = projectBackgroundRunDetail(sibling[0], []);
+    const second = projectBackgroundRunDetail(sibling[1], []);
+    expect(first.expertTeamTasks?.map((task) => task.title)).toEqual(["初稿"]);
+    expect(first.expertTeamReports?.map((entry) => entry.memberName)).toEqual(["写作"]);
+    expect(second.expertTeamTasks?.length).toBe(1);
+    expect(second.expertTeamReports?.length).toBe(1);
+    expect(expertTeamRegistry.listRunsForParentSession(parent).length).toBe(1);
   });
 });

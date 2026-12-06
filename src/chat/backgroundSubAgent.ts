@@ -131,6 +131,9 @@ export function createBackgroundSubAgentRecord(options: {
   task: string;
   model: string;
   expertId?: string;
+  expertName?: string;
+  expertTeamId?: string;
+  expertTeamName?: string;
   projectId?: string;
 }): BackgroundSubAgentRecord {
   const now = Date.now();

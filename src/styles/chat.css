@@ -6942,6 +6942,46 @@ span.exec-web-item__title:hover {
 .background-run-details__refresh:disabled { cursor: default; opacity: .6; }
 
 .background-run-details__notice { color: var(--omni-warning, #b7791f); }
+.background-run-details__team-ledger {
+  display: grid;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--omni-border, rgba(15, 23, 42, .12)) 70%, transparent);
+}
+.background-run-details__ledger-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--omni-message-secondary, #525866);
+}
+.background-run-details__ledger-row,
+.background-run-details__report {
+  display: grid;
+  gap: 2px;
+}
+.background-run-details__ledger-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.background-run-details__ledger-name,
+.background-run-details__report p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--omni-message-primary, #1f2937);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.background-run-details__ledger-state { font-size: 11px; }
+.background-run-details__ledger-state--completed { color: var(--omni-success, #3c9367); }
+.background-run-details__ledger-state--in_progress { color: var(--omni-accent, #4567ed); }
+.background-run-details__ledger-state--blocked,
+.background-run-details__ledger-state--pending { color: var(--omni-message-muted, #646a73); }
+.background-run-details__report strong { font-size: 11px; color: var(--omni-message-secondary, #525866); }
+.background-run-details__report p {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.background-run-details__ledger-more { font-size: 11px; color: var(--omni-message-muted, #646a73); }
 .background-run-details__spin { animation: exec-action-spin 900ms linear infinite; }
 
 .exec-action__file {

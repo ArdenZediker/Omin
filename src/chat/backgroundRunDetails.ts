@@ -1,5 +1,7 @@
 import { findAgentRun, type AgentEvent, type AgentTokenUsage } from "../agent-core";
-import type { BackgroundSubAgentRecord } from "./backgroundSubAgent";
+import { listBackgroundSubAgents, type BackgroundSubAgentRecord } from "./backgroundSubAgent";
+import { expertTeamRegistry, projectTeamMessages, projectTeamTasks } from "../plugins/expertTeams";
+import type { ExpertTeamMessage, ExpertTeamTask } from "../plugins/expertTeams";
 
 export type BackgroundRunDetailStatus = "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
 
@@ -24,6 +26,13 @@ export type BackgroundRunDetail = {
   toolNames: string[];
   expertLabel?: string;
   expertTeamLabel?: string;
+  /** Team ledger projected from sibling dispatches in the same parent session. */
+  expertTeamTasks?: ExpertTeamTask[];
+  expertTeamReports?: Array<Pick<ExpertTeamMessage, "fromMemberId" | "content" | "createdAt"> & {
+    memberName: string;
+    runId: string;
+    runStatus: string;
+  }>;
   projectLabel?: string;
   recoveryCredentials?: {
     attempt: number;
@@ -72,6 +81,51 @@ function eventStatus(record: BackgroundSubAgentRecord, events: readonly AgentEve
   return record.status;
 }
 
+/**
+ * Team runs live in a UI-side registry while durable dispatches live in the
+ * Host. Rebuild the compact task/report ledger from sibling team dispatches so
+ * a member's detail can still show the whole round without coupling the two
+ * stores. Unknown members stay identifiable by registry member id.
+ */
+function projectTeamLedger(
+  records: readonly BackgroundSubAgentRecord[],
+): Pick<BackgroundRunDetail, "expertTeamTasks" | "expertTeamReports"> {
+  const memberNameById = new Map<string, string>();
+  const runByMember = new Map(records.map((record) => {
+    const run = expertTeamRegistry.listRunsForParentSession(record.parentSessionId)
+      .find((entry) => entry.teamId === record.expertTeamId);
+    const team = run ? expertTeamRegistry.get(run.teamId) : null;
+    if (team) {
+      for (const member of team.members) {
+        if (!memberNameById.has(member.id)) memberNameById.set(member.id, member.name);
+      }
+    }
+    return [record.runId, run ?? null];
+  }));
+  const expertTeamReports = records.flatMap((record) => {
+    const run = runByMember.get(record.runId);
+    if (!run) return [];
+    return projectTeamMessages(run.events).map((message) => ({
+      fromMemberId: message.fromMemberId,
+      content: message.content,
+      createdAt: message.createdAt,
+      memberName: memberNameById.get(message.fromMemberId) ?? message.fromMemberId,
+      runId: run.id,
+      runStatus: run.status,
+    }));
+  });
+  const expertTeamTasks = records.flatMap((record) => {
+    const run = runByMember.get(record.runId);
+    return run ? projectTeamTasks(run.events) : [];
+  });
+  const taskById = new Map(expertTeamTasks.map((task) => [task.id, task]));
+  const reportById = new Map(expertTeamReports.map((report) => [`${report.runId}:${report.fromMemberId}:${report.createdAt}`, report]));
+  return {
+    expertTeamTasks: taskById.size ? [...taskById.values()] : undefined,
+    expertTeamReports: reportById.size ? [...reportById.values()].sort((left, right) => left.createdAt - right.createdAt) : undefined,
+  };
+}
+
 /** Prefer the durable session project title; fall back to the dispatch record's raw id. */
 function resolveHostProjectLabel(record: BackgroundSubAgentRecord, sessionEvents: readonly AgentEvent[]): string | undefined {
   const createdEvent = sessionEvents.find((event) => event.type === "session/created");
@@ -105,6 +159,9 @@ export function projectBackgroundRunDetail(
 ): BackgroundRunDetail {
   const sessionEvents = record.hostInput ? events.filter((event) => event.sessionId === record.hostInput?.sessionId) : events;
   const hostProjectLabel = resolveHostProjectLabel(record, sessionEvents);
+  const teamLedger = record.expertTeamId ? projectTeamLedger(
+    listBackgroundSubAgents(record.parentSessionId).filter((entry) => entry.expertTeamId === record.expertTeamId),
+  ) : {};
   const turn = findBackgroundDispatchTurn(sessionEvents, record.hostInput);
   if (turn === undefined) {
     const run = findAgentRun(sessionEvents, record.runId);
@@ -112,6 +169,7 @@ export function projectBackgroundRunDetail(
       const status = eventStatus(record, sessionEvents);
       return {
         ...emptyDetail(record, status),
+        ...teamLedger,
         startedAt: run.startedAt,
         finishedAt: run.finishedAt,
         durationMs: run.startedAt === null || run.finishedAt === null
@@ -120,7 +178,7 @@ export function projectBackgroundRunDetail(
       };
     }
     const status = TERMINAL_STATUSES.has(record.status) ? record.status : hostRunning ? "queued" : record.hostInput ? "outcome_unknown" : record.status;
-    return emptyDetail(record, status, hostProjectLabel);
+    return { ...emptyDetail(record, status, hostProjectLabel), ...teamLedger };
   }
   const firstTurn = sessionEvents.find((event) => event.type === "turn/started" && event.payload.turn === turn);
   const runEvents = sessionEvents.filter((event) => {
@@ -203,6 +261,7 @@ export function projectBackgroundRunDetail(
     } : {}),
     usage,
     usageExact,
+    ...teamLedger,
   };
 }
 
