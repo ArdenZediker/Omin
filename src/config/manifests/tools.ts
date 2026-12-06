@@ -44,13 +44,13 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     id: "search_sessions",
     command: "/search_sessions",
     title: "Search Sessions",
-    description: "Search local sessions by title or content",
+    description: "Search local sessions by title or message content",
     concurrencySafe: true,
-    promptContribution: "Call /search_sessions <keyword> to search local chat history by title or content.",
+    promptContribution: "Call /search_sessions <keyword> to search local chat history by title or message content; results include stable message anchors for exact read-back.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Search keyword; matches session title or content" },
+        query: { type: "string", description: "Search keyword; matches session title or message content" },
       },
       required: ["query"],
     },
@@ -61,13 +61,17 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Read Session",
     description: "Read the context of a specified session",
     concurrencySafe: true,
-    promptContribution: "Call /read_session <sessionId> to read the full context of a past session.",
+    promptContribution: "Call /read_session <sessionId> to read a past session; add <query> to read back matching messages with stable anchors.",
     parameters: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
           description: "Target session ID (obtain it via /search_sessions first)",
+        },
+        query: {
+          type: "string",
+          description: "Optional read-back keyword; returns matching messages with stable anchors instead of the latest-session preview",
         },
       },
       required: ["sessionId"],

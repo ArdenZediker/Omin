@@ -779,7 +779,8 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     command: searchSessionsTool.command,
     title: searchSessionsTool.title,
     execute: async (resolvedCommand, context) => {
-      const query = resolvedCommand.args.trim();
+      const json = parseToolJsonArgs(resolvedCommand.args);
+      const query = strArg(json, "query") ?? resolvedCommand.args.trim();
       if (!query) return { ok: false, error: "用法：/search_sessions 关键词" };
 
       const matchedSessions = runtime.searchChatSessions(query);
@@ -787,9 +788,47 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         return { ok: true, outputText: `没有会话包含“${query}”。`, data: [] };
       }
 
-      const lines = matchedSessions.slice(0, 8).map((session, index) => {
-        const marker = context.activeChatId === session.id ? " [当前]" : "";
-        return `${index + 1}. ${session.title}${marker} | ID=${session.id} | ${session.messages.length} 条消息`;
+      const sessionHits: Array<{
+        sessionId: string;
+        title: string;
+        messageCount: number;
+        matches: Array<{ anchor: string; role: string; excerpt: string }>;
+      }> = [];
+      for (const session of matchedSessions.slice(0, 8)) {
+        const matches: Array<{ anchor: string; role: string; excerpt: string }> = [];
+        if (session.title.toLowerCase().includes(query.toLowerCase())) {
+          matches.push({
+            anchor: `${session.id}:title`,
+            role: "标题",
+            excerpt: session.title,
+          });
+        }
+        session.messages.forEach((message, messageIndex) => {
+          const content = message.content.toLowerCase();
+          if (!content.includes(query.toLowerCase())) return;
+          const at = message.content.toLowerCase().indexOf(query.toLowerCase());
+          const start = Math.max(0, at - 40);
+          const before = start > 0 ? "…" : "";
+          const excerpt = `${before}${message.content.slice(start, at + query.length + 80).trim()}${message.content.length > at + query.length + 80 ? "…" : ""}`;
+          matches.push({
+            anchor: `${session.id}:message:${messageIndex}`,
+            role: getMessageRoleLabel(message.role),
+            excerpt,
+          });
+        });
+        sessionHits.push({
+          sessionId: session.id,
+          title: session.title,
+          messageCount: session.messages.length,
+          matches: matches.slice(0, 3),
+        });
+      }
+
+      const markerFor = (sessionId: string) =>
+        context.activeChatId === sessionId ? " [当前]" : "";
+      const lines = sessionHits.map((session, index) => {
+        const anchors = session.matches.map((match) => match.anchor).join(" ");
+        return `${index + 1}. ${session.title}${markerFor(session.sessionId)} | ID=${session.sessionId} | ${session.messageCount} 条消息 | 锚点：${anchors}`;
       });
 
       return {
@@ -798,10 +837,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           `找到 ${matchedSessions.length} 个相关会话：`,
           ...lines,
         ].join("\n"),
-        data: matchedSessions.map((session) => ({
-          id: session.id,
-          title: session.title,
-        })),
+        data: sessionHits,
       };
     },
   });
@@ -811,21 +847,45 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     command: readSessionTool.command,
     title: readSessionTool.title,
     execute: async (resolvedCommand) => {
-      const sessionId = resolvedCommand.args.trim();
+      const json = parseToolJsonArgs(resolvedCommand.args);
+      const sessionId = strArg(json, "sessionId") ?? resolvedCommand.args.trim();
       if (!sessionId)
         return { ok: false, error: "用法：/read_session 会话 ID" };
       const session = runtime.getChatSessionById(sessionId);
       if (!session) return { ok: false, error: `未找到会话：${sessionId}` };
 
-      const preview = session.messages
-        .slice(-8)
-        .map((message, index) => {
-          const content = message.content.trim() || "[空内容]";
-          const clipped =
-            content.length > 120 ? `${content.slice(0, 117)}...` : content;
-          return `${index + 1}. ${getMessageRoleLabel(message.role)}：${clipped}`;
+      const query = strArg(json, "query");
+      const normalizedQuery = query?.toLowerCase();
+      const readBack = query
+        ? session.messages.flatMap((message, messageIndex) => {
+            const at = message.content.toLowerCase().indexOf(normalizedQuery ?? "");
+            if (at < 0) return [];
+            const start = Math.max(0, at - 40);
+            const before = start > 0 ? "…" : "";
+            const excerpt = `${before}${message.content.slice(start, at + (normalizedQuery?.length ?? 0) + 80).trim()}${message.content.length > at + (normalizedQuery?.length ?? 0) + 80 ? "…" : ""}`;
+            return [{
+              anchor: `${session.id}:message:${messageIndex}`,
+              role: getMessageRoleLabel(message.role),
+              excerpt,
+            }];
+          }).slice(0, 12)
+        : session.messages.slice(-8).map((message, index) => ({
+            anchor: `${session.id}:message:${Math.max(0, session.messages.length - 8) + index}`,
+            role: getMessageRoleLabel(message.role),
+            excerpt: message.content.trim() || "[空内容]",
+          }));
+
+      const preview = readBack
+        .map((entry, index) => {
+          const clipped = entry.excerpt.length > 200
+            ? `${entry.excerpt.slice(0, 197)}...`
+            : entry.excerpt;
+          return `${index + 1}. [${entry.anchor}] ${entry.role}：${clipped}`;
         })
         .join("\n");
+      if (query && readBack.length === 0) {
+        return { ok: true, outputText: `会话 ${session.title} 中没有包含“${query}”的消息。`, data: [] };
+      }
 
       return {
         ok: true,
@@ -833,6 +893,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           `会话：${session.title}`,
           `ID：${session.id}`,
           `消息数：${session.messages.length}`,
+          ...(query ? [`读取关键词：${query}`] : []),
           "",
           preview,
         ].join("\n"),
@@ -840,6 +901,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           id: session.id,
           title: session.title,
           messageCount: session.messages.length,
+          ...(query ? { query, matches: readBack } : {}),
         },
       };
     },

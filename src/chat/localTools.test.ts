@@ -110,6 +110,7 @@ describe("localTools", () => {
     expect(result?.outputText).toContain("找到 1 个相关会话：");
     expect(result?.outputText).toContain("当前会话 [当前]");
     expect(result?.outputText).toContain("2 条消息");
+    expect(result?.outputText).toContain("session-1:title");
   });
 
   it("读取会话时使用中文角色标签", async () => {
@@ -119,8 +120,45 @@ describe("localTools", () => {
 
     expect(result?.ok).toBe(true);
     expect(result?.outputText).toContain("会话：当前会话");
-    expect(result?.outputText).toContain("1. 用户：你好");
-    expect(result?.outputText).toContain("2. 项目：你好，有什么可以帮你？");
+    expect(result?.outputText).toContain("[session-1:message:0] 用户：你好");
+    expect(result?.outputText).toContain("[session-1:message:1] 项目：你好，有什么可以帮你？");
+  });
+
+  it("search returns stable message anchors and read-back restores an exact hit", async () => {
+    const exactSession: LocalToolSession = {
+      id: "session-2",
+      title: "项目计划",
+      messages: [
+        { role: "user", content: "项目优化方案" },
+        { role: "project", content: "旧结论：使用缓存优化接口。" },
+        { role: "user", content: "请继续" },
+      ],
+    };
+    const runtime = createRuntime({
+      searchChatSessions: vi.fn((query) =>
+        exactSession.messages.some((message) => message.content.includes(query)) ? [exactSession] : [],
+      ),
+      getChatSessionById: vi.fn((sessionId) =>
+        sessionId === exactSession.id ? exactSession : null,
+      ),
+    });
+
+    const search = await executeLocalTool(runtime, {
+      command: "/search_sessions",
+      args: JSON.stringify({ query: "缓存" }),
+    });
+    expect(search?.ok).toBe(true);
+    expect(search?.outputText).toContain("session-2:message:1");
+    expect(search?.outputText).toContain("3 条消息");
+
+    const readBack = await executeLocalTool(runtime, {
+      command: "/read_session",
+      args: JSON.stringify({ sessionId: "session-2", query: "缓存" }),
+    });
+    expect(readBack?.ok).toBe(true);
+    expect(readBack?.outputText).toContain("读取关键词：缓存");
+    expect(readBack?.outputText).toContain("[session-2:message:1] 项目：旧结论：使用缓存优化接口。");
+    expect(readBack?.outputText).not.toContain("请继续");
   });
 
   it("专家先进入草稿，明确发布后才安装并可用", async () => {
