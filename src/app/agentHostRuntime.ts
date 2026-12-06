@@ -821,6 +821,9 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
                 content: typeof outcome === "string"
                   ? outcome
                   : outcome.outputText,
+                ...(typeof outcome !== "string" && outcome.skillUsage
+                  ? { skillUsage: outcome.skillUsage }
+                  : {}),
               });
             }
           } catch (error: unknown) {

@@ -178,6 +178,24 @@ export class NativeStdioBridge implements NativeToolBridge {
         content: message.result.content,
         ...(message.result.isError === true ? { isError: true } : {}),
         ...(message.result.concludesTurn === true ? { concludesTurn: true } : {}),
+        ...(isRecord(message.result.skillUsage)
+          && typeof message.result.skillUsage.skillId === "string"
+          && typeof message.result.skillUsage.state === "string"
+          && typeof message.result.skillUsage.contentHash === "string"
+          ? {
+              skillUsage: {
+                skillId: message.result.skillUsage.skillId,
+                state: message.result.skillUsage.state as import("../adapters/types").SkillUsageState,
+                ...(typeof message.result.skillUsage.version === "string"
+                  ? { version: message.result.skillUsage.version }
+                  : {}),
+                contentHash: message.result.skillUsage.contentHash,
+                ...(typeof message.result.skillUsage.failureReason === "string"
+                  ? { failureReason: message.result.skillUsage.failureReason }
+                  : {}),
+              },
+            }
+          : {}),
       });
       return true;
     }

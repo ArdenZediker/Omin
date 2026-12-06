@@ -106,6 +106,9 @@ function createRecoveredMessage(
           turn.reason?.kind === "failed" ? turn.reason.message : "未知错误"
         }`
       : "";
+  const skillUsage = turn.toolResults
+    .map((result) => result.skillUsage)
+    .filter((record): record is NonNullable<typeof record> => Boolean(record));
 
   return {
     role: "project",
@@ -113,6 +116,7 @@ function createRecoveredMessage(
     ...(reasoning ? { reasoning } : {}),
     ...(turn.toolResults.length ? { toolCallResults: turn.toolResults } : {}),
     ...(turn.steps.length ? { steps: turn.steps } : {}),
+    ...(skillUsage.length ? { skillUsage } : {}),
     ...((hasUsage || turn.toolResults.length > 0)
       ? {
           turnUsage: {
@@ -219,6 +223,7 @@ export function projectAgentHostTurns(
           arguments: call?.arguments ?? "",
           result,
           isError: event.payload.isError,
+          ...(event.payload.skillUsage ? { skillUsage: event.payload.skillUsage } : {}),
           ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
           round: event.payload.step,
         });
@@ -229,6 +234,7 @@ export function projectAgentHostTurns(
           arguments: call?.arguments ?? "",
           result,
           ...(event.payload.isError ? { isError: true } : {}),
+          ...(event.payload.skillUsage ? { skillUsage: event.payload.skillUsage } : {}),
           ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
         });
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);

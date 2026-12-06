@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemorySessionEventStore } from "./event-store";
+import type { AgentEvent } from "./events";
 import { projectMessages } from "./message-projection";
 import type { ModelProvider, ModelRequest, ModelStreamEvent } from "./model";
 import { AgentRuntime, fingerprintAgentToolSchemas } from "./runtime";
@@ -1049,6 +1050,48 @@ describe("AgentRuntime", () => {
     expect(textBlocks(results[0].payload.message)).toBe("confirmed output");
     expect(events.find((event) => event.type === "run/settled")).toMatchObject({
       payload: { runId: "cancel-run", status: "outcome_unknown", reason: { kind: "aborted" } },
+    });
+  });
+
+  it("persists client skill evidence on the authoritative tool result", async () => {
+    const store = new InMemorySessionEventStore();
+    const tools = new AgentToolRegistry();
+    tools.register({
+      name: "use_skill",
+      description: "load skill",
+      parameters: {},
+      async execute() {
+        return {
+          content: "skill body",
+          skillUsage: {
+            skillId: "report",
+            state: "loaded-by-model",
+            version: "v1",
+            contentHash: "hash-1",
+          },
+        };
+      },
+    });
+    const runtime = new AgentRuntime({
+      store,
+      tools,
+      model: scriptedModel([[{
+        type: "finish",
+        reason: { kind: "tool-calls", calls: [{ id: "skill-1", name: "use_skill", arguments: "{}" }] },
+      }]]),
+      idFactory: fixedIds("skill"),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    await runtime.prompt(sessionId, "load report", { model: MODEL, run: { runId: "skill-run", source: "chat" } });
+
+    const result = (await store.read(sessionId)).find(
+      (event): event is Extract<AgentEvent, { type: "tool/result" }> => event.type === "tool/result",
+    );
+    expect(result?.payload.skillUsage).toEqual({
+      skillId: "report",
+      state: "loaded-by-model",
+      version: "v1",
+      contentHash: "hash-1",
     });
   });
 

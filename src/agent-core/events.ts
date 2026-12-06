@@ -139,6 +139,13 @@ export type AgentEvent =
       callId: string;
       name: string;
       isError: boolean;
+      skillUsage?: {
+        skillId: string;
+        state: "catalog-visible" | "loaded-by-model" | "explicit-user-invoked" | "load-failed";
+        version?: string;
+        contentHash: string;
+        failureReason?: string;
+      };
       recovery?: "unknown-outcome" | "not-dispatched";
     }>
   | AgentEventBase<"step/completed", {

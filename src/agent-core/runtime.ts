@@ -1182,7 +1182,15 @@ export class AgentRuntime {
       if (outcome.kind === "result") {
         // A returned result is authoritative even if cancellation arrived while
         // another parallel call was still running.
-        await this.appendToolResult(sessionId, turn, step, call, outcome.result);
+        await this.appendToolResult(
+          sessionId,
+          turn,
+          step,
+          call,
+          outcome.result,
+          undefined,
+          outcome.result.skillUsage,
+        );
         concluded ||= outcome.result.concludesTurn === true;
       } else if (outcome.kind === "unknown-outcome") {
         hasUnknownOutcome = true;
@@ -1226,6 +1234,7 @@ export class AgentRuntime {
     call: AgentToolCall,
     result: ToolExecutionResult,
     recovery?: AgentEventOf<"tool/result">["payload"]["recovery"],
+    skillUsage?: AgentEventOf<"tool/result">["payload"]["skillUsage"],
   ): Promise<AgentEventOf<"tool/result">> {
     return this.appendEvent(sessionId, {
       type: "tool/result",
@@ -1235,6 +1244,7 @@ export class AgentRuntime {
         callId: call.id,
         name: call.name,
         isError: result.isError === true,
+        ...(skillUsage ? { skillUsage } : {}),
         ...(recovery ? { recovery } : {}),
         message: this.message("tool", [{ type: "text", text: result.content }], {
           callId: call.id,

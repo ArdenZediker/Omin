@@ -56,6 +56,7 @@ export interface AgentHostClientToolResult {
   content: string;
   isError?: boolean;
   concludesTurn?: boolean;
+  skillUsage?: import("../adapters/types").SkillUsageRecord;
 }
 
 function errorMessage(error: unknown): string {

@@ -19,6 +19,8 @@ export interface ToolExecutionResult {
   content: string;
   isError?: boolean;
   concludesTurn?: boolean;
+  /** Durable skill evidence supplied by client-side skill tools. */
+  skillUsage?: import("../adapters/types").SkillUsageRecord;
 }
 
 /** Use only at an execution boundary that can prove the tool did not run. */

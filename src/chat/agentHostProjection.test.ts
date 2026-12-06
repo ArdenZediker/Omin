@@ -145,6 +145,44 @@ describe("Agent Host transcript projection", () => {
       .map((step) => step.recovery)).toEqual(["unknown-outcome", "not-dispatched"]);
   });
 
+  it("recovers durable skill evidence into messages and tool results", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/call", payload: {
+        turn: 1, step: 1,
+        call: { id: "skill-1", name: "use_skill", arguments: "{\"skill\":\"report\"}" },
+      } }, 2),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "skill-1", name: "use_skill", isError: false,
+        skillUsage: {
+          skillId: "report",
+          state: "loaded-by-model",
+          version: "v2",
+          contentHash: "hash-2",
+        },
+        message: { id: "skill-result", role: "tool", createdAt: 3, content: [{ type: "text", text: "技能正文" }] },
+      } }, 3),
+      event({ type: "turn/completed", payload: {
+        turn: 1, reason: { kind: "completed" },
+      } }, 4),
+    ], "host-1");
+
+    expect(turns[0].message.skillUsage).toEqual([{
+      skillId: "report",
+      state: "loaded-by-model",
+      version: "v2",
+      contentHash: "hash-2",
+    }]);
+    expect(turns[0].message.toolCallResults?.[0].skillUsage).toMatchObject({
+      skillId: "report",
+      state: "loaded-by-model",
+    });
+    expect(turns[0].message.steps?.[0]).toMatchObject({
+      type: "tool_call",
+      skillUsage: { skillId: "report", state: "loaded-by-model" },
+    });
+  });
+
   it("collapses retry lifecycle events into one stable timeline row per model request attempt", () => {
     const turns = projectAgentHostTurns([
       event({ type: "turn/started", payload: { turn: 2 } }, 1),

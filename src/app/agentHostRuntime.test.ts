@@ -591,6 +591,12 @@ describe("runAgentHostTurn", () => {
       outputText: "todos updated",
       path: "D:/workspace/TODO.md",
       artifact: { artifactId: "artifact-1", title: "TODO" },
+      skillUsage: {
+        skillId: "todo-planner",
+        state: "loaded-by-model" as const,
+        version: "v1",
+        contentHash: "hash-1",
+      },
     }));
 
     const result = await runAgentHostTurn({
@@ -618,7 +624,15 @@ describe("runAgentHostTurn", () => {
     }, { signal: expect.any(AbortSignal) });
     expect(mocks.respondAgentHostClientToolCall).toHaveBeenCalledWith(
       "client-call-1",
-      { content: "todos updated" },
+      {
+        content: "todos updated",
+        skillUsage: {
+          skillId: "todo-planner",
+          state: "loaded-by-model",
+          version: "v1",
+          contentHash: "hash-1",
+        },
+      },
     );
     expect(result).toMatchObject({
       content: "done",
