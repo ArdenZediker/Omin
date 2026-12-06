@@ -202,6 +202,37 @@ describe("AgentRuntime", () => {
     });
   });
 
+  it("records precheck compaction evidence without changing turn state", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const trace = {
+      id: "compact-precheck-1",
+      at: 1,
+      trigger: "precheck",
+      method: "summarize",
+      state: "applied",
+      removedCount: 5,
+      beforeTokens: 1_400,
+      afterTokens: 500,
+    } as const;
+
+    await runtime.recordCompaction(sessionId, trace, {
+      beforeMessageCount: 26,
+      afterMessageCount: 21,
+    });
+
+    const events = await store.read(sessionId);
+    expect(events.find((event) => event.type === "session/compacted")).toMatchObject({
+      payload: {
+        trace: { ...trace },
+        beforeMessageCount: 26,
+        afterMessageCount: 21,
+      },
+    });
+    expect(events.some((event) => event.type === "turn/started" || event.type === "run/started")).toBe(false);
+  });
+
   it("passes the unattended run marker to client tool execution", async () => {
     const store = new InMemorySessionEventStore();
     const observedContexts: Array<{ unattended?: boolean }> = [];

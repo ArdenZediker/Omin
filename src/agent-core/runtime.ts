@@ -1,4 +1,5 @@
 import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "../chat/clarificationProtocol";
+import type { CompactionTrace } from "../chat/compactionTrace";
 import type {
   AgentEvent,
   AgentEventDraft,
@@ -509,6 +510,23 @@ export class AgentRuntime {
       },
     });
     await this.wakeDriver(state);
+  }
+
+  /**
+   * Persists a UI-side precheck compaction as durable evidence. The Host owns
+   * no compaction execution here; this receipt only makes the context rewrite
+   * visible to later event projections.
+   */
+  async recordCompaction(
+    sessionId: AgentSessionId,
+    trace: CompactionTrace,
+    counts: { beforeMessageCount: number; afterMessageCount: number },
+  ): Promise<void> {
+    await this.requireState(sessionId);
+    await this.appendEvent(sessionId, {
+      type: "session/compacted",
+      payload: { trace, ...counts },
+    });
   }
 
   subscribe(sessionId: AgentSessionId, listener: AgentEventListener): () => void {

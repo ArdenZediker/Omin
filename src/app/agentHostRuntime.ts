@@ -59,6 +59,7 @@ import {
   forkAgentSession,
   ensureAgentHost,
   failAgentHostClientToolCall,
+  compactAgentSession,
   promptAgentSession,
   readAgentEvents,
   respondAgentHostClientToolCall,
@@ -609,6 +610,10 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       });
       if (pressure.compaction?.trace) {
         options.onCompactionTrace?.(pressure.compaction.trace);
+        await compactAgentSession(hostSessionId, pressure.compaction.trace, {
+          beforeMessageCount: options.history.length,
+          afterMessageCount: pressure.messages.length,
+        });
       }
     } catch {
       // Pressure compaction is advisory only; never block the Host turn.

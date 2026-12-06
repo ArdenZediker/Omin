@@ -61,6 +61,13 @@ export type AgentEvent =
       toolSchemaFingerprint: string;
       toolCount: number;
     }>
+  | AgentEventBase<"session/compacted", {
+      trace: import("../chat/compactionTrace").CompactionTrace;
+      /** Request-message count supplied by the UI before the turn started. */
+      beforeMessageCount: number;
+      /** Request-message count after pressure compaction. */
+      afterMessageCount: number;
+    }>
   | AgentEventBase<"agent/status", {
       status: "idle" | "running";
     }>

@@ -152,6 +152,17 @@ export class AgentHost {
         );
         return {};
       }
+      case "session.compact":
+        this.trackSession(request.params.sessionId);
+        await this.runtime.recordCompaction(
+          request.params.sessionId,
+          request.params.trace,
+          {
+            beforeMessageCount: request.params.beforeMessageCount,
+            afterMessageCount: request.params.afterMessageCount,
+          },
+        );
+        return {};
       case "session.prompt":
       case "session.followup": {
         this.trackSession(request.params.sessionId);

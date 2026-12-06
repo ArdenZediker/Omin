@@ -509,6 +509,52 @@ describe("AgentHost", () => {
     });
   });
 
+  it("persists UI-side precheck compaction as durable session evidence", async () => {
+    const host = new AgentHost(runtime());
+    const created = await host.handle(request("compact-create", {
+      command: "session.create",
+      params: { cwd: "/workspace" },
+    }));
+    if (!created.ok || !("sessionId" in created.result)) {
+      throw new Error("session.create failed");
+    }
+    const trace = {
+      id: "compact-precheck-1",
+      at: 1,
+      trigger: "precheck",
+      method: "summarize",
+      state: "applied",
+      removedCount: 3,
+      beforeTokens: 900,
+      afterTokens: 280,
+    } as const;
+
+    await expect(host.handle(request("compact", {
+      command: "session.compact",
+      params: {
+        sessionId: created.result.sessionId,
+        trace,
+        beforeMessageCount: 20,
+        afterMessageCount: 17,
+      },
+    }))).resolves.toMatchObject({ ok: true, result: {} });
+
+    const inspected = await host.handle(request("compact-inspect", {
+      command: "session.inspect",
+      params: { sessionId: created.result.sessionId },
+    }));
+    if (!inspected.ok || !("events" in inspected.result)) {
+      throw new Error("session.inspect failed");
+    }
+    expect(inspected.result.events.find((event) => event.type === "session/compacted")).toMatchObject({
+      payload: {
+        trace: { ...trace },
+        beforeMessageCount: 20,
+        afterMessageCount: 17,
+      },
+    });
+  });
+
 });
 
 describe("HostStdioServer", () => {

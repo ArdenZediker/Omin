@@ -111,6 +111,33 @@ describe("Agent Host transcript projection", () => {
     });
   });
 
+  it("recovers precheck compaction evidence before its first turn", () => {
+    const trace = {
+      id: "compact-precheck-1",
+      at: 1,
+      trigger: "precheck",
+      method: "summarize",
+      state: "applied",
+      removedCount: 4,
+      beforeTokens: 1200,
+      afterTokens: 420,
+    } as const;
+    const [turn] = projectAgentHostTurns([
+      event({
+        type: "session/compacted",
+        payload: { trace, beforeMessageCount: 24, afterMessageCount: 20 },
+      }, 1),
+      ...completedEvents(),
+    ], "host-1");
+
+    expect(turn.message.compactionTraces).toEqual([{ ...trace }]);
+    expect(turn.message.agentHost).toEqual({
+      sessionId: "host-1",
+      turn: 1,
+      completedSeq: 7,
+    });
+  });
+
   it("preserves cancellation recovery receipts in the durable chat timeline", () => {
     const turns = projectAgentHostTurns([
       event({ type: "turn/started", payload: { turn: 1 } }, 1),

@@ -321,6 +321,18 @@ export async function resumeQueuedAgentRun(
   });
 }
 
+export async function compactAgentSession(
+  sessionId: AgentSessionId,
+  trace: import("../chat/compactionTrace").CompactionTrace,
+  counts: { beforeMessageCount: number; afterMessageCount: number },
+): Promise<void> {
+  await requestAgentHost("session.compact", {
+    sessionId,
+    trace,
+    ...counts,
+  });
+}
+
 export async function promptAgentSession(
   sessionId: AgentSessionId,
   content: string,

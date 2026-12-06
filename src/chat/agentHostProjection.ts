@@ -34,6 +34,7 @@ interface PendingTurn {
   calls: Map<string, { name: string; arguments: string }>;
   toolResults: ChatToolCallResult[];
   steps: ChatStep[];
+  compactionTraces: import("./compactionTrace").CompactionTrace[];
   usage: ReturnType<typeof emptyAgentUsage>;
   sawUsage: boolean;
   completedSeq: number;
@@ -109,6 +110,7 @@ function createRecoveredMessage(
   const skillUsage = turn.toolResults
     .map((result) => result.skillUsage)
     .filter((record): record is NonNullable<typeof record> => Boolean(record));
+  const compactionTraces = turn.compactionTraces.slice(-20);
 
   return {
     role: "project",
@@ -117,6 +119,7 @@ function createRecoveredMessage(
     ...(turn.toolResults.length ? { toolCallResults: turn.toolResults } : {}),
     ...(turn.steps.length ? { steps: turn.steps } : {}),
     ...(skillUsage.length ? { skillUsage } : {}),
+    ...(compactionTraces.length ? { compactionTraces } : {}),
     ...((hasUsage || turn.toolResults.length > 0)
       ? {
           turnUsage: {
@@ -148,6 +151,7 @@ export function projectAgentHostTurns(
 ): RecoveredAgentHostTurn[] {
   const turns = new Map<number, PendingTurn>();
   const started = new Set<number>();
+  const pendingPrecheckTraces: { seq: number; trace: import("./compactionTrace").CompactionTrace }[] = [];
 
   const ensureTurn = (turnNumber: number): PendingTurn => {
     const existing = turns.get(turnNumber);
@@ -159,6 +163,7 @@ export function projectAgentHostTurns(
       calls: new Map(),
       toolResults: [],
       steps: [],
+      compactionTraces: [],
       usage: emptyAgentUsage(),
       sawUsage: false,
       completedSeq: 0,
@@ -172,6 +177,14 @@ export function projectAgentHostTurns(
       case "turn/started": {
         started.add(event.payload.turn);
         const turn = ensureTurn(event.payload.turn);
+        for (const pending of pendingPrecheckTraces) {
+          if (pending.seq < event.seq) {
+            turn.compactionTraces.push(pending.trace);
+          }
+        }
+        for (let index = pendingPrecheckTraces.length - 1; index >= 0; index -= 1) {
+          if (pendingPrecheckTraces[index].seq < event.seq) pendingPrecheckTraces.splice(index, 1);
+        }
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }
@@ -246,6 +259,11 @@ export function projectAgentHostTurns(
         turn.completedSeq = event.seq;
         break;
       }
+      case "session/compacted":
+        if (event.payload.trace.trigger === "precheck") {
+          pendingPrecheckTraces.push({ seq: event.seq, trace: event.payload.trace });
+        }
+        break;
       default:
         break;
     }
@@ -269,7 +287,7 @@ export function projectAgentHostTurns(
           agentHost,
         ),
       };
-    });
+    })
 }
 
 function hasProjectedTurn(

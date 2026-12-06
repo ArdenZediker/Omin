@@ -68,6 +68,17 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.compact";
+      params: {
+        sessionId: AgentSessionId;
+        trace: import("../chat/compactionTrace").CompactionTrace;
+        beforeMessageCount: number;
+        afterMessageCount: number;
+      };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "session.prompt" | "session.followup";
       params: {
         sessionId: AgentSessionId;

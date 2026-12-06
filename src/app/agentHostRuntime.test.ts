@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   agentSessionStatus: vi.fn(),
   cancelAgentSession: vi.fn(),
   configureAgentSessionTools: vi.fn(),
+  compactAgentSession: vi.fn(),
+  compactHistoryNow: vi.fn(),
   createAgentModelConfig: vi.fn(),
   createAgentSession: vi.fn(),
   deleteAgentSession: vi.fn(),
@@ -36,6 +38,7 @@ vi.mock("./agentHostClient", () => ({
   agentSessionStatus: mocks.agentSessionStatus,
   cancelAgentSession: mocks.cancelAgentSession,
   configureAgentSessionTools: mocks.configureAgentSessionTools,
+  compactAgentSession: mocks.compactAgentSession,
   createAgentModelConfig: mocks.createAgentModelConfig,
   createAgentSession: mocks.createAgentSession,
   deleteAgentSession: mocks.deleteAgentSession,
@@ -53,6 +56,10 @@ vi.mock("./agentHostClient", () => ({
   subscribeAgentHostClientToolCalls: mocks.subscribeAgentHostClientToolCalls,
   subscribeAgentHostEvents: mocks.subscribeAgentHostEvents,
   waitAgentSessionIdle: mocks.waitAgentSessionIdle,
+}));
+
+vi.mock("../chat/engine", () => ({
+  compactHistoryNow: mocks.compactHistoryNow,
 }));
 
 import {
@@ -702,6 +709,68 @@ describe("runAgentHostTurn", () => {
     expect(mocks.promptAgentSession).not.toHaveBeenCalled();
     expect(result.content).toBe("resumed answer");
     expect(clientToolListener).toBeTypeOf("function");
+  });
+
+  it("persists precheck compaction to the host session before prompting", async () => {
+    let eventListener: ((message: unknown) => void) | undefined;
+    const onCompactionTrace = vi.fn();
+    const trace = {
+      id: "compact-precheck-runtime",
+      at: 1,
+      trigger: "precheck",
+      method: "summarize",
+      state: "applied",
+      removedCount: 6,
+      beforeTokens: 1_500,
+      afterTokens: 480,
+    } as const;
+    const history = [{ role: "user", content: "old question" }] as never[];
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-compaction": { hostSessionId: "host-compaction" } });
+    mocks.compactHistoryNow.mockResolvedValue({
+      messages: [],
+      compaction: {
+        removedCount: 6,
+        fallback: false,
+        trace,
+      },
+    });
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.subscribeAgentHostClientToolCalls.mockResolvedValue(() => undefined);
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => {
+        eventListener?.({ kind: "event", event: {
+          seq: 1, sessionId: "host-compaction", at: 1, type: "assistant/message",
+          payload: { turn: 1, step: 1, message: {
+            id: "assistant-compaction", role: "assistant", createdAt: 1,
+            content: [{ type: "text", text: "after compaction" }],
+          } },
+        } });
+        eventListener?.({ kind: "event", event: {
+          seq: 2, sessionId: "host-compaction", at: 2, type: "turn/completed",
+          payload: { turn: 1, reason: { kind: "completed" } },
+        } });
+      });
+      return "prompt-compaction";
+    });
+
+    const result = await runAgentHostTurn({
+      omniSessionId: "omni-compaction",
+      cwd: "D:/workspace",
+      history,
+      prompt: "continue",
+      modelId: "mock-model",
+      onCompactionTrace: onCompactionTrace,
+    });
+
+    expect(onCompactionTrace).toHaveBeenCalledWith(trace);
+    expect(mocks.compactAgentSession).toHaveBeenCalledWith("host-compaction", trace, {
+      beforeMessageCount: 1,
+      afterMessageCount: 0,
+    });
+    expect(result.content).toBe("after compaction");
   });
 
   it.each(["completed", "aborted", "failed"] as const)("projects queued follow-up turns separately when the later turn is %s", async (status) => {
