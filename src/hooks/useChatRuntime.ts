@@ -7,7 +7,7 @@ import { COMPACT_WINDOW_LABEL, CURRENT_MODEL_STORAGE_KEY, MAIN_WINDOW_LABEL, PET
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { loadBasicSettings } from "../app/settingsStore";
 import { snapshotAttachments } from "../app/outputStorage";
-import { cancelAgentHostTurn, getActiveAgentHostTurn, getAgentHostTurnStatus, queueAgentHostFollowUp, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
+import { cancelAgentHostTurn, getActiveAgentHostTurn, queueAgentHostFollowUp, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
 import { upsertModelRetryStep } from "../chat/agentHostProjection";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
@@ -18,7 +18,7 @@ import { formatExpertTeamReports, runExpertTeamRound } from "../chat/expertTeamR
 import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
-import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, listBackgroundSubAgents, readBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
+import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { resolveScheduledTaskResources, ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
@@ -59,8 +59,6 @@ import {
   createPreviewThrottler,
   createStructuredOutputFilter,
   backgroundSubAgentCardProjection,
-  backgroundRunRecordStatus,
-  resolveBackgroundInterruptOutcome,
   resolveRunReply,
   stripStructuredOutputBlocks,
   safelyEmitPetThoughtEvent,
@@ -786,33 +784,12 @@ export function useChatRuntime({
       if (!record || record.parentSessionId !== parentSessionId) {
         throw new Error("找不到当前会话拥有的后台子 Agent runId");
       }
-      const isActive = record.status === "queued" || record.status === "running";
-      const terminal: ReadonlySet<string> = new Set([
-        "completed", "failed", "interrupted", "outcome_unknown",
-      ]);
-      const reconcile = async () => {
-        const hostStatus = isActive && !abortControllersRef.current.has(record.childSessionId)
-          ? await getAgentHostTurnStatus(record.childSessionId)
-          : { running: true };
-        if (!hostStatus && (record.status === "queued" || record.status === "running")) {
-          const message = "Agent Host 中没有该子会话的运行映射，执行结果需要核对；系统不会自动重跑。";
-          transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
-          persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
-        } else if (hostStatus && !hostStatus.running && (record.status === "queued" || record.status === "running")) {
-          const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
-          if (outcome) {
-            transitionBackgroundSubAgent(record.runId, backgroundRunRecordStatus(outcome.status), {
-              ...(outcome.report ? { report: outcome.report } : {}),
-              ...(outcome.error ? { error: outcome.error } : {}),
-            });
-            persistBackgroundSubAgentOutcome(record.childSessionId, record.task, outcome.report ?? outcome.error ?? "后台子 Agent 已结束。");
-          } else {
-            const message = "Agent Host 当前没有该子会话的持久事件记录，执行结果需要核对；系统不会自动重跑。";
-            transitionBackgroundSubAgent(record.runId, "outcome_unknown", { error: message });
-            persistBackgroundSubAgentOutcome(record.childSessionId, record.task, message);
-          }
-        }
-      };
+      const isActive = isBackgroundSubAgentActive(record.status);
+      const reconcile = () => reconcileBackgroundSubAgent(record, {
+        readOutcome: readAgentHostTurnOutcome,
+        shouldApply: () => !abortControllersRef.current.has(record.childSessionId),
+        persistOutcome: persistBackgroundSubAgentOutcome,
+      });
       const summarizeRun = (latest: ReturnType<typeof readBackgroundSubAgent>) => {
         const current = latest ?? record;
         return `${current.runId} | ${current.status} | ${current.task}${current.report ? `\n\n${current.report}` : ""}${current.error ? `\n\n${current.error}` : ""}`;
@@ -827,13 +804,13 @@ export function useChatRuntime({
         const poll = request.signal ?? contextSignalRef.current;
         while (Date.now() < deadline) {
           const current = readBackgroundSubAgent(record.runId);
-          if (current && terminal.has(current.status)) return summarizeRun(current);
+          if (current && !isBackgroundSubAgentActive(current.status)) return summarizeRun(current);
           if (poll?.aborted) throw new Error("等待后台子 Agent 已取消");
           await new Promise((resolve) => setTimeout(resolve, Math.min(500, Math.max(1, deadline - Date.now()))));
         }
         await reconcile();
         const latest = readBackgroundSubAgent(record.runId) ?? record;
-        if (terminal.has(latest.status)) return summarizeRun(latest);
+        if (!isBackgroundSubAgentActive(latest.status)) return summarizeRun(latest);
         return `${latest.runId} | wait-timeout | ${latest.task}\n\n等待 ${timeoutMs}ms 后仍在运行；请稍后用 status 查询，不要自动重跑。`;
       }
       if (!isActive && request.action === "interrupt") {
@@ -851,12 +828,10 @@ export function useChatRuntime({
         const cancelled = await cancelAgentHostTurn(record.childSessionId, "已由父会话中断");
         if (!cancelled) throw new Error("后台子 Agent 没有可中断的 Agent Host 会话");
         await reconcile();
-        const latest = readBackgroundSubAgent(record.runId) ?? record;
-        const interruptOutcome = resolveBackgroundInterruptOutcome(latest);
-        if (!interruptOutcome.settled) {
-          transitionBackgroundSubAgent(record.runId, "interrupted", { error: "已由父会话中断" });
+        const final = readBackgroundSubAgent(record.runId) ?? record;
+        if (isBackgroundSubAgentActive(final.status)) {
+          return `已请求停止后台子 Agent ${final.runId}；尚未取得执行终态，请稍后用 status 核对。`;
         }
-        const final = readBackgroundSubAgent(record.runId) ?? latest;
         const card = backgroundSubAgentCardProjection(final);
         updateExpertTeamParentStep(parentSessionId, {
           type: "action",
@@ -889,28 +864,15 @@ export function useChatRuntime({
       ? [...parentRuns, activeChildRun]
       : parentRuns;
     void Promise.all(runs.map(async (record) => {
-      if (record.status !== "queued" && record.status !== "running") return;
-      if (abortControllersRef.current.has(record.childSessionId)) return;
       try {
-        const hostStatus = await getAgentHostTurnStatus(record.childSessionId);
-        if (cancelled) return;
-        if (hostStatus?.running) {
-          setSessionLoading(record.childSessionId, true);
-          return;
-        }
-        setSessionLoading(record.childSessionId, false);
-        const outcome = await readAgentHostTurnOutcome(record.childSessionId, record.hostInput);
-        if (cancelled) return;
-        const next = outcome
-          ? transitionBackgroundSubAgent(record.runId, backgroundRunRecordStatus(outcome.status), {
-              ...(outcome.report ? { report: outcome.report } : {}),
-              ...(outcome.error ? { error: outcome.error } : {}),
-            })
-          : transitionBackgroundSubAgent(record.runId, "outcome_unknown", {
-              error: "Agent Host 当前没有该子会话的持久事件记录。",
-            });
-        if (next) persistBackgroundSubAgentOutcome(record.childSessionId, record.task, next.report ?? next.error ?? "后台子 Agent 已结束。");
-        if (!next) return;
+        const next = await reconcileBackgroundSubAgent(record, {
+          readOutcome: readAgentHostTurnOutcome,
+          shouldApply: () => !cancelled && !abortControllersRef.current.has(record.childSessionId),
+          persistOutcome: persistBackgroundSubAgentOutcome,
+        });
+        if (cancelled || !next) return;
+        setSessionLoading(next.childSessionId, isBackgroundSubAgentActive(next.status));
+        if (isBackgroundSubAgentActive(next.status)) return;
         const card = backgroundSubAgentCardProjection(next);
         updateBackgroundSubAgentStep(record.parentSessionId, {
           type: "action",
@@ -924,7 +886,7 @@ export function useChatRuntime({
       }
     }));
     return () => { cancelled = true; };
-  }, [activeChatId, persistBackgroundSubAgentOutcome, setSessionLoading, updateExpertTeamParentStep]);
+  }, [activeChatId, persistBackgroundSubAgentOutcome, setSessionLoading, updateBackgroundSubAgentStep]);
 
   /** 流式推理增量合入时间线：最后一段是 reasoning 则追加文本（逐字上屏），否则新开一段 reasoning 步骤。
    *  与 appendLastProjectStep 配合，保证流式期间「思考 → 工具 → 思考」在时间线里实时可见。 */

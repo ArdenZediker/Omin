@@ -8,6 +8,16 @@ export type BackgroundSubAgentStatus =
   | "interrupted"
   | "outcome_unknown";
 
+export type BackgroundSubAgentOutcome = {
+  status: BackgroundSubAgentStatus;
+  report?: string;
+  error?: string;
+};
+
+export function isBackgroundSubAgentActive(status: BackgroundSubAgentStatus): boolean {
+  return status === "queued" || status === "running";
+}
+
 export type BackgroundSubAgentRecord = {
   version: 1;
   runId: string;
@@ -94,13 +104,7 @@ export function transitionBackgroundSubAgent(
 ): BackgroundSubAgentRecord | null {
   const current = readBackgroundSubAgent(runId);
   if (!current) return null;
-  const terminal = new Set<BackgroundSubAgentStatus>([
-    "completed",
-    "failed",
-    "interrupted",
-    "outcome_unknown",
-  ]);
-  if (terminal.has(current.status)) return current;
+  if (!isBackgroundSubAgentActive(current.status)) return current;
   if (status === "queued") return current;
   const next: BackgroundSubAgentRecord = {
     ...current,
@@ -111,6 +115,36 @@ export function transitionBackgroundSubAgent(
     ...(detail?.hostInput !== undefined ? { hostInput: detail.hostInput } : {}),
   };
   writeBackgroundSubAgent(next);
+  return next;
+}
+
+/** Apply an observation only while it still describes the same active dispatch. */
+export async function reconcileBackgroundSubAgent(
+  record: BackgroundSubAgentRecord,
+  options: {
+    readOutcome: (childSessionId: string, hostInput: BackgroundSubAgentRecord["hostInput"]) => Promise<BackgroundSubAgentOutcome | null>;
+    shouldApply: () => boolean;
+    persistOutcome: (childSessionId: string, task: string, content: string) => void;
+  },
+): Promise<BackgroundSubAgentRecord | null> {
+  if (!isBackgroundSubAgentActive(record.status) || !options.shouldApply()) return null;
+  const outcome = await options.readOutcome(record.childSessionId, record.hostInput);
+  if (!options.shouldApply()) return null;
+  const current = readBackgroundSubAgent(record.runId);
+  if (!current || !isBackgroundSubAgentActive(current.status) || current.childSessionId !== record.childSessionId
+    || current.hostInput?.sessionId !== record.hostInput?.sessionId
+    || current.hostInput?.promptId !== record.hostInput?.promptId) return null;
+
+  if (outcome?.status === "queued") return current;
+  if (outcome?.status === "running") {
+    return current.status === "running" ? current : transitionBackgroundSubAgent(record.runId, "running");
+  }
+  const next = outcome
+    ? transitionBackgroundSubAgent(record.runId, outcome.status, outcome)
+    : transitionBackgroundSubAgent(record.runId, "outcome_unknown", {
+      error: "Agent Host 当前没有该子会话的持久事件记录，执行结果需要核对；系统不会自动重跑。",
+    });
+  if (next) options.persistOutcome(next.childSessionId, next.task, next.report ?? next.error ?? "后台子 Agent 已结束。");
   return next;
 }
 

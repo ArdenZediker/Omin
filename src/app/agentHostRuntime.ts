@@ -35,6 +35,7 @@ import { compactHistoryNow } from "../chat/engine";
 import type { CompactionTrace } from "../chat/compactionTrace";
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
 import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
+import type { BackgroundSubAgentOutcome } from "../chat/backgroundSubAgent";
 import {
   projectModelRetry,
   upsertModelRetryStep,
@@ -287,11 +288,7 @@ export async function readAgentHostTurnPrefix(
 export async function readAgentHostTurnOutcome(
   omniSessionId: string,
   expectedInput?: { sessionId: string; promptId: string },
-): Promise<{
-  status: "completed" | "failed" | "interrupted" | "outcome_unknown";
-  report?: string;
-  error?: string;
-} | null> {
+): Promise<BackgroundSubAgentOutcome | null> {
   const hostSessionId = readSessionMap()[omniSessionId]?.hostSessionId;
   if (!hostSessionId) return null;
   if (expectedInput && expectedInput.sessionId !== hostSessionId) {
@@ -307,7 +304,7 @@ export async function readAgentHostTurnOutcome(
     if (outcome && outcome.status !== "queued" && outcome.status !== "running") {
       return { status: outcome.status, ...(outcome.report ? { report: outcome.report } : {}), ...(outcome.error ? { error: outcome.error } : {}) };
     }
-    if (outcome) return { status: "interrupted" as const, error: "运行仍在准备或执行中" };
+    if (outcome) return { status: outcome.status };
   }
   await rehydrateAgentHostProviders(await startAgentHost());
   const allEvents = await readAgentEvents(hostSessionId);
@@ -337,10 +334,13 @@ export async function readAgentHostTurnOutcome(
   }
   const turn = findBackgroundDispatchTurn(events, expectedInput);
   if (turn === undefined) {
+    if (!expectedInput && (await agentSessionStatus(hostSessionId)).running) return { status: "running" };
     return { status: "outcome_unknown", error: "没有找到后台任务对应的持久输入" };
   }
   const ending = [...events].reverse().find((event) => event.type === "turn/completed" && event.payload.turn === turn);
   if (!ending || ending.type !== "turn/completed") {
+    // Only consult the session-wide status for legacy data without a run receipt.
+    if ((await agentSessionStatus(hostSessionId)).running) return { status: "running" };
     return { status: "outcome_unknown", error: "没有持久化的 turn 终态" };
   }
   const assistant = [...events].reverse().find((event) =>

@@ -15,6 +15,7 @@ vi.mock("../app/sqliteStorage", () => ({
 import {
   createBackgroundSubAgentRecord,
   findBackgroundSubAgentByChildSession,
+  reconcileBackgroundSubAgent,
   listBackgroundSubAgents,
   readBackgroundSubAgent,
   subscribeBackgroundSubAgent,
@@ -76,5 +77,81 @@ describe("background sub-agent lifecycle", () => {
     transitionBackgroundSubAgent("run-3", "completed", { report: "ok" });
 
     expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it.each(["queued", "running"] as const)(
+    "keeps a %s observation active and does not persist a chat outcome",
+    async (status) => {
+      const record = createBackgroundSubAgentRecord({
+        runId: `run-${status}`,
+        parentSessionId: "parent-1",
+        childSessionId: `child-${status}`,
+        task: "inspect files",
+        model: "model-1",
+      });
+      const persistOutcome = vi.fn();
+
+      const next = await reconcileBackgroundSubAgent(record, {
+        readOutcome: vi.fn().mockResolvedValue({ status }),
+        shouldApply: () => true,
+        persistOutcome,
+      });
+
+      expect(next?.status).toBe(status === "running" ? "running" : "queued");
+      expect(readBackgroundSubAgent(record.runId)?.status).toBe(status === "running" ? "running" : "queued");
+      expect(persistOutcome).not.toHaveBeenCalled();
+    },
+  );
+
+  it("persists the exact terminal report for the active dispatch", async () => {
+    const record = createBackgroundSubAgentRecord({
+      runId: "run-terminal",
+      parentSessionId: "parent-1",
+      childSessionId: "child-terminal",
+      task: "inspect files",
+      model: "model-1",
+    });
+    transitionBackgroundSubAgent(record.runId, "running", {
+      hostInput: { sessionId: "host-1", promptId: "prompt-1" },
+    });
+    const persistOutcome = vi.fn();
+
+    const next = await reconcileBackgroundSubAgent(readBackgroundSubAgent(record.runId)!, {
+      readOutcome: vi.fn().mockResolvedValue({ status: "completed", report: "finished" }),
+      shouldApply: () => true,
+      persistOutcome,
+    });
+
+    expect(next).toMatchObject({ status: "completed", report: "finished" });
+    expect(persistOutcome).toHaveBeenCalledExactlyOnceWith("child-terminal", "inspect files", "finished");
+  });
+
+  it("does not settle a record after its dispatch identity changes during reconciliation", async () => {
+    const record = createBackgroundSubAgentRecord({
+      runId: "run-race",
+      parentSessionId: "parent-1",
+      childSessionId: "child-race",
+      task: "inspect files",
+      model: "model-1",
+    });
+    transitionBackgroundSubAgent(record.runId, "running", {
+      hostInput: { sessionId: "host-1", promptId: "prompt-1" },
+    });
+    const persistOutcome = vi.fn();
+
+    const next = await reconcileBackgroundSubAgent(readBackgroundSubAgent(record.runId)!, {
+      readOutcome: async () => {
+        transitionBackgroundSubAgent(record.runId, "running", {
+          hostInput: { sessionId: "host-1", promptId: "prompt-2" },
+        });
+        return { status: "completed", report: "stale" };
+      },
+      shouldApply: () => true,
+      persistOutcome,
+    });
+
+    expect(next).toBeNull();
+    expect(readBackgroundSubAgent(record.runId)).toMatchObject({ status: "running", hostInput: { promptId: "prompt-2" } });
+    expect(persistOutcome).not.toHaveBeenCalled();
   });
 });

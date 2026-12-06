@@ -345,40 +345,6 @@ export function resolveRunReply(
 }
 
 /**
- * Projects a terminal background sub-agent state for an interrupt response.
- *
- * An interrupt can race a normal settlement. If the durable record already has
- * a final report/error, keep that truth instead of overwriting it with a
- * generic "interrupt requested" projection.
- */
-export function resolveBackgroundInterruptOutcome(
-  record: {
-    status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown";
-    report?: string;
-    error?: string;
-  },
-): { settled: boolean; status: string; report?: string; error?: string } {
-  const terminal = new Set(["completed", "failed", "interrupted", "outcome_unknown"]);
-  return {
-    settled: terminal.has(record.status),
-    status: record.status,
-    ...(record.report ? { report: record.report } : {}),
-    ...(record.error ? { error: record.error } : {}),
-  };
-}
-
-/**
- * Maps a Host run projection onto the persisted background record's status.
- * Queued/running observations never rewrite a potentially active run to a
- * terminal value; the caller leaves those states for its next sweep.
- */
-export function backgroundRunRecordStatus(
-  status: "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown",
-): "queued" | "running" | "completed" | "failed" | "interrupted" | "outcome_unknown" {
-  return status === "queued" ? "queued" : status === "running" ? "running" : status;
-}
-
-/**
  * Shared projection for a settled background sub-agent card.
  *
  * Action cards only support running/completed/interrupted; failed and

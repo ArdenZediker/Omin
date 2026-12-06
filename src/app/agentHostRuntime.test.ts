@@ -77,6 +77,7 @@ import {
 describe("readAgentHostTurnOutcome", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.requestAgentHost.mockReset().mockResolvedValue({ outcome: null });
     mocks.startAgentHost.mockResolvedValue({ running: true });
     mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
     mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
@@ -84,9 +85,6 @@ describe("readAgentHostTurnOutcome", () => {
 
   it("reads the bound dispatch turn instead of a later child-session conversation", async () => {
     mocks.agentSessionStatus.mockResolvedValue({ running: false });
-    mocks.requestAgentHost.mockResolvedValue({ outcome: {
-      status: "completed", report: "original report",
-    } });
     mocks.readAgentEvents.mockResolvedValue([
       { seq: 1, sessionId: "host-1", at: 1, type: "turn/started", payload: { turn: 1 } },
       { seq: 2, sessionId: "host-1", at: 2, type: "user/message", payload: {
@@ -105,18 +103,32 @@ describe("readAgentHostTurnOutcome", () => {
 
     await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
       .resolves.toEqual({ status: "completed", report: "original report" });
+    expect(mocks.readAgentEvents).toHaveBeenCalledExactlyOnceWith("host-1");
   });
 
-  it("prefers an exact Host outcome snapshot for a durable run input", async () => {
-    mocks.requestAgentHost.mockReset();
-    mocks.requestAgentHost.mockResolvedValueOnce({ outcome: { status: "running" } })
-      .mockResolvedValue({ outcome: null });
-    mocks.readAgentEvents.mockResolvedValue([]);
-    const running = await readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" });
-    expect(running).toEqual({ status: "interrupted", error: "运行仍在准备或执行中" });
-    expect(mocks.requestAgentHost).toHaveBeenCalledExactlyOnceWith("run.outcome", {
-      sessionId: "host-1", promptId: "dispatch",
-    });
+  it.each(["queued", "running"] as const)(
+    "preserves an exact Host %s outcome as nonterminal",
+    async (status) => {
+      mocks.requestAgentHost.mockResolvedValue({ outcome: { status } });
+      mocks.readAgentEvents.mockResolvedValue([]);
+      await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
+        .resolves.toEqual({ status });
+      expect(mocks.requestAgentHost).toHaveBeenCalledExactlyOnceWith("run.outcome", {
+        sessionId: "host-1", promptId: "dispatch",
+      });
+      expect(mocks.readAgentEvents).not.toHaveBeenCalled();
+      expect(mocks.agentSessionStatus).not.toHaveBeenCalled();
+      expect(mocks.rehydrateAgentHostProviders).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses an exact terminal outcome even when the child session is still running another turn", async () => {
+    mocks.agentSessionStatus.mockResolvedValue({ running: true });
+    mocks.requestAgentHost.mockResolvedValue({ outcome: { status: "completed", report: "original report" } });
+
+    await expect(readAgentHostTurnOutcome("omni-1", { sessionId: "host-1", promptId: "dispatch" }))
+      .resolves.toEqual({ status: "completed", report: "original report" });
+    expect(mocks.agentSessionStatus).not.toHaveBeenCalled();
     expect(mocks.readAgentEvents).not.toHaveBeenCalled();
   });
 
