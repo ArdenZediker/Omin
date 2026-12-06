@@ -1,5 +1,6 @@
 import { modelRegistry } from "../adapters/registry";
 import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
+import { REPEAT_CALL_LIMIT, REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "../agent-core/tool-repeat-guard";
 import { getToolManifestById } from "../config/manifests/tools";
 import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "./clarificationProtocol";
 import type {
@@ -50,7 +51,7 @@ export const TOOL_ROUND_SEGMENT = 12;
 export const MAX_TOOL_ROUNDS = 60;
 
 /** 同一工具 + 完全相同的参数在连续轮次中重复出现的次数上限：达到即判定「无进展」并中断循环。 */
-export const REPEAT_CALL_LIMIT = 3;
+export { REPEAT_CALL_LIMIT };
 
 /** 普通请求首包超时（毫秒）：从请求发出到响应头完整到达。 */
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000;
@@ -691,13 +692,9 @@ async function runToolLoop(options: {
   const canStream = modelConfig?.supportsStreaming !== false;
   /** 实际跑满的工具轮数（正常收尾取当轮序号；预算耗尽/无进展中断取已完成的轮数） */
   let executedRounds = 0;
-  /** 循环退出原因：budget = 轮数硬顶耗尽，repeat = 检测到重复调用无进展 */
   let stopReason: "budget" | "repeat" = "budget";
-  /** 同一工具 + 同参数签名的连续出现次数；某轮未再出现的签名会被清零，保证「连续」语义
-   *  （隔一轮再重复不算连续，避免正常的分页/重试被误判为死循环）。 */
-  const callStreak = new Map<string, number>();
-  /** 命中无进展守卫时的可读描述（写入中断步骤与收尾提示） */
   let repeatDetail = "";
+  const repeatGuard = new ToolRepeatGuard();
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (signal?.aborted) {
@@ -824,33 +821,16 @@ async function runToolLoop(options: {
       roundReasoning = "";
     }
 
-    // 无进展守卫：同一工具 + 完全相同参数在连续轮次中重复出现，说明模型在原地打转。
-    // 继续执行既拿不到新信息，又可能重复副作用（写/删除类工具），故达到阈值即中断收尾——
-    // 本轮工具调用一律不执行。放在工具执行之前，避免「第 3 次重复」先落地再被叫停。
-    {
-      const seenSignatures = new Set<string>();
-      for (const toolCall of response.toolCalls) {
-        const signature = `${toolCall.name}\u0000${toolCall.arguments ?? ""}`;
-        seenSignatures.add(signature);
-        const next = (callStreak.get(signature) ?? 0) + 1;
-        callStreak.set(signature, next);
-        if (next >= REPEAT_CALL_LIMIT && !repeatDetail) {
-          repeatDetail = `${toolCall.name} 使用相同参数连续调用 ${next} 次`;
-        }
-      }
-      // 连续语义：本轮未再出现的签名清零
-      for (const key of [...callStreak.keys()]) {
-        if (!seenSignatures.has(key)) callStreak.delete(key);
-      }
-    }
-    if (repeatDetail) {
+    const repeatCalls = response.toolCalls.map((call) => ({ name: call.name, arguments: call.arguments ?? "" }));
+    if (repeatGuard.shouldStop(repeatCalls)) {
+      repeatDetail = response.toolCalls[0]?.name ?? "tool batch";
       stopReason = "repeat";
       const repeatStep: ChatStep = {
         type: "action",
         label: "中断",
         title: "No Progress Detected",
         icon: "AlertTriangle",
-        detail: `检测到重复调用（${repeatDetail}），已停止以避免空转`,
+        detail: `相同工具批次连续取得相同结果，已阻止第 ${REPEAT_CALL_LIMIT} 批「${repeatDetail}」调用，避免重复执行`,
       };
       steps.push(repeatStep);
       onToolStep?.(repeatStep);
@@ -984,6 +964,16 @@ async function runToolLoop(options: {
         skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}:${record.failureReason ?? ""}`, record);
       }
     });
+    const shouldWarnRepeat = repeatGuard.record(repeatCalls, outcomes.map((outcome) => ({
+      content: outcome.text,
+      ...(outcome.recovery ? { isError: true } : {}),
+      effect: {
+        path: outcome.path,
+        fileDiff: outcome.fileDiff,
+        artifact: outcome.artifact,
+        skillUsage: outcome.skillUsage,
+      },
+    })));
     // 本批工具全部执行完成，再把本轮正文一次性输出，保证正文出现在工具步骤之后。
     if (roundContentBuffer) {
       onChunk?.(roundContentBuffer);
@@ -995,6 +985,7 @@ async function runToolLoop(options: {
       toolCallName: toolCall.name,
     }));
     workingMessages = [...workingMessages, assistantMsg, ...toolMessages];
+    if (shouldWarnRepeat) workingMessages.push({ role: "user", content: REPEAT_TOOL_WARNING });
     signal?.throwIfAborted();
     if (stopDispatch) {
       if (outcomes.some((outcome) => outcome.recovery === "unknown-outcome")) {
@@ -1081,7 +1072,7 @@ async function runToolLoop(options: {
   // 而不是宣告失败。文案对齐 atomcode goal_cap_stop_note：预算用尽只是「额度用完」，不是任务失败。
   const stopNote =
     stopReason === "repeat"
-      ? `系统检测到重复调用并已中断（${repeatDetail}）。请基于已获得的信息直接给出当前进度与结论；若确实还需要新信息，请说明卡在哪里、下一步打算换成什么不同的做法，不要再用相同参数重复调用同一工具。`
+      ? `${REPEAT_TOOL_STOP_NOTE}（${repeatDetail}）`
       : `本轮工具调用预算已用尽（已执行 ${executedRounds} 轮）。请基于目前已完成的步骤，直接给出当前进度与结论；若有未完成的部分，请明确列出还差什么，用户可以回复「继续」来推进，不要说无法继续或任务失败。`;
   const degradeMessages: Message[] = [
     ...workingMessages,

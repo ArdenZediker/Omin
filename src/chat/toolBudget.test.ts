@@ -99,6 +99,36 @@ describe("工具轮次预算（软上限续跑 + 无进展守卫）", () => {
     expect(res.content).toBe("完成");
   });
 
+  it("同参数调用返回了新结果时不误判为空转", async () => {
+    setupRegistry();
+    let round = 0;
+    vi.spyOn(modelRegistry, "chatStream").mockImplementation(async () => {
+      round += 1;
+      if (round <= 3) {
+        return {
+          content: "",
+          model: "gpt-test",
+          toolCalls: [{ id: `c${round}`, name: "poll_progress", arguments: '{"runId":"run-1"}' }],
+        } as ChatResponse;
+      }
+      return { content: "完成", model: "gpt-test" } as ChatResponse;
+    });
+
+    let executions = 0;
+    const steps: ChatStep[] = [];
+    const result = await executeChatTurn({
+      model: "gpt-test",
+      messages: [{ role: "user", content: "等待任务完成" }],
+      tools: [{ name: "poll_progress", description: "读取进度" }],
+      executeToolCall: async () => `progress ${++executions}`,
+      onToolStep: (step) => steps.push(step),
+    });
+
+    expect(executions).toBe(3);
+    expect(steps.some((step) => step.type === "action" && step.title === "No Progress Detected")).toBe(false);
+    expect(result.content).toBe("完成");
+  });
+
   it("跑满一段预算后自动延长并继续，直到模型自己收尾", async () => {
     setupRegistry();
     let round = 0;
