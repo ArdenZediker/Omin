@@ -601,6 +601,89 @@ describe("scheduled reminder lifecycle", () => {
     ]));
   });
 
+  it("consumes a durable Host reservation on startup without depending on a live wake event", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    host.listenDue.mockClear();
+    const scheduled = {
+      ...task,
+      target: "session" as const,
+      createdAt: now - 60_000,
+      cron: "1 12 * * *",
+    };
+    const { args, actions, data } = fixture({ scheduledTasks: [scheduled] });
+    const fingerprint = scheduledTaskFingerprint(scheduled);
+    const record = {
+      version: 1 as const,
+      taskId: scheduled.id,
+      scheduledAt: now,
+      slotKey: "2026-10-25T12:00",
+      claimId: "persisted-host-claim",
+      claimedAt: now,
+      status: "claimed" as const,
+      hostReserved: true as const,
+      taskFingerprint: fingerprint,
+      taskSnapshot: scheduled,
+    };
+    data.set(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(scheduled.id)}`, JSON.stringify(record));
+    const runScheduledSessionTurn = vi.fn(async () => "离线期间已恢复执行");
+    args.desktopActions = {
+      ...actions,
+      createScheduledRunSession: () => "offline-recovered-session",
+      runScheduledSessionTurn,
+    };
+
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    await flush();
+
+    expect(host.listenDue).toHaveBeenCalledTimes(1);
+    expect(runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith(
+      "offline-recovered-session",
+      scheduled.prompt,
+      expect.objectContaining({ runId: record.claimId, taskFingerprint: fingerprint }),
+    );
+    expect(result.current.history[record.claimId]).toMatchObject({
+      status: "delivered",
+      sessionId: "offline-recovered-session",
+      summary: "离线期间已恢复执行",
+    });
+    expect(await args.stateStore!.load(scheduled.id)).toMatchObject({
+      status: "delivered",
+      sessionId: "offline-recovered-session",
+      taskFingerprint: fingerprint,
+    });
+  });
+
+  it("does not advance lastRunAt while a Host reservation still awaits a usable executor", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    const scheduled = { ...task, target: "session" as const, sessionId: "unused" };
+    const { args, data } = fixture({ scheduledTasks: [scheduled] });
+    args.desktopActions = { ...args.desktopActions, openSessionReminder: undefined };
+    const fingerprint = scheduledTaskFingerprint(scheduled);
+    const record = {
+      version: 1 as const, taskId: scheduled.id, scheduledAt: now,
+      slotKey: "2026-10-25T12:00", claimId: "pending-host-claim", claimedAt: now,
+      status: "claimed" as const, hostReserved: true as const,
+      taskFingerprint: fingerprint, taskSnapshot: scheduled,
+    };
+    data.set(`${SCHEDULE_STATE_PREFIX}${encodeURIComponent(scheduled.id)}`, JSON.stringify(record));
+
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+
+    const persistedTasks = vi.mocked(args.setScheduledTasks).mock.calls.reduce(
+      (tasks, [update]) => typeof update === "function" ? update(tasks) : update,
+      [scheduled] as ScheduledTaskRecord[],
+    );
+    expect(persistedTasks[0]?.lastRunAt).toBeUndefined();
+    expect(result.current.issues[scheduled.id]).toMatchObject({ code: "unavailable" });
+    expect(await args.stateStore!.load(scheduled.id)).toMatchObject({
+      status: "claimed",
+      hostReserved: true,
+      claimId: record.claimId,
+    });
+  });
+
   it("starts and rehydrates a new Host after an external exit", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     const { args } = fixture();

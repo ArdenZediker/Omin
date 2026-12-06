@@ -183,6 +183,10 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       current.current.setScheduledTasks((old) => {
         const item = old.find((task) => task.id === record.taskId);
         if (!item) return old;
+        // A Host reservation proves the slot was claimed, not that delivery or
+        // model execution settled. Advancing lastRunAt here would make Host
+        // discard its durable wake before the UI accepts or settles the run.
+        if (record.status === "claimed") return old;
         const lastRunAt = Math.max(item.lastRunAt ?? -Infinity, record.scheduledAt);
         const shouldDisable = record.status === "delivered" && typeof item.expiresAt === "number"
           && item.expiresAt >= record.scheduledAt && item.expiresAt - record.scheduledAt < 60_000;
@@ -248,7 +252,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       recovery: record.recovery,
     });
 
-    const attempt = async (task: ScheduledTaskRecord, retryClaimId?: string, hostReservation?: ScheduleDeliveryRecord) => {
+    const attempt = async (task: ScheduledTaskRecord, retryClaimId?: string) => {
       if (!owns() || inFlightTasks.has(task.id) || deletingTasks.has(task.id)) return;
       inFlightTasks.add(task.id);
       setRunningTaskIds((ids) => ids.includes(task.id) ? ids : [...ids, task.id]);
@@ -258,24 +262,17 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         catch (error) { report({ taskId: task.id, code: "storage", message: `无法读取提醒状态：${errorText(error)}` }); return; }
         if (!owns()) return;
         let hostReservationRecord: ScheduleDeliveryRecord | null = null;
-        const matchesHostReservation = !!hostReservation
-          && hostReservation.hostReserved === true
-          && hostReservation.taskId === task.id
-          && hostReservation.taskFingerprint === scheduledTaskFingerprint(task);
         if (previous?.status === "claimed" && previous.hostReserved) {
-          if (!matchesHostReservation || hostReservation?.status !== "claimed"
-            || previous.claimId !== hostReservation.claimId
-            || previous.slotKey !== hostReservation.slotKey) {
-            showRecord(previous);
-            return;
-          }
+          // Both live wakeups and the startup/periodic sweep consume the same
+          // persisted claim. An event is only a wakeup, never delivery authority.
           const latest = current.current.scheduledTasks.find((item) => item.id === task.id);
-          if (!latest?.enabled || scheduledTaskFingerprint(latest) !== hostReservation.taskFingerprint) return;
+          if (retryClaimId || !latest?.enabled || !previous.taskSnapshot
+            || previous.scheduledAt > Date.now()
+            || scheduledTaskFingerprint(latest) !== previous.taskFingerprint) return;
+          showRecord(previous);
           try { deliveryFor(latest, current.current.desktopActions); }
           catch (error) { report({ taskId: task.id, code: "unavailable", message: errorText(error) }); return; }
           hostReservationRecord = previous;
-        } else if (hostReservation && (!matchesHostReservation || hostReservation.status !== "claimed")) {
-          return;
         }
         if (previous?.status === "claimed" && !hostReservationRecord) {
           if (previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
@@ -411,14 +408,18 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         catch (error) { report({ taskId: task.id, code: "storage", message: `提醒认领保存失败，未投递：${errorText(error)}` }); return; }
         if (!result.claimed || !result.record) { showRecord(result.record); return; }
         let record = result.record;
-        await projectDelivery(record);
-        setDeliveries((old) => ({ ...old, [record.taskId]: record }));
-        const stillCurrent = current.current.scheduledTasks.find((item) => item.id === task.id);
+        const fingerprint = scheduledTaskFingerprint(task);
+        const canDispatch = () => current.current.scheduledTasks.some((item) =>
+          item.id === task.id && item.enabled && scheduledTaskFingerprint(item) === fingerprint) && owns();
+        if (!record.hostReserved) {
+          await projectDelivery(record);
+          setDeliveries((old) => ({ ...old, [record.taskId]: record }));
+        }
         let summary: string | undefined;
         let status: "delivered" | "unknown" = "unknown";
         let message: string | undefined;
-        if (!owns() || !stillCurrent?.enabled
-          || scheduledTaskFingerprint(stillCurrent) !== scheduledTaskFingerprint(task)) {
+        if (!canDispatch()) {
+          if (record.hostReserved) return;
           message = "认领后窗口退出或提醒已修改，未继续投递；可手动再提醒。";
         } else {
           try {
@@ -430,18 +431,19 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 source: "scheduled",
               });
               if (!runSessionId) throw new Error("运行会话创建失败");
-              const attached = await store.attachSession(record, runSessionId);
-              if (!attached) throw new Error("运行会话关联失败，任务未启动");
-              record = attached.hostReserved
-                ? await store.acceptHostReservation(attached) ?? (() => { throw new Error("Host 认领接管失败，任务未启动"); })()
-                : attached;
-              await projectDelivery(record);
-              if (!owns()) throw new Error("调度窗口已关闭，任务未启动");
+              if (!canDispatch() && record.hostReserved) return;
+              const accepted = record.hostReserved
+                ? await store.acceptHostReservation(record, runSessionId)
+                : await store.attachSession(record, runSessionId);
+              // Losing the CAS is not a failure of the run: another consumer or
+              // a newer Host reservation already owns this record.
+              if (!accepted) return;
+              record = accepted;
               deliver = () => current.current.desktopActions.runScheduledSessionTurn!(runSessionId, task.prompt, {
                 background: true,
                 scheduledTaskRun: true,
                 runId: record.claimId,
-                taskFingerprint: scheduledTaskFingerprint(task),
+                taskFingerprint: fingerprint,
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -450,16 +452,24 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 ...(task.connectorIds !== undefined ? { connectorIds: task.connectorIds } : {}),
               });
             } else if (record.hostReserved) {
-              record = await store.acceptHostReservation(record)
-                ?? (() => { throw new Error("Host 认领接管失败，任务未启动"); })();
+              const accepted = await store.acceptHostReservation(record);
+              if (!accepted) return;
+              record = accepted;
             }
-            current.current.setScheduledTasks((old) => old.map((item) => item.id === record.taskId
-              && (item.lastRunAt ?? -Infinity) < record.scheduledAt
-              ? { ...item, lastRunAt: record.scheduledAt } : item));
+            if (!await projectDelivery(record)) throw new Error("运行历史无法保存，任务未启动");
+            if (!canDispatch()) throw new Error("调度窗口已关闭或任务配置已修改，任务未启动");
             summary = compactRunSummary(await deliver());
             status = "delivered";
           }
-          catch (error) { message = `提醒投递未确认：${errorText(error)}；不会自动重复，可手动再提醒。`; }
+          catch (error) {
+            if (record.hostReserved) {
+              // Before the ownership CAS nothing could have run. Leave the
+              // Host entry pending for the next sweep instead of retiring it.
+              report({ taskId: task.id, code: "unavailable", slotKey: record.slotKey, message: errorText(error) });
+              return;
+            }
+            message = `提醒投递未确认：${errorText(error)}；不会自动重复，可手动再提醒。`;
+          }
         }
         try {
           const settled = await store.settle(record, status, message, summary);
@@ -607,15 +617,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         register(await subscribeAgentHostScheduleDue((wake: AgentHostScheduleWake) => {
           if (!owns()) return;
           const currentTask = current.current.scheduledTasks.find((item) => item.id === wake.taskId && item.enabled);
-          const task = wake.taskSnapshot;
-          if (!currentTask || !task || !task.enabled
-            || scheduledTaskFingerprint(currentTask) !== wake.taskFingerprint
-            || scheduledTaskFingerprint(task) !== wake.taskFingerprint) return;
-          const claim = wake.claim as ScheduleDeliveryRecord;
-          if (claim.taskFingerprint !== wake.taskFingerprint || claim.slotKey !== wake.slotKey
-            || claim.scheduledAt !== wake.scheduledAt
-            || !claim.taskSnapshot || scheduledTaskFingerprint(claim.taskSnapshot) !== wake.taskFingerprint) return;
-          void attempt(task, undefined, claim);
+          if (!currentTask || scheduledTaskFingerprint(currentTask) !== wake.taskFingerprint) return;
+          void attempt(currentTask);
         }));
         if (cancelled) return;
         register(await subscribeAgentHostStatus((status) => {

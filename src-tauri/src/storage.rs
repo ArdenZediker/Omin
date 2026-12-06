@@ -443,7 +443,7 @@ pub(crate) fn claim_schedule_delivery_kv(
         || task_snapshot.get("id").and_then(JsonValue::as_str) != Some(task_id)
         || task_snapshot.get("enabled").and_then(JsonValue::as_bool) != Some(true)
         || scheduled_at <= 0
-        || claimed_at <= 0
+        || claimed_at < scheduled_at
         || !is_schedule_slot_key(slot_key)
     {
         return Err("Invalid schedule delivery claim".into());
@@ -452,7 +452,27 @@ pub(crate) fn claim_schedule_delivery_kv(
         "omni_schedule_delivery_v1:{}",
         encode_schedule_task_id(task_id)
     );
-    let previous = read_structured_app_value(connection, &key)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    // The Host may have restored a catalog snapshot before the renderer is
+    // present. The same transaction must check the authoritative task and
+    // reserve the slot, so an already-persisted edit/delete cannot be missed.
+    let Some(catalog) = read_kv(&transaction, SNAPSHOT_SCHEDULED_TASKS_KEY)? else {
+        return Ok(None);
+    };
+    let tasks: Vec<JsonValue> =
+        serde_json::from_str(&catalog).map_err(|error| format!("定时任务配置快照损坏：{error}"))?;
+    let Some(task) = tasks
+        .iter()
+        .find(|task| task.get("id").and_then(JsonValue::as_str) == Some(task_id))
+    else {
+        return Ok(None);
+    };
+    if !same_schedule_definition(task, task_snapshot) {
+        return Ok(None);
+    }
+    let previous = read_structured_app_value(&transaction, &key)?;
     let mut replace_stale_reservation = false;
     if let Some(raw) = previous.as_deref() {
         let parsed: serde_json::Value =
@@ -478,12 +498,11 @@ pub(crate) fn claim_schedule_delivery_kv(
                 upgraded["taskSnapshot"] = task_snapshot.clone();
                 let encoded =
                     serde_json::to_string(&upgraded).map_err(|error| error.to_string())?;
-                if compare_and_swap_schedule_kv(connection, &key, Some(raw), Some(&encoded))? {
-                    return Ok(Some(encoded));
-                }
-                return read_structured_app_value(connection, &key);
+                write_structured_app_value(&transaction, &key, &encoded)?;
+                transaction.commit().map_err(|error| error.to_string())?;
+                return Ok(Some(encoded));
             }
-            if is_host_reserved && previous_slot == slot_key && !same_task {
+            if is_host_reserved && !same_task {
                 replace_stale_reservation = true;
             } else {
                 return Ok(None);
@@ -492,6 +511,14 @@ pub(crate) fn claim_schedule_delivery_kv(
         if previous_slot > slot_key || (previous_slot == slot_key && !replace_stale_reservation) {
             return Ok(None);
         }
+    }
+
+    if task
+        .get("lastRunAt")
+        .and_then(JsonValue::as_i64)
+        .is_some_and(|last| last >= scheduled_at)
+    {
+        return Ok(None);
     }
 
     let claim = serde_json::json!({
@@ -507,37 +534,22 @@ pub(crate) fn claim_schedule_delivery_kv(
         "status": "claimed",
     });
     let encoded = serde_json::to_string(&claim).map_err(|error| error.to_string())?;
-    if compare_and_swap_schedule_kv(connection, &key, previous.as_deref(), Some(&encoded))? {
-        Ok(Some(encoded))
-    } else {
-        let current = read_structured_app_value(connection, &key)?;
-        let Some(current_raw) = current else {
-            return Ok(None);
-        };
-        let current_claim: serde_json::Value = serde_json::from_str(&current_raw)
-            .map_err(|error| format!("定时任务认领记录损坏：{error}"))?;
-        if current_claim
-            .get("status")
-            .and_then(serde_json::Value::as_str)
-            == Some("claimed")
-            && current_claim
-                .get("hostReserved")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            && current_claim
-                .get("slotKey")
-                .and_then(serde_json::Value::as_str)
-                == Some(slot_key)
-            && current_claim
-                .get("taskFingerprint")
-                .and_then(serde_json::Value::as_str)
-                == Some(task_fingerprint)
-        {
-            Ok(Some(current_raw))
-        } else {
-            Ok(None)
-        }
+    write_structured_app_value(&transaction, &key, &encoded)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(Some(encoded))
+}
+
+fn same_schedule_definition(current: &JsonValue, wake: &JsonValue) -> bool {
+    fn definition(value: &JsonValue) -> Option<serde_json::Map<String, JsonValue>> {
+        let mut fields = value.as_object()?.clone();
+        // These are bookkeeping only. Old tasks may omit optional fields which
+        // the client now supplies as null (for example expiresAt).
+        fields.retain(|name, value| name != "lastRunAt" && name != "updatedAt" && !value.is_null());
+        Some(fields)
     }
+    definition(current)
+        .zip(definition(wake))
+        .is_some_and(|(current, wake)| current == wake)
 }
 
 fn is_schedule_slot_key(value: &str) -> bool {
@@ -589,9 +601,14 @@ mod schedule_storage_tests {
             std::env::temp_dir().join(format!("omni-schedule-{}.sqlite", uuid::Uuid::new_v4()));
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(
-            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
         ).unwrap();
         (path, connection)
+    }
+
+    fn set_schedule_catalog(connection: &Connection, tasks: serde_json::Value) {
+        write_kv(connection, SNAPSHOT_SCHEDULED_TASKS_KEY, &tasks.to_string()).unwrap();
     }
 
     #[test]
@@ -635,6 +652,10 @@ mod schedule_storage_tests {
     #[test]
     fn due_slot_claim_is_idempotent_and_advances_only_to_a_newer_slot() {
         let (path, mut connection) = schedule_database();
+        set_schedule_catalog(
+            &connection,
+            serde_json::json!([{"id":"task/one","enabled":true}]),
+        );
         let first = claim_schedule_delivery_kv(
             &mut connection,
             "task/one",
@@ -766,7 +787,11 @@ mod schedule_storage_tests {
 
     #[test]
     fn concurrent_host_wakes_resolve_to_one_stable_claim_id() {
-        let (path, _connection) = schedule_database();
+        let (path, connection) = schedule_database();
+        set_schedule_catalog(
+            &connection,
+            serde_json::json!([{"id":"concurrent-task","enabled":true}]),
+        );
         let barrier = std::sync::Barrier::new(2);
         let results = std::thread::scope(|scope| {
             let workers = ["claim-a", "claim-b"].map(|claim_id| {
@@ -798,7 +823,51 @@ mod schedule_storage_tests {
             claim["claimId"].as_str(),
             Some("claim-a" | "claim-b")
         ));
-        drop(_connection);
+        drop(connection);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn host_reservation_rejects_stale_task_definition_and_completed_slot() {
+        let (path, mut connection) = schedule_database();
+        let wake =
+            serde_json::json!({"id":"task","enabled":true,"prompt":"old","cron":"0 9 * * *"});
+        let edited =
+            serde_json::json!({"id":"task","enabled":true,"prompt":"new","cron":"0 9 * * *"});
+        set_schedule_catalog(&connection, serde_json::json!([edited]));
+        assert!(claim_schedule_delivery_kv(
+            &mut connection,
+            "task",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "task-fp",
+            &wake,
+            1_800_000_000_100,
+            "stale-claim",
+        )
+        .unwrap()
+        .is_none());
+
+        let completed = serde_json::json!({"id":"task","enabled":true,"prompt":"old","cron":"0 9 * * *","lastRunAt":1_800_000_000_000_i64});
+        set_schedule_catalog(&connection, serde_json::json!([completed]));
+        assert!(claim_schedule_delivery_kv(
+            &mut connection,
+            "task",
+            1_800_000_000_000,
+            "2027-01-15T09:00",
+            "task-fp",
+            &wake,
+            1_800_000_000_100,
+            "completed-claim",
+        )
+        .unwrap()
+        .is_none());
+        assert!(
+            read_structured_app_value(&connection, "omni_schedule_delivery_v1:task")
+                .unwrap()
+                .is_none()
+        );
+        drop(connection);
         fs::remove_file(path).unwrap();
     }
 }

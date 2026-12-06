@@ -99,9 +99,36 @@ describe("durable schedule claim", () => {
 
     expect(accepted).toMatchObject({ claimId: "host-reserved-run", status: "claimed" });
     expect(accepted).not.toHaveProperty("hostReserved");
-    expect(accepted).not.toHaveProperty("taskFingerprint");
+    expect(accepted?.taskFingerprint).toBe(scheduledTaskFingerprint(taskSnapshot));
     expect(accepted).not.toHaveProperty("taskSnapshot");
     expect(await store.acceptHostReservation(reservation)).toBeNull();
+  });
+
+  it("atomically attaches the run session when accepting a Host reservation", async () => {
+    const { data, store } = fixture();
+    const key = SCHEDULE_STATE_PREFIX + encodeURIComponent("one");
+    const taskSnapshot: ScheduledTaskRecord = {
+      id: "one", title: "任务", prompt: "执行", cron: "0 9 * * *",
+      target: "session", enabled: true, createdAt: 0, updatedAt: 0,
+    };
+    const reservation = {
+      version: 1 as const, taskId: "one", ...slot,
+      claimId: "host-reserved-run", claimedAt: 2_000, status: "claimed" as const,
+      hostReserved: true as const, taskFingerprint: scheduledTaskFingerprint(taskSnapshot), taskSnapshot,
+    };
+    data.set(key, JSON.stringify(reservation));
+
+    const accepted = await store.acceptHostReservation(reservation, "scheduled-session");
+
+    expect(accepted).toMatchObject({
+      claimId: reservation.claimId,
+      status: "claimed",
+      sessionId: "scheduled-session",
+      taskFingerprint: reservation.taskFingerprint,
+    });
+    expect(accepted).not.toHaveProperty("hostReserved");
+    expect(accepted).not.toHaveProperty("taskSnapshot");
+    expect(await store.load("one")).toEqual(accepted);
   });
 
   it("fails closed when a persisted Host snapshot does not match its task fingerprint", async () => {

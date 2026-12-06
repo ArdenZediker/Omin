@@ -151,17 +151,18 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
     attachSession(record: ScheduleDeliveryRecord, sessionId: string) {
       return updateActiveClaim(record, (current) => ({ ...current, sessionId }));
     },
-    acceptHostReservation(record: ScheduleDeliveryRecord) {
-      if (!record.hostReserved) return Promise.resolve(null);
+    acceptHostReservation(record: ScheduleDeliveryRecord, sessionId?: string) {
+      if (!record.hostReserved || !record.taskSnapshot) return Promise.resolve(null);
       return updateActiveClaim(record, (current) => {
-        if (!current.hostReserved || current.taskFingerprint !== record.taskFingerprint) return null;
+        if (!current.hostReserved || !current.taskSnapshot
+          || current.taskFingerprint !== record.taskFingerprint
+          || (sessionId && current.sessionId && current.sessionId !== sessionId)) return null;
         const {
           hostReserved: _hostReserved,
-          taskFingerprint: _taskFingerprint,
           taskSnapshot: _taskSnapshot,
           ...accepted
         } = current;
-        return accepted;
+        return { ...accepted, ...(sessionId ? { sessionId } : {}) };
       });
     },
     remove(taskId: string) {
