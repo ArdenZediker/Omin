@@ -400,4 +400,32 @@ describe("项目级连接器白名单（allowedConnectorIds）", () => {
     expect(denied).toContain("未在本项目中启用");
     expect(denied).toContain("已拒绝调用");
   });
+
+  it("定时任务执行时只允许本次明确选择的连接器", async () => {
+    const { executeMcpToolCall } = await import("./mcp");
+    await connectTrusted("proj-a");
+    await connectTrusted("proj-b");
+
+    const denied = await executeMcpToolCall(
+      "mcp__proj-a__read_file",
+      "{}",
+      undefined,
+      ["proj-b"],
+    );
+    expect(denied).toContain("未在本次定时任务中启用");
+    expect(startedServers).toHaveLength(2);
+  });
+
+  it("定时任务的显式空连接器选择会拒绝所有 MCP 工具", async () => {
+    const { executeMcpToolCall } = await import("./mcp");
+    await connectTrusted("proj-a");
+
+    const denied = await executeMcpToolCall(
+      "mcp__proj-a__read_file",
+      "{}",
+      undefined,
+      [],
+    );
+    expect(denied).toContain("未在本次定时任务中启用");
+  });
 });
