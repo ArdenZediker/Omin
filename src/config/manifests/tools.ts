@@ -664,7 +664,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "Dispatch only when a task is multi-step, independently verifiable, and delegation is worth the extra latency/cost; answer simple questions yourself. " +
       "For several INDEPENDENT subtasks, dispatch them in ONE call via the tasks array (max 5) — they run in parallel and you receive one combined report; " +
       "the single-task {task, expertId, tier} form also works. " +
-      "For a long generic read-only task, set background:true to start a persistent child session and continue the main conversation immediately; do not use background mode for experts or teams. " +
+      "For a long generic read-only task or explicitly selected team members, set background:true to start persistent child sessions and continue the main conversation immediately. " +
       "Manage background work with {action:'list'}, {action:'status',runId}, {action:'wait',runId,timeoutMs}, {action:'message',runId,message}, or {action:'interrupt',runId}; " +
       "wait polls briefly and returns an explicit timeout instead of hanging (timeoutMs defaults to 30000, max 120000). Only operate on run ids returned for this parent session. " +
       "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
@@ -706,7 +706,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         },
         background: {
           type: "boolean",
-          description: "For one long generic read-only task, run in a persistent background child session and return its run id immediately. Experts and teams remain synchronous.",
+          description: "For one long generic read-only task or currently selected team members, run persistent background child sessions and return their run ids immediately.",
         },
         teamId: {
           type: "string",
