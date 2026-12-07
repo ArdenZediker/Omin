@@ -384,6 +384,11 @@ fn migrate_legacy_app_kv_to_structured(connection: &Connection) -> Result<(), St
         "omni_compact_appearance",
         "omni_character_scale",
         "omni_character_model",
+        "omni_installed_plugins",
+        "omni_expert_drafts_v1",
+        "omni_expert_library_v1",
+        "omni_workbuddy_expert_catalog_v1",
+        "omni_expert_teams_v1",
         KNOWLEDGE_MULTIMODAL_CONFIG_KEY,
     ];
 
@@ -546,6 +551,36 @@ mod provider_config_migration_tests {
         assert_eq!(
             item.get("customModels"),
             Some(&Value::Array(vec![Value::String("restored-model".into())]))
+        );
+    }
+
+    #[test]
+    fn legacy_app_kv_migrates_plugin_registry_before_host_restore() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                CREATE TABLE window_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                CREATE TABLE provider_configs (provider TEXT PRIMARY KEY, api_key TEXT NOT NULL, base_url TEXT, name TEXT, protocol TEXT, custom_headers_json TEXT, custom_models_json TEXT);
+                CREATE TABLE model_connection_status (model_id TEXT PRIMARY KEY, connected INTEGER NOT NULL);
+                "#,
+            )
+            .unwrap();
+        let registry = r#"{"legacy-connector":{"enabled":true,"manifest":{"kind":"connector"},"config":{"trusted":true,"url":"http://127.0.0.1:9"}}}"#;
+        crate::storage::write_kv(&connection, "omni_installed_plugins", registry).unwrap();
+
+        migrate_legacy_app_kv_to_structured(&connection).unwrap();
+
+        let restored =
+            crate::storage::read_structured_app_value(&connection, "omni_installed_plugins")
+                .unwrap();
+        assert_eq!(restored.as_deref(), Some(registry));
+        assert!(
+            crate::storage::read_kv(&connection, "omni_installed_plugins")
+                .unwrap()
+                .is_some()
         );
     }
 }

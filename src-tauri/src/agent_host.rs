@@ -755,11 +755,74 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
 
     if let Some((connector_id, tool_name)) = mcp_tool {
         tauri::async_runtime::spawn(async move {
-            let authorization =
-                authorize_agent_host_mcp_call(&app, &inner, &session_id, &tool, &connector_id);
-            if let Err(error) = authorization {
-                inner.send_native_result(&id, Err(error), false, Some("not-dispatched"));
-                return;
+            let authorization = {
+                let app = app.clone();
+                let inner = Arc::clone(&inner);
+                let session_id = session_id.clone();
+                let connector_id = connector_id.clone();
+                let tool = tool.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    authorize_agent_host_mcp_call(&app, &inner, &session_id, &tool, &connector_id)
+                })
+                .await
+            };
+            match authorization {
+                Ok(Ok(McpAuthorization::NativeReuse)) => {}
+                Ok(Ok(McpAuthorization::NativeNotConnected)) => {
+                    inner.send_native_result(
+                        &id,
+                        Err("MCP 服务器未连接，请先在连接器设置中连接。".into()),
+                        false,
+                        Some("not-dispatched"),
+                    );
+                    return;
+                }
+                Ok(Ok(McpAuthorization::ClientPlanGate)) => {
+                    // The run's versioned approval state lives in the client.
+                    // Keep this call on that executor until Host owns the gate.
+                    let delegated = {
+                        let mut calls = inner
+                            .native_calls
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        match calls.get_mut(&id) {
+                            Some(call @ NativeCall::Mcp { .. })
+                                if !cancelled.load(Ordering::SeqCst) =>
+                            {
+                                *call = NativeCall::Client {
+                                    session_id,
+                                    cancelling: false,
+                                };
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if delegated {
+                        let _ = app.emit(CLIENT_TOOL_EVENT_NAME, message);
+                    } else {
+                        inner.send_native_result(
+                            &id,
+                            Err("MCP 调用尚未派发".into()),
+                            false,
+                            Some("not-dispatched"),
+                        );
+                    }
+                    return;
+                }
+                Ok(Err(error)) => {
+                    inner.send_native_result(&id, Err(error), false, Some("not-dispatched"));
+                    return;
+                }
+                Err(_) => {
+                    inner.send_native_result(
+                        &id,
+                        Err("MCP 授权核验失败".into()),
+                        false,
+                        Some("not-dispatched"),
+                    );
+                    return;
+                }
             }
             if cancelled.load(Ordering::SeqCst) {
                 inner.send_native_result(
@@ -858,13 +921,19 @@ fn parse_mcp_tool_name(tool: &str) -> Option<(String, String)> {
     Some((connector_id.to_string(), tool_name.to_string()))
 }
 
+enum McpAuthorization {
+    NativeReuse,
+    NativeNotConnected,
+    ClientPlanGate,
+}
+
 fn authorize_agent_host_mcp_call(
     app: &AppHandle,
     inner: &AgentHostInner,
     session_id: &str,
     tool: &str,
     connector_id: &str,
-) -> Result<(), String> {
+) -> Result<McpAuthorization, String> {
     let tools = inner.request(
         &format!("mcp-authorize-{}", uuid::Uuid::new_v4()),
         "tools.list",
@@ -872,6 +941,7 @@ fn authorize_agent_host_mcp_call(
     )?;
     authorize_mcp_tool_catalog(&tools, tool)?;
 
+    let _operation = crate::database::maintenance::operation()?;
     let connection = crate::open_sqlite_connection(app)?;
     let snapshot = crate::read_structured_app_value(&connection, "omni_installed_plugins")?
         .ok_or_else(|| "无法读取连接器信任注册表，已拒绝 MCP 调用。".to_string())?;
@@ -881,7 +951,27 @@ fn authorize_agent_host_mcp_call(
         .get(connector_id)
         .ok_or_else(|| "连接器已卸载，已拒绝 MCP 调用。".to_string())?;
     authorize_mcp_connector_entry(entry)?;
-    Ok(())
+    crate::mcp::connector_launch_from_entry(entry)
+        .ok_or_else(|| "连接器缺少有效启动配置，已拒绝 MCP 调用。".to_string())?;
+    if mcp_requires_client_plan_gate(&tools) {
+        return Ok(McpAuthorization::ClientPlanGate);
+    }
+    if crate::mcp::has_mcp_connection(connector_id)? {
+        Ok(McpAuthorization::NativeReuse)
+    } else {
+        Ok(McpAuthorization::NativeNotConnected)
+    }
+}
+
+fn mcp_requires_client_plan_gate(tools: &Value) -> bool {
+    tools
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().any(|schema| {
+                schema.get("name").and_then(Value::as_str) == Some("submit_plan_for_approval")
+            })
+        })
 }
 
 fn authorize_mcp_tool_catalog(tools: &Value, tool: &str) -> Result<(), String> {
@@ -901,20 +991,7 @@ fn authorize_mcp_tool_catalog(tools: &Value, tool: &str) -> Result<(), String> {
 }
 
 fn authorize_mcp_connector_entry(entry: &Value) -> Result<(), String> {
-    let enabled = entry.get("enabled").and_then(Value::as_bool) == Some(true);
-    let connector = entry
-        .get("manifest")
-        .and_then(Value::as_object)
-        .and_then(|manifest| manifest.get("kind"))
-        .and_then(Value::as_str)
-        == Some("connector");
-    let trusted = entry
-        .get("config")
-        .and_then(Value::as_object)
-        .and_then(|config| config.get("trusted"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    if enabled && connector && trusted {
+    if crate::mcp::is_enabled_trusted_connector(entry) {
         Ok(())
     } else {
         Err("连接器当前未启用或未获信任，已拒绝 MCP 调用。".into())
@@ -1394,6 +1471,17 @@ mod tests {
     }
 
     #[test]
+    fn mcp_cancel_sets_the_signal_for_calls_still_initializing() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut call = NativeCall::Mcp {
+            call_id: "not-registered-yet".to_string(),
+            cancelled: Arc::clone(&cancelled),
+        };
+        assert!(call.request_cancel("host-call", "stop").is_none());
+        assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn workspace_result_within_cancel_grace_stays_trusted() {
         assert_eq!(
             workspace_cancel_receipt(true, Duration::from_millis(100)),
@@ -1503,5 +1591,18 @@ mod tests {
             let error = authorize_mcp_connector_entry(&entry).unwrap_err();
             assert!(error.contains("未启用或未获信任"));
         }
+    }
+
+    #[test]
+    fn mcp_calls_with_plan_approval_tool_stay_on_the_client_gate() {
+        let plan_tools = json!({
+            "tools": [
+                {"name": "mcp__github__search"},
+                {"name": "submit_plan_for_approval"}
+            ]
+        });
+        let ordinary_tools = json!({ "tools": [{"name": "mcp__github__search"}] });
+        assert!(mcp_requires_client_plan_gate(&plan_tools));
+        assert!(!mcp_requires_client_plan_gate(&ordinary_tools));
     }
 }

@@ -29,6 +29,10 @@ const state = {
 vi.mock("./registry", () => ({
   pluginRegistry: {
     isEnabled: (id: string) => state.enabled.has(id),
+    setEnabled: (id: string, enabled: boolean) => {
+      if (enabled) state.enabled.add(id);
+      else state.enabled.delete(id);
+    },
     getConnectorConfig: (id: string) => state.configs.get(id) ?? null,
     setConnectorConfig: (id: string, config: Record<string, unknown>) => {
       state.configs.set(id, { ...(state.configs.get(id) ?? {}), ...config });
@@ -199,6 +203,38 @@ describe("MCP 连接器信任门", () => {
 
     setConnectorTrusted(manifest, false);
     expect(listActiveMcpTools()).toHaveLength(0);
+  });
+
+  it("撤销信任会停止 Rust 侧可能由 Host 恢复的连接器", async () => {
+    const { listActiveMcpTools, revokeConnectorTrust } =
+      await import("./mcp");
+    const manifest = setupConnector("host-restored-1");
+
+    state.configs.set("host-restored-1", {
+      command: "npx",
+      args: ["-y", "@test/server"],
+      trusted: true,
+    });
+    revokeConnectorTrust(manifest);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(stoppedServers).toContain("host-restored-1");
+    expect(listActiveMcpTools()).toHaveLength(0);
+    expect(state.configs.get("host-restored-1")?.trusted).toBe(false);
+  });
+
+  it("禁用连接器会停止连接但保留用户的信任选择", async () => {
+    const { disableMcpConnector, ensureMcpConnector, setConnectorTrusted } =
+      await import("./mcp");
+    const manifest = setupConnector("disable-1");
+    setConnectorTrusted(manifest, true);
+    await ensureMcpConnector(manifest);
+
+    await disableMcpConnector(manifest.id);
+
+    expect(stoppedServers).toContain(manifest.id);
+    expect(state.enabled.has(manifest.id)).toBe(false);
+    expect(state.configs.get(manifest.id)?.trusted).toBe(true);
   });
 
   it("模型自行编造 mcp__ 工具名时，未信任的连接器拒绝执行", async () => {

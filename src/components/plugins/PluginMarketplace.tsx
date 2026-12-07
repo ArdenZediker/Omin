@@ -42,6 +42,8 @@ import {
   listConnectedMcpServers,
   listMcpTools,
   isConnectorTrusted,
+  revokeConnectorTrust,
+  disableMcpConnector,
   setConnectorTrusted,
   getMcpTrustInfo,
   parseMcpJson,
@@ -1385,18 +1387,20 @@ export default function PluginMarketplace({
    *    Rust 失败兜底仅移注册表；
    *  - expert / tool / connector 没有磁盘目录，仅 pluginRegistry.uninstall
    *    即可（不调 Rust 命令，避免 Rust 端找不到目录抛错）。 */
-  const handleUninstall = useCallback((manifest: PluginManifest) => {
+  const handleUninstall = useCallback(async (manifest: PluginManifest) => {
     const parts = manifest.id.split("/");
     const slug = parts[parts.length - 1] ?? manifest.id;
     const namespace =
       parts.length > 1 ? parts.slice(0, -1).join("/") : undefined;
     if (manifest.kind === "skill") {
-      uninstallSkillhubSkill(slug, namespace)
-        .catch(() => {
-          pluginRegistry.uninstall(manifest.id);
-        })
-        .finally(() => setRefreshKey((current) => current + 1));
+      try {
+        await uninstallSkillhubSkill(slug, namespace);
+      } catch {
+        pluginRegistry.uninstall(manifest.id);
+      }
+      setRefreshKey((current) => current + 1);
     } else {
+      if (manifest.kind === "connector") await revokeConnectorTrust(manifest);
       pluginRegistry.uninstall(manifest.id);
       if (manifest.kind === "expert") expertLibraryRegistry.removeInstalledId(manifest.id);
       setRefreshKey((current) => current + 1);
@@ -1448,8 +1452,15 @@ export default function PluginMarketplace({
   const handleToggleEnabled = useCallback(
     (manifest: PluginManifest, next: boolean) => {
       if (pluginRegistry.isBuiltin(manifest.id)) return;
-      pluginRegistry.setEnabled(manifest.id, next);
-      setRefreshKey((current) => current + 1);
+      const update = async () => {
+        if (manifest.kind === "connector" && !next) {
+          await disableMcpConnector(manifest.id);
+        } else {
+          pluginRegistry.setEnabled(manifest.id, next);
+        }
+        setRefreshKey((current) => current + 1);
+      };
+      void update();
     },
     [],
   );
@@ -1461,13 +1472,19 @@ export default function PluginMarketplace({
       const targets = filteredPlugins.filter(
         (m) => !pluginRegistry.isBuiltin(m.id),
       );
-      for (const m of targets) {
-        pluginRegistry.setEnabled(m.id, next);
-      }
-      if (targets.length > 0) {
-        setRefreshKey((current) => current + 1);
-        setSelectedIds(new Set());
-      }
+      void (async () => {
+        for (const m of targets) {
+          if (m.kind === "connector" && !next) {
+            await disableMcpConnector(m.id);
+          } else {
+            pluginRegistry.setEnabled(m.id, next);
+          }
+        }
+        if (targets.length > 0) {
+          setRefreshKey((current) => current + 1);
+          setSelectedIds(new Set());
+        }
+      })();
     },
     [filteredPlugins],
   );
@@ -1639,7 +1656,7 @@ export default function PluginMarketplace({
               JSON.stringify(Array.isArray(prev.args) ? prev.args : []) !==
                 JSON.stringify(parsed.args);
         if (configChanged) {
-          values.trusted = false;
+          await revokeConnectorTrust(manifest);
         }
       }
       // 同步保存原始 JSON 草稿，保证下次打开配置与本次编辑完全一致

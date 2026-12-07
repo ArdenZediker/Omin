@@ -232,6 +232,18 @@ export function setConnectorTrusted(manifest: PluginManifest, trusted: boolean):
   pluginRegistry.setConnectorConfig(manifest.id, { trusted });
 }
 
+/** Revoking trust must stop an existing Rust/Host connector immediately. */
+export async function revokeConnectorTrust(manifest: PluginManifest): Promise<void> {
+  setConnectorTrusted(manifest, false);
+  await disconnectMcpConnector(manifest.id);
+}
+
+/** Disable a connector without discarding the user's explicit trust decision. */
+export async function disableMcpConnector(connectorId: string): Promise<void> {
+  pluginRegistry.setEnabled(connectorId, false);
+  await disconnectMcpConnector(connectorId);
+}
+
 /** 信任确认弹窗要展示的启动信息（env/header 只给 key，值脱敏防 token 泄露）。 */
 export function getMcpTrustInfo(manifest: PluginManifest): {
   type: "stdio" | "http" | null;
@@ -297,6 +309,15 @@ export async function ensureMcpConnector(
     const existing = connectedServers.get(manifest.id);
     if (existing) return existing.info;
     const info = await startMcpServer(manifest.id, launch);
+    // Trust or enabled state can change while Rust is initializing the server.
+    // Do not publish a stale connection into the WebView's tool catalog.
+    if (
+      !pluginRegistry.isEnabled(manifest.id) ||
+      (requireTrust && !isConnectorTrusted(manifest))
+    ) {
+      await stopMcpServer(manifest.id).catch(() => undefined);
+      return null;
+    }
     connectedServers.set(manifest.id, {
       serverId: manifest.id,
       connectorId: manifest.id,
@@ -313,12 +334,12 @@ export async function ensureMcpConnector(
 /** 断开一个连接器对应的 MCP 服务器。 */
 export async function disconnectMcpConnector(connectorId: string): Promise<void> {
   const existing = connectedServers.get(connectorId);
+  try {
+    await stopMcpServer(connectorId);
+  } catch {
+    // 进程可能已退出或远程连接已关闭
+  }
   if (existing) {
-    try {
-      await stopMcpServer(connectorId);
-    } catch {
-      // 进程可能已退出或远程连接已关闭
-    }
     connectedServers.delete(connectorId);
   }
 }

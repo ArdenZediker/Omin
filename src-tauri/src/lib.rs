@@ -670,7 +670,12 @@ pub fn run() {
         .setup(|app| {
             let host_state = app.state::<agent_host::AgentHostState>().inner().clone();
             let host_app = app.handle().clone();
+            let async_runtime = tauri::async_runtime::handle();
             std::thread::spawn(move || {
+                match async_runtime.block_on(mcp::restore_trusted_mcp_connectors(&host_app)) {
+                    Ok(count) => eprintln!("[Omni] MCP 可信连接器已恢复：{count}"),
+                    Err(_) => eprintln!("[Omni] MCP 可信连接器恢复失败；首次调用会尝试恢复"),
+                }
                 if let Err(error) = host_state.start(&host_app) {
                     eprintln!("[Omni] Agent Host 自动启动失败（可稍后重试）：{error}");
                 }

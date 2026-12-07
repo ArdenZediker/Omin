@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -31,6 +31,23 @@ fn servers() -> &'static Mutex<HashMap<String, SharedConnection>> {
 fn active_calls() -> &'static CallRegistry {
     static ACTIVE: OnceLock<CallRegistry> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+// Startup restoration, UI connection, and Host dispatch can race for the same
+// server. Serialize its lifecycle without serializing unrelated connectors.
+fn lifecycle_lock(id: &str) -> Result<Arc<AsyncMutex<()>>, String> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "MCP 生命周期锁失败")?;
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(id).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(AsyncMutex::new(()));
+    locks.insert(id.to_string(), Arc::downgrade(&lock));
+    Ok(lock)
 }
 
 fn next_request_id() -> u64 {
@@ -662,6 +679,8 @@ pub async fn start_mcp_server(
         id.trim()
     }
     .to_string();
+    let lifecycle = lifecycle_lock(&id)?;
+    let _lifecycle = lifecycle.lock().await;
     if let Some(existing) = find_connection(&id)? {
         let mut connection = existing.connection.lock().await;
         if !matches!(connection.transport, Transport::Invalid) && !*existing.closed.borrow() {
@@ -712,13 +731,144 @@ pub async fn start_mcp_server(
     Ok(info)
 }
 
+/// Restore enabled, explicitly trusted connectors from the durable plugin
+/// registry independently of the WebView. The WebView
+/// may still enumerate schemas later, but MCP process ownership and calls are
+/// available from Rust even while that WebView is hidden.
+pub(crate) async fn restore_trusted_mcp_connectors(
+    app: &tauri::AppHandle,
+) -> Result<usize, String> {
+    let snapshot = {
+        let _operation = crate::database::maintenance::operation()?;
+        let connection = crate::open_sqlite_connection(app)?;
+        crate::read_structured_app_value(&connection, "omni_installed_plugins")?
+    };
+    let Some(snapshot) = snapshot else {
+        return Ok(0);
+    };
+    let plugins: Value = serde_json::from_str(&snapshot)
+        .map_err(|error| format!("连接器注册表格式无效：{error}"))?;
+    let Some(plugins) = plugins.as_object() else {
+        return Err("连接器注册表必须是对象".into());
+    };
+
+    let mut restored = 0;
+    for (id, entry) in plugins {
+        if !is_enabled_trusted_connector(entry) {
+            continue;
+        }
+        match connector_launch_from_entry(entry) {
+            Some(launch) => match start_mcp_server(
+                id.clone(),
+                launch.command,
+                launch.args,
+                launch.env,
+                launch.url,
+                launch.headers,
+            )
+            .await
+            {
+                Ok(_) => restored += 1,
+                // Transport errors may contain URLs, commands, or headers.
+                Err(_) => eprintln!("[Omni] 恢复 MCP 连接器失败（{id}）"),
+            },
+            None => eprintln!("[Omni] 已信任的 MCP 连接器缺少有效启动配置（{id}）"),
+        }
+    }
+    Ok(restored)
+}
+
+pub(crate) struct ConnectorLaunch {
+    pub(crate) command: Option<String>,
+    pub(crate) args: Option<Vec<String>>,
+    pub(crate) env: Option<HashMap<String, String>>,
+    pub(crate) url: Option<String>,
+    pub(crate) headers: Option<HashMap<String, String>>,
+}
+
+pub(crate) fn is_enabled_trusted_connector(entry: &Value) -> bool {
+    entry.get("enabled").and_then(Value::as_bool) == Some(true)
+        && entry
+            .get("manifest")
+            .and_then(Value::as_object)
+            .and_then(|manifest| manifest.get("kind"))
+            .and_then(Value::as_str)
+            == Some("connector")
+        && entry
+            .get("config")
+            .and_then(Value::as_object)
+            .and_then(|config| config.get("trusted"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+/// Read-only lookup for cross-module lifecycle ownership checks. Returning an
+/// Arc does not guarantee that the connector remains connected; callers must
+/// still observe `closed`/transport state before dispatch.
+pub(crate) fn has_mcp_connection(id: &str) -> Result<bool, String> {
+    Ok(find_connection(id)?.is_some())
+}
+
+pub(crate) fn connector_launch_from_entry(entry: &Value) -> Option<ConnectorLaunch> {
+    let config = entry.get("config")?.as_object()?;
+    let url = config
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
+    if let Some(url) = url {
+        let headers = config
+            .get("headers")
+            .map(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()))
+            .transpose()
+            .ok()?;
+        return Some(ConnectorLaunch {
+            command: None,
+            args: None,
+            env: None,
+            url: Some(url),
+            headers,
+        });
+    }
+
+    let command = config
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())?
+        .to_string();
+    let args = config
+        .get("args")
+        .map(|value| serde_json::from_value::<Vec<String>>(value.clone()))
+        .transpose()
+        .ok()?;
+    let env = config
+        .get("env")
+        .map(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()))
+        .transpose()
+        .ok()?;
+    Some(ConnectorLaunch {
+        command: Some(command),
+        args,
+        env,
+        url: None,
+        headers: None,
+    })
+}
+
 #[tauri::command]
 pub async fn stop_mcp_server(id: String) -> Result<Vec<String>, String> {
+    let lifecycle = lifecycle_lock(&id)?;
+    let _lifecycle = lifecycle.lock().await;
     let connector = {
         let mut servers = servers().lock().map_err(|_| "MCP 连接表锁失败")?;
-        let connector = servers
-            .remove(&id)
-            .ok_or_else(|| format!("MCP 服务器未启动: {id}"))?;
+        let connector = match servers.remove(&id) {
+            Some(connector) => connector,
+            // Disconnect is idempotent: trust revocation and UI disconnect can
+            // race or arrive after the transport already dropped.
+            None => return Ok(Vec::new()),
+        };
         connector.closed.send_replace(true);
         connector
     };
@@ -814,6 +964,9 @@ pub(crate) fn native_tool_error_receipt(error: &str) -> Option<&'static str> {
     }
     if error.contains(OUTCOME_UNKNOWN) {
         return Some("unknown-outcome");
+    }
+    if error.starts_with(DISCONNECTED) {
+        return Some("not-dispatched");
     }
     None
 }
@@ -937,6 +1090,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_restore_and_ui_connect_share_one_initialization_and_execute_without_webview() {
+        timeout(TEST_TIMEOUT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let id = format!("host-lifecycle-{}", uuid::Uuid::new_v4());
+            let entry = json!({
+                "enabled": true, "manifest": {"kind": "connector"},
+                "config": {"trusted": true, "url": format!("http://{}", listener.local_addr().unwrap()),
+                    "headers": {"X-Tenant": "test-tenant"}}
+            });
+            let fixture = async {
+                let (socket, headers, message) = receive_request(&listener).await;
+                assert_eq!(message["method"], "initialize");
+                assert!(headers.contains("x-tenant: test-tenant"));
+                respond(socket, "200 OK", "Content-Type: application/json\r\n", &json!({
+                    "jsonrpc":"2.0", "id":message["id"],
+                    "result":{"serverInfo":{"name":"fixture"},"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}
+                }).to_string()).await;
+                let (socket, _, message) = receive_request(&listener).await;
+                assert_eq!(message["method"], "notifications/initialized");
+                respond(socket, "202 Accepted", "", "").await;
+                // Each caller obtains schemas, but the transport is initialized once.
+                for _ in 0..2 {
+                    let (socket, _, message) = receive_request(&listener).await;
+                    assert_eq!(message["method"], "tools/list");
+                    respond(socket, "200 OK", "Content-Type: application/json\r\n", &json!({
+                        "jsonrpc":"2.0", "id":message["id"], "result":{"tools":[{
+                            "name":"probe", "description":"fixture", "inputSchema":{"type":"object"}
+                        }]}
+                    }).to_string()).await;
+                }
+                let (socket, _, message) = receive_request(&listener).await;
+                assert_eq!(message["method"], "tools/call");
+                assert_eq!(message["params"]["name"], "probe");
+                assert_eq!(message["params"]["arguments"]["question"], "health");
+                respond(socket, "200 OK", "Content-Type: application/json\r\n", &json!({
+                    "jsonrpc":"2.0", "id":message["id"], "result":{"content":[{"text":"host result"}]}
+                }).to_string()).await;
+            };
+            let client = async {
+                assert!(is_enabled_trusted_connector(&entry));
+                let launch = connector_launch_from_entry(&entry).unwrap();
+                let first = start_mcp_server(id.clone(), launch.command, launch.args, launch.env, launch.url, launch.headers);
+                let launch = connector_launch_from_entry(&entry).unwrap();
+                let second = start_mcp_server(id.clone(), launch.command, launch.args, launch.env, launch.url, launch.headers);
+                let (first, second) = tokio::join!(first, second);
+                assert_eq!(first.unwrap().tools.len(), 1);
+                assert_eq!(second.unwrap().tools.len(), 1);
+                let result = call_mcp_tool_from_agent_host(
+                    id.clone(), "probe".into(), Some(json!({"question":"health"})),
+                    format!("host-call-{}", uuid::Uuid::new_v4()), Arc::new(AtomicBool::new(false)),
+                ).await.unwrap();
+                assert!(result.ok);
+                assert_eq!(result.text, "host result");
+                stop_mcp_server(id.clone()).await.unwrap();
+                assert!(find_connection(&id).unwrap().is_none());
+            };
+            tokio::join!(fixture, client);
+        }).await.expect("Host MCP lifecycle fixture did not settle");
+    }
+
+    #[tokio::test]
+    async fn host_mcp_cancellation_preserves_unknown_receipt_and_allows_next_call() {
+        timeout(TEST_TIMEOUT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let id = format!("host-cancel-{}", uuid::Uuid::new_v4());
+            let connector = Arc::new(Connector::new(http_connection(format!(
+                "http://{}",
+                listener.local_addr().unwrap()
+            ))));
+            servers().lock().unwrap().insert(id.clone(), connector);
+            let call_id = format!("host-call-{}", uuid::Uuid::new_v4());
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let (dispatched, wait_dispatched) = oneshot::channel();
+            let fixture = async {
+                let (original_socket, _, original) = receive_request(&listener).await;
+                assert_eq!(original["method"], "tools/call");
+                dispatched.send(()).unwrap();
+                let (socket, _, notice) = receive_request(&listener).await;
+                assert_eq!(notice["method"], "notifications/cancelled");
+                assert_eq!(notice["params"]["requestId"], original["id"]);
+                respond(socket, "202 Accepted", "", "").await;
+                drop(original_socket);
+                let (socket, _, next) = receive_request(&listener).await;
+                assert_eq!(next["method"], "tools/call");
+                assert_ne!(next["id"], original["id"]);
+                respond(socket, "200 OK", "Content-Type: application/json\r\n", &json!({
+                    "jsonrpc":"2.0", "id":next["id"], "result":{"content":[{"text":"next result"}]}
+                }).to_string()).await;
+            };
+            let client = async {
+                let call = call_mcp_tool_from_agent_host(
+                    id.clone(),
+                    "slow".into(),
+                    None,
+                    call_id.clone(),
+                    Arc::clone(&cancelled),
+                );
+                let cancel = async {
+                    wait_dispatched.await.unwrap();
+                    cancelled.store(true, Ordering::SeqCst);
+                    assert!(cancel_mcp_tool(call_id.clone()).unwrap());
+                };
+                let (result, _) = tokio::join!(call, cancel);
+                let error = result
+                    .err()
+                    .expect("in-flight cancellation cannot claim success");
+                assert_eq!(native_tool_error_receipt(&error), Some("unknown-outcome"));
+                let result = call_mcp_tool_from_agent_host(
+                    id.clone(),
+                    "next".into(),
+                    None,
+                    format!("host-next-{}", uuid::Uuid::new_v4()),
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .await
+                .unwrap();
+                assert_eq!(result.text, "next result");
+                assert!(result.ok);
+                stop_mcp_server(id).await.unwrap();
+            };
+            tokio::join!(fixture, client);
+        })
+        .await
+        .expect("Host MCP cancellation fixture did not settle");
+    }
+
+    #[tokio::test]
     async fn queued_cancellation_neither_waits_for_connection_lock_nor_connects() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let connector = Connector::new(http_connection(format!(
@@ -976,6 +1256,81 @@ mod tests {
             Some("unknown-outcome")
         );
         assert_eq!(native_tool_error_receipt("connection closed"), None);
+        assert_eq!(
+            native_tool_error_receipt(&format!("{DISCONNECTED}: MCP 服务器未启动")),
+            Some("not-dispatched")
+        );
+        assert_eq!(
+            native_tool_error_receipt(&format!(
+                "{DISCONNECTED}: {OUTCOME_UNKNOWN}: MCP response lost"
+            )),
+            Some("unknown-outcome")
+        );
+    }
+
+    #[test]
+    fn trusted_connector_snapshot_restores_only_enabled_trusted_mcp_entries() {
+        let trusted = json!({
+            "enabled": true,
+            "manifest": {"kind": "connector"},
+            "config": {
+                "trusted": true,
+                "command": "node",
+                "args": ["server.js", "--stdio"],
+                "env": {"TOKEN": "secret"}
+            }
+        });
+        assert!(is_enabled_trusted_connector(&trusted));
+        let launch = connector_launch_from_entry(&trusted).unwrap();
+        assert_eq!(launch.command.as_deref(), Some("node"));
+        assert_eq!(launch.args.unwrap(), vec!["server.js", "--stdio"]);
+        assert_eq!(
+            launch.env.unwrap().get("TOKEN").map(String::as_str),
+            Some("secret")
+        );
+
+        let untrusted = json!({
+            "enabled": true,
+            "manifest": {"kind": "connector"},
+            "config": {"trusted": false, "command": "node"}
+        });
+        let disabled = json!({
+            "enabled": false,
+            "manifest": {"kind": "connector"},
+            "config": {"trusted": true, "command": "node"}
+        });
+        let wrong_kind = json!({
+            "enabled": true,
+            "manifest": {"kind": "skill"},
+            "config": {"trusted": true, "command": "node"}
+        });
+        assert!(!is_enabled_trusted_connector(&untrusted));
+        assert!(!is_enabled_trusted_connector(&disabled));
+        assert!(!is_enabled_trusted_connector(&wrong_kind));
+    }
+
+    #[test]
+    fn trusted_http_connector_restores_headers_and_rejects_invalid_values() {
+        let entry = json!({"config": {
+            "url": " https://mcp.example.test/api ",
+            "headers": {"Authorization": "Bearer test"}
+        }});
+        let launch = connector_launch_from_entry(&entry).unwrap();
+        assert_eq!(launch.url.as_deref(), Some("https://mcp.example.test/api"));
+        assert_eq!(
+            launch
+                .headers
+                .unwrap()
+                .get("Authorization")
+                .map(String::as_str),
+            Some("Bearer test")
+        );
+
+        let invalid = json!({"config": {
+            "url": "https://mcp.example.test/api",
+            "headers": {"Authorization": 123}
+        }});
+        assert!(connector_launch_from_entry(&invalid).is_none());
     }
 
     #[tokio::test]
