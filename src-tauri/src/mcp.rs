@@ -812,6 +812,9 @@ pub(crate) fn native_tool_error_receipt(error: &str) -> Option<&'static str> {
     if error.contains(NOT_DISPATCHED) {
         return Some("not-dispatched");
     }
+    if error.contains(OUTCOME_UNKNOWN) {
+        return Some("unknown-outcome");
+    }
     None
 }
 
@@ -960,6 +963,19 @@ mod tests {
         let accept = listener.accept();
         tokio::pin!(accept);
         assert!(futures_util::poll!(&mut accept).is_pending());
+    }
+
+    #[test]
+    fn native_tool_error_receipts_distinguish_unknown_outcomes() {
+        assert_eq!(
+            native_tool_error_receipt(&format!("{NOT_DISPATCHED}: not sent")),
+            Some("not-dispatched")
+        );
+        assert_eq!(
+            native_tool_error_receipt(&format!("{OUTCOME_UNKNOWN}: cancel raced dispatch")),
+            Some("unknown-outcome")
+        );
+        assert_eq!(native_tool_error_receipt("connection closed"), None);
     }
 
     #[tokio::test]
