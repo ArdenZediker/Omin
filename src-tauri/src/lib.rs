@@ -8,7 +8,7 @@ use std::{
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, RunEvent,
+    Emitter, Manager, RunEvent, WindowEvent,
 };
 
 mod agent_host;
@@ -717,6 +717,22 @@ pub fn run() {
                         _ => {}
                     })
                     .build(app)?;
+
+                // Keep the main WebView and Agent Host alive when users close
+                // the desktop window (for example with Alt+F4). Hiding instead
+                // of destroying the window preserves the existing permission-
+                // aware client tool bridge while scheduled tasks continue in
+                // the background. Full process shutdown remains available from
+                // the tray's explicit "退出 Omni" item.
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let close_target = main_window.clone();
+                    main_window.on_window_event(move |event| {
+                        if let WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            let _ = close_target.hide();
+                        }
+                    });
+                }
             } else {
                 eprintln!("[Omni] 托盘图标不可用，已跳过托盘初始化");
             }

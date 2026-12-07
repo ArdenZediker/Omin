@@ -423,7 +423,41 @@ impl AgentHostInner {
             "tools.configure",
             Some(json!({ "tools": native_tool_descriptors() })),
         )?;
+        // The UI normally rehydrates provider credentials after starting the
+        // sidecar. Scheduled work must also be able to start when no main
+        // WebView is available, so restore the saved credentials directly from
+        // the SQLite-backed provider table. They are sent
+        // only to the in-memory Host registry and never enter an event log.
+        self.rehydrate_persisted_providers(app);
         Ok(())
+    }
+
+    fn rehydrate_persisted_providers(&self, app: &AppHandle) {
+        let raw = match crate::open_sqlite_connection(app).and_then(|connection| {
+            crate::read_structured_app_value(&connection, "omni_provider_configs")
+        }) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("[Omni] Agent Host 无法读取已保存的模型配置：{error}");
+                return;
+            }
+        };
+
+        let requests = match provider_config_requests(&raw) {
+            Ok(requests) => requests,
+            Err(error) => {
+                eprintln!("[Omni] Agent Host 已保存的模型配置格式无效：{error}");
+                return;
+            }
+        };
+        for (provider, params) in requests {
+            let request_id = format!("provider-restore-{}-{}", provider, uuid::Uuid::new_v4());
+            if let Err(error) = self.request(&request_id, "provider.configure", Some(params)) {
+                // Do not include the request body: it contains the API key.
+                eprintln!("[Omni] Agent Host 恢复提供方 {provider} 失败：{error}");
+            }
+        }
     }
 
     fn stop(&self, app: &AppHandle) {
@@ -450,6 +484,50 @@ impl AgentHostInner {
         }
         self.mark_exited(app, "Agent Host 已停止");
     }
+}
+
+fn provider_config_requests(raw: &str) -> Result<Vec<(String, Value)>, String> {
+    let configs = serde_json::from_str::<serde_json::Map<String, Value>>(raw)
+        .map_err(|error| error.to_string())?;
+    let mut requests = Vec::with_capacity(configs.len());
+    for (provider, config) in configs {
+        let provider = provider.trim().to_string();
+        if provider.is_empty() {
+            continue;
+        }
+        let object = config
+            .as_object()
+            .ok_or_else(|| format!("提供方 {provider} 的配置不是对象"))?;
+        let api_key = object
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let protocol = object
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| match provider.as_str() {
+                "claude" | "gemini" | "ollama" => provider.clone(),
+                _ => "openai".to_string(),
+            });
+        let mut params = json!({
+            "provider": provider,
+            "apiKey": api_key,
+            "protocol": protocol,
+        });
+        if let Some(base_url) = object.get("baseUrl").and_then(Value::as_str) {
+            if !base_url.trim().is_empty() {
+                params["baseUrl"] = json!(base_url);
+            }
+        }
+        if let Some(custom_headers) = object.get("customHeaders") {
+            if custom_headers.is_object() {
+                params["customHeaders"] = custom_headers.clone();
+            }
+        }
+        requests.push((provider, params));
+    }
+    Ok(requests)
 }
 
 fn spawn_stderr_reader(stderr: impl std::io::Read + Send + 'static) {
@@ -1110,6 +1188,39 @@ pub(crate) fn shutdown(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_config_requests_restore_only_transient_host_settings() {
+        let requests = provider_config_requests(
+            r#"{"openai":{"apiKey":"secret","baseUrl":"https://example.test","customModels":[{"id":"x"}]},"ollama":{"apiKey":"","baseUrl":"http://localhost:11434"}}"#,
+        )
+        .expect("provider config should parse");
+
+        assert_eq!(requests.len(), 2);
+        let openai = requests
+            .iter()
+            .find(|(provider, _)| provider == "openai")
+            .map(|(_, params)| params)
+            .expect("openai config");
+        assert_eq!(openai["apiKey"], "secret");
+        assert_eq!(openai["baseUrl"], "https://example.test");
+        assert_eq!(openai["protocol"], "openai");
+        assert!(openai.get("customModels").is_none());
+
+        let ollama = requests
+            .iter()
+            .find(|(provider, _)| provider == "ollama")
+            .map(|(_, params)| params)
+            .expect("ollama config");
+        assert_eq!(ollama["protocol"], "ollama");
+        assert_eq!(ollama["baseUrl"], "http://localhost:11434");
+    }
+
+    #[test]
+    fn provider_config_requests_reject_malformed_provider_entries() {
+        assert!(provider_config_requests(r#"{"openai":true}"#).is_err());
+        assert!(provider_config_requests("not json").is_err());
+    }
 
     #[test]
     fn client_cancel_emits_once_and_keeps_session_correlation() {
