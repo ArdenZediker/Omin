@@ -3,7 +3,7 @@ import { executeChatTurn, type ToolCallOutcome } from "./engine";
 import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
-import { expertTeamRegistry, getTeamWorkflowDispatchCount, type ExpertTeamRun, type ExpertTeamTask } from "../plugins/expertTeams";
+import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamTasks, type ExpertTeamRun, type ExpertTeamTask } from "../plugins/expertTeams";
 import { canDelegateExpert } from "./expertDelegation";
 import { headTailClip } from "./textClip";
 
@@ -679,12 +679,33 @@ export async function runSubAgent(options: {
           return { status: "rejected", outputText: `专家「${member.expertId}」不存在或未启用，后台团队未派遣。` };
         }
         const runId = crypto.randomUUID();
+        const activeTeamRuns = teamRunStarted
+          ? expertTeamRegistry.listRuns(team.id).filter((run) => run.status === "running" || run.status === "provisioning")
+          : [];
+        const dynamicTasks = activeTeamRuns.flatMap((run) =>
+          projectTeamTasks(run.events)
+            .filter((task) => task.ownerMemberId === member.id && (task.status === "pending" || task.status === "in_progress"))
+            .map((task) => ({ task, runId: run.id })),
+        ).slice(0, 5);
+        const dynamicTaskContext = dynamicTasks.length > 0 ? [
+          "### 后台任务板待办",
+          ...dynamicTasks.map(({ task, runId: taskRunId }) => [
+            `#### ${task.title}`,
+            `runId：${taskRunId}`,
+            `任务 ID：${task.id}`,
+            `状态：${task.status}；负责人 ${task.ownerMemberId}（${member.name}）。`,
+            task.description,
+            task.blockedBy.length > 0 ? `依赖任务：${task.blockedBy.join("、")}` : "",
+          ].filter(Boolean).join("\n")),
+          "完成分配的动态任务时，先用 agent 工具的 update-task 更新状态：runId 和 taskId 使用对应任务板条目，ownerMemberId 填自己的成员 ID。先改为 in_progress；完成或受阻后再更新为 completed 或 blocked，并附简短结果报告。",
+        ].join("\n\n") : "";
         const memberTask = [
           `团队成员：${member.name}`,
           `本轮分工：${member.role}`,
           `团队共同目标：${parsed.task}`,
+          dynamicTaskContext,
           "请独立完成自己的分工，返回结论、依据和需要其他成员协助的事项。",
-        ].join("\n\n");
+        ].filter(Boolean).join("\n\n");
         const backgroundTask: ExpertTeamTask = {
           id: `${teamRunId}-${member.id}-1`,
           title: member.name,

@@ -25,6 +25,23 @@ vi.mock("./engine", () => ({
   executeChatTurn: vi.fn(),
 }));
 
+const expertTeamStorage = vi.hoisted(() => new Map<string, string>());
+vi.mock("../app/sqliteStorage", () => ({
+  readSqliteBackedValue: (key: string) => expertTeamStorage.get(key) ?? null,
+  readSqliteBackedJson: <T,>(key: string, fallback: T): T => {
+    const raw = expertTeamStorage.get(key);
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  },
+  saveSqliteBackedValue: (key: string, value: string) => {
+    expertTeamStorage.set(key, value);
+  },
+}));
+
 const mockedExecuteChatTurn = vi.mocked(executeChatTurn);
 
 function makeContext(overrides?: Partial<SubAgentRunContext>): SubAgentRunContext {
@@ -222,6 +239,7 @@ describe("resolveSubAgentModel（强弱路由）", () => {
 describe("runSubAgent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    expertTeamStorage.clear();
   });
 
   const expertManifest: PluginManifest = {
@@ -573,6 +591,79 @@ describe("runSubAgent", () => {
 
     expect(result.status).toBe("failed");
     expect(result.outputText).toContain("更新团队任务失败：任务已被其他成员认领");
+  });
+
+  it("后台团队派遣把动态任务说明注入对应成员任务", async () => {
+    const team = {
+      id: "team-task-context",
+      name: "任务上下文团",
+      description: "",
+      createdAt: 1,
+      updatedAt: 1,
+      members: [
+        { id: "researcher", expertId: "research-expert", name: "调研成员", role: "负责研究" },
+        { id: "reviewer", expertId: "review-expert", name: "复核成员", role: "负责复核" },
+      ],
+    };
+    expertTeamRegistry.save(team as Parameters<typeof expertTeamRegistry.save>[0]);
+    const startedRun = expertTeamRegistry.startRun({
+      id: "team-run-ctx-1",
+      teamId: team.id,
+      sessionId: "chat-task-context",
+      status: "provisioning",
+      events: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expertTeamRegistry.setRunStatus(startedRun.id, "running");
+    expertTeamRegistry.createTask(startedRun.id, {
+      title: "补充安全复核",
+      description: "检查新增依赖的供应链风险。",
+      ownerMemberId: "reviewer",
+    });
+    const dispatchedTasks: string[] = [];
+    const startBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],
+    ) => {
+      dispatchedTasks.push(options.task);
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        teamId: "team-task-context",
+        memberIds: ["reviewer"],
+        task: "检查发布",
+        background: true,
+      }),
+      context: makeContext({
+        parentSessionId: "chat-task-context",
+        selectedExpertTeam: team,
+        selectedExpertTeamId: team.id,
+        selectedExpertTeamName: team.name,
+        resolveExpert: (id) => (id === "review-expert" ? {
+          id: "review-expert",
+          name: "复核专家",
+          description: "擅长复核风险",
+          version: "1.0.0",
+          kind: "expert",
+          templatePrompt: "你是复核专家。",
+          defaultToolIds: ["read_file"],
+          defaultSkillIds: [],
+        } as PluginManifest : null),
+        startBackgroundSubAgent,
+      }),
+    });
+
+    if (result.status !== "completed") throw new Error(`派遣失败：${result.outputText}`);
+    if (!dispatchedTasks[0]?.includes("后台任务板待办")) {
+      throw new Error(`动态任务未注入：${dispatchedTasks[0] ?? "<未派遣>"}`);
+    }
+    expect(dispatchedTasks[0]).toContain("补充安全复核");
+    expect(dispatchedTasks[0]).toContain(`runId：${startedRun.id}`);
+    expect(dispatchedTasks[0]).toMatch(/任务 ID：team-run-ctx-1-dynamic-/);
+    expect(dispatchedTasks[0]).toContain("负责人 reviewer");
+    expect(dispatchedTasks[0]).toContain("检查新增依赖");
+    expect(dispatchedTasks[0]).toContain("复核成员");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
   });
 
   it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
