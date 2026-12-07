@@ -4,6 +4,7 @@ import { ListTodo, MessageSquareText, Plus, Save, Trash2, UsersRound, X } from "
 import { pluginRegistry } from "../plugins/registry";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
+import { notifyExpertTeamTaskReassignment } from "../chat/expertTeamNotifications";
 import {
   expertTeamRegistry,
   projectTeamMessages,
@@ -173,12 +174,36 @@ export default function ExpertTeamManager({
   };
   const reassignTask = (runId: string, taskId: string) => {
     try {
+      const run = expertTeamRegistry.listRuns().find((entry) => entry.id === runId);
+      if (!run) throw new Error("找不到当前会话拥有的团队运行 runId");
       const task = expertTeamRegistry.reassignTask(runId, taskId, {
         ownerMemberId: reassignOwnerMemberId,
         reason: reassignReason,
       });
       closeReassignForm();
-      setError(`任务已重派给 ${task.ownerMemberId}`);
+      if (run.sessionId) {
+        const ownerMemberId = task.ownerMemberId;
+        if (!ownerMemberId) {
+          setError("重派结果缺少新负责人，通知未发送");
+          return;
+        }
+        void notifyExpertTeamTaskReassignment({
+          parentSessionId: run.sessionId,
+          taskId: task.id,
+          taskTitle: task.title,
+          ownerMemberId,
+        }).then((notification) => {
+          setError(
+            notification === "notified"
+              ? `任务已重派给 ${task.ownerMemberId}，并已通知活跃后台会话。`
+              : `任务已重派给 ${task.ownerMemberId}，将由其下次派遣消费。`,
+          );
+        }).catch((cause: unknown) => {
+          setError(`任务已重派给 ${task.ownerMemberId}，但通知活跃会话失败：${cause instanceof Error ? cause.message : String(cause)}`);
+        });
+      } else {
+        setError(`任务已重派给 ${task.ownerMemberId}`);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }

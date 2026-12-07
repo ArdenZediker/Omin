@@ -19,6 +19,7 @@ import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
+import { notifyExpertTeamTaskReassignment } from "../chat/expertTeamNotifications";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { resolveScheduledTaskResources, ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
@@ -822,23 +823,17 @@ export function useChatRuntime({
           ownerMemberId: request.ownerMemberId ?? "",
           ...(request.reason?.trim() ? { reason: request.reason.trim() } : {}),
         });
-        const memberRecord = listBackgroundSubAgents(parentSessionId).find((record) =>
-          record.parentSessionId === parentSessionId
-          && record.teamMemberId === task.ownerMemberId
-          && isBackgroundSubAgentActive(record.status)
-        );
-        if (!memberRecord) {
-          return `团队任务 ${task.id} | ${task.status} | 负责人 ${task.ownerMemberId}；该成员没有活跃后台会话，将在下次派遣时消费。`;
-        }
-        await steerAgentHostTurn({
-          omniSessionId: memberRecord.childSessionId,
-          content:
-            `任务板有重派更新：请检查任务 ${task.id}「${task.title}」，你是新负责人 ${task.ownerMemberId}。`
-            + "先检查任务板上下文，再使用 agent 工具 update-task 将该任务改为 in_progress。",
-          modelId: memberRecord.model,
-          startupTimeoutMs: 2_000,
+        const ownerMemberId = task.ownerMemberId;
+        if (!ownerMemberId) throw new Error("重派结果缺少新负责人");
+        const notification = await notifyExpertTeamTaskReassignment({
+          parentSessionId,
+          taskId: task.id,
+          taskTitle: task.title,
+          ownerMemberId,
         });
-        return `团队任务 ${task.id} | ${task.status} | 负责人 ${task.ownerMemberId}；已通知其活跃后台会话接手。`;
+        return notification === "notified"
+          ? `团队任务 ${task.id} | ${task.status} | 负责人 ${ownerMemberId}；已通知其活跃后台会话接手。`
+          : `团队任务 ${task.id} | ${task.status} | 负责人 ${ownerMemberId}；该成员没有活跃后台会话，将在下次派遣时消费。`;
       }
       const record = request.runId ? readBackgroundSubAgent(request.runId) : null;
       if (!record || record.parentSessionId !== parentSessionId) {

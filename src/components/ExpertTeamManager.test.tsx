@@ -114,7 +114,7 @@ describe("ExpertTeamManager task board", () => {
     expect(screen.getByRole("alert").textContent).toContain("团队任务已达上限");
   });
 
-  it("把进行中的任务重派给其他成员", () => {
+  it("把进行中的任务重派给其他成员", async () => {
     const team = makeTeam();
     const run = expertTeamRegistry.startRun({
       id: "team-run-reassign",
@@ -146,7 +146,7 @@ describe("ExpertTeamManager task board", () => {
     const taskUpdates = current?.events.filter((event) => event.type === "task_updated") ?? [];
     const projected = taskUpdates[taskUpdates.length - 1];
     expect(projected && projected.type === "task_updated" ? projected.task.ownerMemberId : null).toBe("writer");
-    expect(screen.getByText(/任务已重派给 writer/)).toBeTruthy();
+    expect(await screen.findByText(/任务已重派给 writer/)).toBeTruthy();
   });
 
   it("已完成任务不提供重派入口", () => {
