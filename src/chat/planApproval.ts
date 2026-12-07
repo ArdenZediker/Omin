@@ -55,47 +55,68 @@ export function parsePlanForApproval(argumentsText: string): string {
 /** One instance belongs to one run. An approval is never loaded from storage. */
 export function createPlanApprovalRun(active: boolean, getScope: () => ConfirmationScope, runId: string) {
   let version = 0;
-  let approvedVersion: number | null = null;
+  let approval: { version: number; sessionId: string; workspacePath: string } | null = null;
+  let review: AbortController | null = null;
   let closed = false;
 
   return {
     assertToolAllowed(name: string) {
-      checkToolDispatch(getScope().signal);
+      const scope = getScope();
+      checkToolDispatch(scope.signal);
       if (closed) throw new Error("当前运行已结束");
-      if (active && name !== SUBMIT_PLAN_FOR_APPROVAL && approvedVersion !== version && !isPlanReadOnlyTool(name)) {
+      if (approval && (approval.sessionId !== scope.sessionId || approval.workspacePath !== scope.workspacePath || scope.unattended)) {
+        approval = null;
+      }
+      if (active && name !== SUBMIT_PLAN_FOR_APPROVAL && approval?.version !== version && !isPlanReadOnlyTool(name)) {
         throw new Error("计划尚未批准；请仅使用只读工具并提交计划审阅。未执行此工具。");
       }
     },
     async submit(argumentsText: string, callSignal?: AbortSignal): Promise<string> {
-      const currentScope = getScope();
-      checkToolDispatch(currentScope.signal);
-      const scope = callSignal ? { ...currentScope, signal: callSignal } : currentScope;
+      const scope = { ...getScope() };
       checkToolDispatch(scope.signal);
+      checkToolDispatch(callSignal);
       if (!active || closed || !scope.sessionId || scope.unattended) throw new Error("当前运行不能提交计划审阅");
       const plan = parsePlanForApproval(argumentsText);
       const submittedVersion = ++version;
-      approvedVersion = null;
-      const approved = await requestPlanReview({
-        source: "plan_review",
-        title: `审阅执行计划 · 第 ${submittedVersion} 版`,
-        summary: "批准后，Omni 将在当前对话继续执行这版计划。",
-        details: [],
-        targets: [],
-        warning: "批准只适用于本次运行。需要单独确认的操作仍会询问。",
-        plan,
-      }, scope);
+      approval = null;
+      review?.abort();
+      const controller = new AbortController();
+      review = controller;
+      const signals = new Set([scope.signal, callSignal]);
+      const cancelReview = () => controller.abort();
+      for (const signal of signals) signal?.addEventListener("abort", cancelReview, { once: true });
+      let approved: boolean;
+      try {
+        approved = await requestPlanReview({
+          source: "plan_review",
+          title: `审阅执行计划 · 第 ${submittedVersion} 版`,
+          summary: "批准后，Omni 将在当前对话继续执行这版计划。",
+          details: [],
+          targets: [],
+          warning: "批准只适用于本次运行。需要单独确认的操作仍会询问。",
+          plan,
+        }, { ...scope, signal: controller.signal });
+      } finally {
+        for (const signal of signals) signal?.removeEventListener("abort", cancelReview);
+        if (review === controller) review = null;
+      }
       checkToolDispatch(scope.signal);
-      checkToolDispatch(currentScope.signal);
-      if (closed || version !== submittedVersion || scope.sessionId !== getScope().sessionId) {
+      checkToolDispatch(callSignal);
+      const effectiveScope = getScope();
+      checkToolDispatch(effectiveScope.signal);
+      if (closed || version !== submittedVersion || scope.sessionId !== effectiveScope.sessionId
+        || scope.workspacePath !== effectiveScope.workspacePath || effectiveScope.unattended) {
         return "此版本已失效；不得执行。";
       }
       if (!approved) return "此版计划未获批准；不得执行。请询问调整意见或修订后重新提交。";
-      approvedVersion = submittedVersion;
+      approval = { version: submittedVersion, sessionId: scope.sessionId, workspacePath: scope.workspacePath };
       return `第 ${submittedVersion} 版计划已获批准，仅限运行 ${runId}。请执行已审阅的计划；改动计划时必须重新提交。`;
     },
     close() {
       closed = true;
-      approvedVersion = null;
+      approval = null;
+      review?.abort();
+      review = null;
     },
   };
 }

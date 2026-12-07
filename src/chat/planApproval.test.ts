@@ -88,6 +88,84 @@ describe("plan approval execution gate", () => {
     }
   });
 
+  it("a newer revision replaces the pending review and rejects a stale click", async () => {
+    const unsubscribe = subscribeConfirmation(() => undefined);
+    try {
+      const run = createRun();
+      const first = run.submit(JSON.stringify({ plan: planText }));
+      const firstId = getPendingConfirmation()!.id;
+      const revised = run.submit(JSON.stringify({ plan: `${planText}\n3. Verify the output.` }));
+      const next = getPendingConfirmation()!;
+      expect(next.title).toBe("审阅执行计划 · 第 2 版");
+      expect(next.id).not.toBe(firstId);
+      resolveConfirmation(firstId, true);
+      expect(() => run.assertToolAllowed("write_file")).toThrow("计划尚未批准");
+      await expect(first).resolves.toContain("版本已失效");
+      resolveConfirmation(next.id, true);
+      await expect(revised).resolves.toContain("已获批准");
+      expect(() => run.assertToolAllowed("write_file")).not.toThrow();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each(["sessionId", "workspacePath"] as const)("invalidates the approval when %s changes", async (field) => {
+    const scope = { sessionId: "plan-session", workspacePath: "C:/workspace" };
+    const unsubscribe = subscribeConfirmation(() => undefined);
+    try {
+      const run = createPlanApprovalRun(true, () => scope, "run-1");
+      const first = run.submit(JSON.stringify({ plan: planText }));
+      const original = scope[field];
+      scope[field] = "changed";
+      resolveConfirmation(getPendingConfirmation()!.id, true);
+      await expect(first).resolves.toContain("版本已失效");
+      expect(() => run.assertToolAllowed("write_file")).toThrow("计划尚未批准");
+
+      scope[field] = original;
+      const second = run.submit(JSON.stringify({ plan: planText }));
+      resolveConfirmation(getPendingConfirmation()!.id, true);
+      await expect(second).resolves.toContain("已获批准");
+      scope[field] = "changed";
+      expect(() => run.assertToolAllowed("mcp__server__write")).toThrow("计划尚未批准");
+      scope[field] = original;
+      expect(() => run.assertToolAllowed("agent")).toThrow("计划尚未批准");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("a run abort clears a review even when the delegated call is still live", async () => {
+    const unsubscribe = subscribeConfirmation(() => undefined);
+    try {
+      const controller = new AbortController();
+      const callController = new AbortController();
+      const run = createRun({ signal: controller.signal });
+      const approval = run.submit(JSON.stringify({ plan: planText }), callController.signal);
+      controller.abort();
+      expect(callController.signal.aborted).toBe(false);
+      expect(getPendingConfirmation()).toBeNull();
+      await expect(approval).rejects.toBeInstanceOf(ToolNotDispatchedError);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("ending a run withdraws its pending review immediately", async () => {
+    const unsubscribe = subscribeConfirmation(() => undefined);
+    try {
+      const run = createRun();
+      const approval = run.submit(JSON.stringify({ plan: planText }));
+      const id = getPendingConfirmation()!.id;
+      run.close();
+      expect(getPendingConfirmation()).toBeNull();
+      resolveConfirmation(id, true);
+      await expect(approval).resolves.toContain("版本已失效");
+      expect(() => run.assertToolAllowed("write_file")).toThrow("当前运行已结束");
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("closes the gate when the run ends and rejects unattended approval", async () => {
     const unattended = createRun({ unattended: true });
     await expect(unattended.submit(JSON.stringify({ plan: planText }))).rejects.toThrow("不能提交计划审阅");
