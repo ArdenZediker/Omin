@@ -58,6 +58,8 @@ export interface AgentHostClientToolResult {
   isError?: boolean;
   concludesTurn?: boolean;
   skillUsage?: import("../adapters/types").SkillUsageRecord;
+  /** Already persisted artifact references; runtime strips content before the Host stores them. */
+  artifacts?: import("../chat/artifacts").Artifact[];
 }
 
 function errorMessage(error: unknown): string {

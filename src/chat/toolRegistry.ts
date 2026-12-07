@@ -31,6 +31,8 @@ export type ToolExecutionResult = {
   path?: string;
   /** use_skill 等工具产生的技能证据；其它工具不填充。 */
   skillUsage?: SkillUsageRecord;
+  /** 已落库的完整产物引用；仅运行层在执行后附加，工具自身不填。 */
+  artifacts?: import("./artifacts").Artifact[];
 };
 
 export type ToolDefinition = {

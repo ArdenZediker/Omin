@@ -1784,6 +1784,92 @@ fn sidecar_triple_name(triple: &str) -> String {
     format!("omni-agent-host-{triple}")
 }
 
+/// Client tools persist artifact bodies in the WebView store. Before a success
+/// frame reaches the Host event log, keep only identity/reference metadata so
+/// durable transcripts never receive generated content.
+fn sanitize_client_tool_result_artifacts(mut result: Value) -> Value {
+    let Some(artifacts) = result.get_mut("artifacts").and_then(Value::as_array_mut) else {
+        return result;
+    };
+
+    let sanitized = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let object = artifact.as_object()?;
+            let id = object.get("id")?.as_str()?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            let title = object.get("title")?.as_str()?;
+            if title.trim().is_empty() {
+                return None;
+            }
+            if !object.get("type").map(Value::is_string).unwrap_or(false) {
+                return None;
+            }
+            let project_id = object
+                .get("projectId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut sanitized = serde_json::Map::new();
+            sanitized.insert("id".into(), Value::String(id.to_string()));
+            sanitized.insert("projectId".into(), Value::String(project_id.to_string()));
+            sanitized.insert(
+                "sessionId".into(),
+                object
+                    .get("sessionId")
+                    .filter(|value| value.is_string())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            sanitized.insert("type".into(), object.get("type").cloned()?);
+            sanitized.insert("title".into(), Value::String(title.to_string()));
+            sanitized.insert(
+                "path".into(),
+                object
+                    .get("path")
+                    .filter(|value| value.is_string())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            sanitized.insert(
+                "url".into(),
+                object
+                    .get("url")
+                    .filter(|value| value.is_string())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            sanitized.insert(
+                "size".into(),
+                object
+                    .get("size")
+                    .filter(|value| value.is_number())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            sanitized.insert(
+                "createdAt".into(),
+                object
+                    .get("createdAt")
+                    .filter(|value| value.is_i64() || value.is_u64() || value.is_f64())
+                    .cloned()
+                    .unwrap_or(Value::from(0)),
+            );
+            Some(Value::Object(sanitized))
+        })
+        .collect::<Vec<_>>();
+
+    if sanitized.is_empty() {
+        if let Some(object) = result.as_object_mut() {
+            object.remove("artifacts");
+        }
+    } else {
+        result["artifacts"] = Value::Array(sanitized);
+    }
+    result
+}
+
 #[tauri::command]
 pub(crate) async fn agent_host_start(
     app: AppHandle,
@@ -1845,10 +1931,11 @@ pub(crate) fn agent_host_client_tool_result(
     input: AgentHostClientToolResultInput,
 ) -> Result<(), String> {
     let result = if input.ok {
-        Ok(input
+        input
             .result
             .filter(|value| value["content"].is_string())
-            .ok_or_else(|| "客户端工具成功结果缺少 content".to_string())?)
+            .map(sanitize_client_tool_result_artifacts)
+            .ok_or_else(|| "客户端工具成功结果缺少 content".to_string())
     } else {
         Err(input
             .error
@@ -1872,6 +1959,61 @@ pub(crate) fn agent_host_client_tool_result(
         return Err("客户端工具回执未接受：认领无效、调用已结束或 Host 不可用".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod client_tool_result_tests {
+    use super::*;
+
+    #[test]
+    fn client_tool_result_keeps_only_content_free_artifact_metadata() {
+        let result = sanitize_client_tool_result_artifacts(serde_json::json!({
+            "content": "saved",
+            "artifacts": [{
+                "id": "artifact-1",
+                "projectId": "project",
+                "sessionId": "session",
+                "type": "file",
+                "title": "report.md",
+                "path": "D:/workspace/report.md",
+                "url": null,
+                "content": "secret generated body",
+                "size": 12,
+                "createdAt": 123,
+            }],
+        }));
+
+        assert_eq!(
+            result["artifacts"],
+            serde_json::json!([{
+                "id": "artifact-1",
+                "projectId": "project",
+                "sessionId": "session",
+                "type": "file",
+                "title": "report.md",
+                "path": "D:/workspace/report.md",
+                "url": null,
+                "size": 12,
+                "createdAt": 123,
+            }])
+        );
+        assert_eq!(result["content"], "saved");
+    }
+
+    #[test]
+    fn client_tool_result_drops_invalid_artifacts() {
+        let result = sanitize_client_tool_result_artifacts(serde_json::json!({
+            "content": "saved",
+            "artifacts": [
+                {"id": "", "projectId": "project", "type": "file", "title": "", "content": "body"},
+                {"id": "valid", "projectId": "project", "type": "file", "title": "report", "content": "body"},
+            ],
+        }));
+
+        assert_eq!(result["artifacts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(result["artifacts"][0]["id"], "valid");
+        assert_eq!(result["artifacts"][0]["content"], Value::Null);
+    }
 }
 
 #[tauri::command]

@@ -1717,7 +1717,7 @@ export function useChatRuntime({
         pendingArtifactsRef.current.push(saved);
         notifyArtifactsChanged();
         // 把落库产物引用随结果带回：engine 据此在 tool_call step 后追加 artifact step
-        return { ...result, savedArtifact: { artifactId: saved.id, title: saved.title } };
+        return { ...result, savedArtifact: { artifactId: saved.id, title: saved.title }, artifacts: [saved] };
       }
       return result;
     },

@@ -1291,6 +1291,32 @@ export class AgentRuntime {
     recovery?: AgentEventOf<"tool/result">["payload"]["recovery"],
     skillUsage?: AgentEventOf<"tool/result">["payload"]["skillUsage"],
   ): Promise<AgentEventOf<"tool/result">> {
+    const artifacts = Array.isArray(result.artifacts)
+      ? result.artifacts.flatMap((artifact) => {
+          if (!artifact
+            || typeof artifact.id !== "string" || artifact.id.trim().length === 0
+            || typeof artifact.title !== "string" || artifact.title.trim().length === 0
+            || typeof artifact.type !== "string"
+            || (artifact.path != null && typeof artifact.path !== "string")
+            || (artifact.url != null && typeof artifact.url !== "string")
+            || (artifact.size != null && typeof artifact.size !== "number")) {
+            return [];
+          }
+          return [{
+            id: artifact.id,
+            projectId: artifact.projectId,
+            sessionId: artifact.sessionId,
+            type: artifact.type,
+            title: artifact.title,
+            path: artifact.path ?? null,
+            url: artifact.url ?? null,
+            content: null,
+            size: artifact.size ?? null,
+            createdAt: artifact.createdAt,
+          } satisfies import("../chat/artifacts").Artifact,
+          ];
+        })
+      : undefined;
     return this.appendEvent(sessionId, {
       type: "tool/result",
       payload: {
@@ -1300,6 +1326,7 @@ export class AgentRuntime {
         name: call.name,
         isError: result.isError === true,
         ...(skillUsage ? { skillUsage } : {}),
+        ...(artifacts?.length ? { artifacts } : {}),
         ...(recovery ? { recovery } : {}),
         message: this.message("tool", [{ type: "text", text: result.content }], {
           callId: call.id,

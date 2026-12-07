@@ -827,6 +827,62 @@ describe("runAgentHostTurn", () => {
     });
   });
 
+  it("projects durable content-free artifact metadata from tool results", async () => {
+    let eventListener: ((message: unknown) => void) | undefined;
+    let clientToolListener: ((call: unknown) => void) | undefined;
+    const artifact: import("../chat/artifacts").Artifact = {
+      id: "artifact-live", projectId: "project", sessionId: "omni-artifact",
+      type: "file", title: "report.md", path: "D:/workspace/report.md",
+      url: null, content: null, size: 12, createdAt: 1,
+    };
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-artifact": { hostSessionId: "host-artifact" } });
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.subscribeAgentHostClientToolCalls.mockImplementation(async (listener) => {
+      clientToolListener = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => {
+        clientToolListener?.({
+          kind: "native-tool-call", id: "client-artifact", tool: "export_md",
+          arguments: "{}", sessionId: "host-artifact", turn: 1, step: 1,
+        });
+        eventListener?.({ kind: "event", event: {
+          seq: 1, sessionId: "host-artifact", at: 1, type: "tool/result",
+          payload: {
+            turn: 1, step: 1, callId: "client-artifact", name: "export_md",
+            isError: false,
+            artifacts: [artifact],
+            message: { id: "tool-result", role: "tool", createdAt: 1,
+              content: [{ type: "text", text: "saved" }] },
+          },
+        } });
+        eventListener?.({ kind: "event", event: {
+          seq: 2, sessionId: "host-artifact", at: 2, type: "turn/completed",
+          payload: { turn: 1, reason: { kind: "completed" } },
+        } });
+      });
+      return "prompt-artifact";
+    });
+    const result = await runAgentHostTurn({
+      omniSessionId: "omni-artifact", cwd: "D:/workspace", history: [],
+      prompt: "export", modelId: "mock-model",
+      tools: [{ name: "export_md", description: "Export markdown", parameters: {} }],
+      executeClientToolCall: vi.fn(async () => ({
+        outputText: "saved", artifacts: [artifact], path: artifact.path ?? undefined,
+      })),
+    });
+
+    expect(result.toolCallResults?.[0]?.artifacts).toEqual([artifact]);
+    const toolStep = result.steps?.find((step) => step.type === "tool_call");
+    const stepArtifacts = toolStep?.type === "tool_call" ? toolStep.artifacts : undefined;
+    expect(stepArtifacts).toEqual([artifact]);
+    expect(result.toolCallResults?.[0]?.artifacts?.every((item) => item.content === null)).toBe(true);
+  });
+
   it("subscribes and restores tools before resuming without enqueuing a duplicate prompt", async () => {
     let eventListener: ((message: unknown) => void) | undefined;
     let clientToolListener: ((call: unknown) => void) | undefined;

@@ -955,6 +955,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             ...(event.payload.name === "use_skill" && clientMetadata?.skillUsage
               ? { skillUsage: clientMetadata.skillUsage }
               : {}),
+            ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
           };
           toolResults.push(result);
           const turn = event.payload.turn;
@@ -977,6 +978,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             ...(event.payload.name === "use_skill" && clientMetadata?.skillUsage
               ? { skillUsage: clientMetadata.skillUsage }
               : {}),
+            ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
           };
           toolSteps.push(step);
           turnSteps.push(step);

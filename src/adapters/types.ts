@@ -202,6 +202,8 @@ export interface ChatToolCallResult {
   fileDiff?: FileDiff;
   /** use_skill 调用的技能证据；只有该工具在完成/失败时填充。 */
   skillUsage?: SkillUsageRecord;
+  /** 客户端工具已落库的交付物引用；只含元数据，不复制内容。 */
+  artifacts?: Array<import("../chat/artifacts").Artifact>;
 }
 
 /**
@@ -234,6 +236,8 @@ export type ChatStep =
       fileDiff?: FileDiff;
       /** use_skill 调用的技能证据；运行时投影时填充。 */
       skillUsage?: SkillUsageRecord;
+      /** 客户端工具已落库的交付物引用；只含元数据，不复制内容。 */
+      artifacts?: Array<import("../chat/artifacts").Artifact>;
     }
   /** WorkBuddy 式异构时间线条目：由渲染层直接映射为「动作行」（人类可读标签 + 图标 + 迷你文件卡片）。engine 当前不产出，仅作为向前兼容的扩展点。 */
   | {

@@ -186,6 +186,35 @@ export class NativeStdioBridge implements NativeToolBridge {
         content: message.result.content,
         ...(message.result.isError === true ? { isError: true } : {}),
         ...(message.result.concludesTurn === true ? { concludesTurn: true } : {}),
+        ...(Array.isArray(message.result.artifacts)
+          ? {
+              artifacts: message.result.artifacts.flatMap((artifact: unknown) => {
+                if (!isRecord(artifact)
+                  || typeof artifact.id !== "string" || artifact.id.trim().length === 0
+                  || typeof artifact.title !== "string" || artifact.title.trim().length === 0
+                  || typeof artifact.type !== "string") {
+                  return [];
+                }
+                return [{
+                  id: artifact.id,
+                  projectId: typeof artifact.projectId === "string" ? artifact.projectId : "",
+                  sessionId: typeof artifact.sessionId === "string" ? artifact.sessionId : null,
+                  type: artifact.type as import("../chat/artifacts").ArtifactType,
+                  title: artifact.title,
+                  path: typeof artifact.path === "string" ? artifact.path : null,
+                  url: typeof artifact.url === "string" ? artifact.url : null,
+                  content: null,
+                  size: typeof artifact.size === "number" && Number.isFinite(artifact.size)
+                    ? artifact.size
+                    : null,
+                  createdAt: typeof artifact.createdAt === "number" && Number.isFinite(artifact.createdAt)
+                    ? artifact.createdAt
+                    : 0,
+                } satisfies import("../chat/artifacts").Artifact,
+                ];
+              }),
+            }
+          : {}),
         ...(isRecord(message.result.skillUsage)
           && typeof message.result.skillUsage.skillId === "string"
           && typeof message.result.skillUsage.state === "string"

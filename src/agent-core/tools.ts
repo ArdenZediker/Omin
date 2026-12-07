@@ -23,6 +23,8 @@ export interface ToolExecutionResult {
   concludesTurn?: boolean;
   /** Durable skill evidence supplied by client-side skill tools. */
   skillUsage?: import("../adapters/types").SkillUsageRecord;
+  /** Trusted, already-persisted delivery references supplied by client tools. */
+  artifacts?: import("../chat/artifacts").Artifact[];
 }
 
 /** Use only at an execution boundary that can prove the tool did not run. */

@@ -160,6 +160,8 @@ export type AgentEvent =
         contentHash: string;
         failureReason?: string;
       };
+      /** Durable, content-free references to artifacts persisted by the client tool. */
+      artifacts?: import("../chat/artifacts").Artifact[];
       recovery?: "unknown-outcome" | "not-dispatched";
     }>
   | AgentEventBase<"step/completed", {

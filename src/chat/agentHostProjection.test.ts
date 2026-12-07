@@ -210,6 +210,36 @@ describe("Agent Host transcript projection", () => {
     });
   });
 
+  it("recovers content-free artifact metadata directly from tool results", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({ type: "tool/call", payload: {
+        turn: 1, step: 1,
+        call: { id: "artifact-1", name: "export_md", arguments: "{}" },
+      } }, 2),
+      event({ type: "tool/result", payload: {
+        turn: 1, step: 1, callId: "artifact-1", name: "export_md", isError: false,
+        artifacts: [{
+          id: "artifact-1", projectId: "project", sessionId: "omni-1", type: "file",
+          title: "report.md", path: "D:/workspace/report.md", url: null,
+          content: null, size: 12, createdAt: 3,
+        }],
+        message: { id: "artifact-result", role: "tool", createdAt: 3,
+          content: [{ type: "text", text: "saved" }] },
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } }, 4),
+    ], "host-1");
+
+    const expected: import("../chat/artifacts").Artifact = {
+      id: "artifact-1", projectId: "project", sessionId: "omni-1", type: "file",
+      title: "report.md", path: "D:/workspace/report.md", url: null,
+      content: null, size: 12, createdAt: 3,
+    };
+    expect(turns[0].message.toolCallResults?.[0].artifacts).toEqual([expected]);
+    expect(turns[0].message.steps?.find((step) => step.type === "tool_call"))
+      .toMatchObject({ artifacts: [expected] });
+  });
+
   it("collapses retry lifecycle events into one stable timeline row per model request attempt", () => {
     const turns = projectAgentHostTurns([
       event({ type: "turn/started", payload: { turn: 2 } }, 1),

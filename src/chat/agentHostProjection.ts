@@ -239,6 +239,7 @@ export function projectAgentHostTurns(
           ...(event.payload.skillUsage ? { skillUsage: event.payload.skillUsage } : {}),
           ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
           round: event.payload.step,
+          ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
         });
         turn.steps.push({
           type: "tool_call",
@@ -249,6 +250,7 @@ export function projectAgentHostTurns(
           ...(event.payload.isError ? { isError: true } : {}),
           ...(event.payload.skillUsage ? { skillUsage: event.payload.skillUsage } : {}),
           ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
+          ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
         });
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
