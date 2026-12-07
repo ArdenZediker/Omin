@@ -118,7 +118,8 @@ function projectTeamLedger(
       content: message.content,
       createdAt: message.createdAt,
       memberName: memberNameById.get(message.fromMemberId) ?? message.fromMemberId,
-      runId: run.id,
+      runId: records.find((entry) => entry.teamRunId === run.id && entry.teamMemberId === message.fromMemberId)
+        ?.runId ?? run.id,
       runStatus: run.status,
     }));
   });

@@ -615,6 +615,7 @@ export function useChatRuntime({
       expertTeamName?: string;
       /** Selected expert-team run, if this turn was dispatched as a team. */
       teamRunId?: string;
+      teamMemberId?: string;
     }): NonNullable<SubAgentRunContext["startBackgroundSubAgent"]> => async (task) => {
       const parentSessionId = options.getParentSessionId();
       if (!parentSessionId) throw new Error("请先保存父会话，再派遣后台子 Agent。");
@@ -635,6 +636,7 @@ export function useChatRuntime({
         ...(task.expertTeamId ? { expertTeamId: task.expertTeamId } : {}),
         ...(task.expertTeamName ? { expertTeamName: task.expertTeamName } : {}),
         ...(task.teamRunId ? { teamRunId: task.teamRunId } : {}),
+        ...(task.teamMemberId ? { teamMemberId: task.teamMemberId } : {}),
         projectId: task.projectId,
       });
       updateChatSessionMessages(childSessionId, [

@@ -33,6 +33,8 @@ export type BackgroundSubAgentRecord = {
   expertTeamName?: string;
   /** 对应专家团运行；避免详情投影靠 parentSession + teamId 模糊匹配。 */
   teamRunId?: string;
+  /** Member id inside the expert team, for task-board ownership and reporting. */
+  teamMemberId?: string;
   projectId?: string;
   status: BackgroundSubAgentStatus;
   createdAt: number;
@@ -171,6 +173,7 @@ export function createBackgroundSubAgentRecord(options: {
   expertTeamId?: string;
   expertTeamName?: string;
   teamRunId?: string;
+  teamMemberId?: string;
   projectId?: string;
 }): BackgroundSubAgentRecord {
   const now = Date.now();

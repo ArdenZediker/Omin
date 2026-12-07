@@ -3,7 +3,7 @@ import { executeChatTurn, type ToolCallOutcome } from "./engine";
 import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
-import { getTeamWorkflowDispatchCount } from "../plugins/expertTeams";
+import { expertTeamRegistry, getTeamWorkflowDispatchCount, type ExpertTeamRun, type ExpertTeamTask } from "../plugins/expertTeams";
 import { canDelegateExpert } from "./expertDelegation";
 import { headTailClip } from "./textClip";
 
@@ -256,6 +256,7 @@ export type SubAgentRunContext = {
   selectedExpertTeamName?: string;
   /** Exact active team-run identity, injected only while executing that team round. */
   teamRunId?: string;
+  teamMemberId?: string;
   runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{
     outputText: string;
     status: "completed" | "failed";
@@ -295,6 +296,7 @@ export type SubAgentRunContext = {
     expertTeamName?: string;
     /** Exact expert-team run bound to this durable member dispatch. */
     teamRunId?: string;
+    teamMemberId?: string;
     onToolStep: (step: ChatStep) => void;
     onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
   }) => Promise<void>;
@@ -578,6 +580,37 @@ export async function runSubAgent(options: {
           : context.project,
       };
       const queued: string[] = [];
+      const teamRunStartedAt = Date.now();
+      const teamRunId = `team-run-${teamRunStartedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const teamRun: ExpertTeamRun = {
+        id: teamRunId,
+        teamId: team.id,
+        // SubAgentRunContext does not carry the parent session id; the exact
+        // teamRunId + teamMemberId binding is authoritative for projections.
+        sessionId: context.selectedExpertTeamId ?? team.id,
+        status: "running",
+        events: [],
+        createdAt: teamRunStartedAt,
+        updatedAt: teamRunStartedAt,
+      };
+      let teamRunStarted = false;
+      const finishBackgroundTeamRun = (status: ExpertTeamRun["status"]) => {
+        if (!teamRunStarted) return;
+        try {
+          expertTeamRegistry.finishRun(teamRunId, status);
+        } catch {
+          // A concurrent stop/recovery may already have ended the run.
+        }
+      };
+      const settledMemberIds = new Set<string>();
+      const pendingMemberCount = selectedMembers.length;
+      try {
+        expertTeamRegistry.startRun(teamRun);
+        teamRunStarted = true;
+        expertTeamRegistry.setRunStatus(teamRunId, "running");
+      } catch {
+        // Keep durable dispatches usable when the UI-side ledger is stale.
+      }
       for (const member of selectedMembers) {
         const expert = teamContext.resolveExpert ? teamContext.resolveExpert(member.expertId) : null;
         if (!expert || expert.kind !== "expert") {
@@ -591,6 +624,22 @@ export async function runSubAgent(options: {
           `团队共同目标：${parsed.task}`,
           "请独立完成自己的分工，返回结论、依据和需要其他成员协助的事项。",
         ].join("\n\n");
+        const backgroundTask: ExpertTeamTask = {
+          id: `${teamRunId}-${member.id}-1`,
+          title: member.name,
+          description: memberTask,
+          ownerMemberId: member.id,
+          blockedBy: [],
+          status: "pending",
+          revision: 1,
+          claimedBy: member.id,
+          updatedAt: teamRunStartedAt,
+        };
+        try {
+          if (teamRunStarted) expertTeamRegistry.appendEvent(teamRunId, { type: "task_created", task: backgroundTask });
+        } catch {
+          // The member can still run even if a ledger update races recovery.
+        }
         const model = resolveSubAgentModel(teamContext, { task: memberTask, expertId: expert.id, tier: "capable" });
         const subSteps: ChatStep[] = [];
         const publish = (status: "running" | "completed" | "interrupted", detail: string) => {
@@ -622,30 +671,78 @@ export async function runSubAgent(options: {
             tools: teamContext.tools,
             expertId: expert.id,
             expertName: expert.name,
+            teamMemberId: member.id,
             model,
             ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
             ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
+            ...(teamRunStarted ? { teamRunId } : {}),
             ...(context.project?.id ? { projectId: context.project.id } : {}),
             onToolStep: (step) => {
               subSteps.push(step);
               publish("running", `${summarizeTask(memberTask)} · ${model}`);
             },
             onComplete: (result) => {
+              if (settledMemberIds.has(runId)) return;
+              settledMemberIds.add(runId);
               publish(
                 result.status === "completed" ? "completed" : "interrupted",
                 result.status === "completed"
                   ? `${summarizeTask(memberTask)} · ${result.report?.length ?? 0} 字符 · 已完成`
                   : `${summarizeTask(memberTask)} · ${result.error ?? "任务未完成"}`,
               );
+              try {
+                expertTeamRegistry.appendEvent(teamRunId, {
+                  type: "task_updated",
+                  expectedRevision: 1,
+                  task: {
+                    ...backgroundTask,
+                    status: result.status === "completed" ? "completed" : "blocked",
+                    revision: 2,
+                    updatedAt: Date.now(),
+                  },
+                });
+                expertTeamRegistry.appendEvent(teamRunId, {
+                  type: "message_sent",
+                  message: {
+                    id: `${teamRunId}-${member.id}-report-${Date.now()}`,
+                    fromMemberId: member.id,
+                    toMemberId: "lead",
+                    content: result.status === "completed"
+                      ? (result.report ?? "").trim() || "成员已完成，但没有返回报告内容。"
+                      : `成员未完成：${result.error ?? "任务未完成"}`,
+                    createdAt: Date.now(),
+                  },
+                });
+              } catch {
+                // Preserve the member outcome even if the UI ledger races recovery.
+              }
+              if (settledMemberIds.size === pendingMemberCount) {
+                finishBackgroundTeamRun(result.status === "completed" ? "completed" : "failed");
+              }
             },
           });
           queued.push(runId);
         } catch (error) {
           publish("interrupted", error instanceof Error ? error.message : String(error));
+          if (settledMemberIds.has(runId)) continue;
+          settledMemberIds.add(runId);
+          try {
+            if (teamRunStarted) expertTeamRegistry.appendEvent(teamRunId, {
+              type: "task_updated",
+              expectedRevision: 1,
+              task: { ...backgroundTask, status: "blocked", revision: 2, updatedAt: Date.now() },
+            });
+          } catch {
+            // Preserve dispatch outcome handling if a ledger update races recovery.
+          }
+          if (settledMemberIds.size === pendingMemberCount) {
+            finishBackgroundTeamRun("failed");
+          }
         }
       }
       if (queued.length === 0) {
         context.dispatchBudget.used -= dispatchCount;
+        finishBackgroundTeamRun("failed");
         return { status: "failed", outputText: "后台专家团派遣启动失败，请使用同步模式或稍后重试。" };
       }
       return {

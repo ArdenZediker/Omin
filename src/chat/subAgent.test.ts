@@ -19,6 +19,7 @@ import {
   type SubAgentRunContext,
 } from "./subAgent";
 import { executeChatTurn } from "./engine";
+import { expertTeamRegistry, projectTeamTasks } from "../plugins/expertTeams";
 
 vi.mock("./engine", () => ({
   executeChatTurn: vi.fn(),
@@ -723,6 +724,45 @@ describe("runSubAgent", () => {
     expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
     expect(onToolStep.mock.calls.some(([step]) => (step as { title?: string }).title === "写作专家")).toBe(true);
     expect(context.dispatchBudget.used).toBe(1);
+  });
+
+  it("后台团队派遣建立持久任务台账并绑定成员运行", async () => {
+    const team = {
+      id: "team-ledger-bg", name: "后台台账团", description: "", createdAt: 1, updatedAt: 1,
+      members: [
+        { id: "reviewer", expertId: "writer-expert", name: "评审", role: "检查风险" },
+        { id: "second", expertId: "ghost-expert", name: "未派遣成员", role: "空闲" },
+      ],
+    };
+    expertTeamRegistry.save(team as Parameters<typeof expertTeamRegistry.save>[0]);
+    const startedDispatches: Array<Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0]> = [];
+    const context = makeExpertContext(expertManifest, {
+      selectedExpertTeam: team,
+      selectedExpertTeamId: team.id,
+      selectedExpertTeamName: team.name,
+      startBackgroundSubAgent: vi.fn(async (task) => {
+        startedDispatches.push(task);
+      }),
+      dispatchBudget: { used: 0, max: 1 },
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({ teamId: team.id, memberIds: ["reviewer"], task: "检查发布", background: true }),
+      context,
+    });
+
+    const run = expertTeamRegistry.listRuns(team.id)[0];
+    expect(result.status).toBe("completed");
+    expect(run).toMatchObject({ teamId: team.id, status: "running" });
+    const tasks = projectTeamTasks(run.events);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      title: "评审",
+      ownerMemberId: "reviewer",
+      status: "pending",
+      claimedBy: "reviewer",
+    });
+    expect(startedDispatches[0].teamRunId).toBe(run.id);
+    expect(startedDispatches[0].teamMemberId).toBe("reviewer");
   });
 
   it("后台团队派遣遇到未启用专家时回滚预算且不启动", async () => {
