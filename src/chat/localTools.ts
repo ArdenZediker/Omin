@@ -613,6 +613,7 @@ function numberLines(content: string, startLine?: number): string {
 }
 
 export function createLocalToolRegistry(runtime: LocalToolRuntime) {
+  const sessionWorkspace = () => runtime.getWorkspacePathForSession(runtime.activeChatId) || null;
   const requestConfirmation = async (request: ConfirmationRequest) => {
     checkToolDispatch(runtime.confirmationScope?.signal);
     const approved = await requestToolConfirmation(request, runtime.confirmationScope);
@@ -919,7 +920,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       const entries = await invoke<Array<{ path: string; is_dir: boolean }>>(
         "list_workspace_files",
         {
-          projectPath: runtime.activeProject?.workspacePath || null,
+          projectPath: sessionWorkspace(),
           glob: glob ?? null,
           limit: 80,
         },
@@ -988,9 +989,8 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       // 读取不限制范围：绝对路径直接读（用户本机文件，无需确认门）；
       // 相对路径落在工作区（无项目时全局 workspace_root）内解析。
       // 只有写入/导出才需要围栏与确认门。
-      const ws = runtime.activeProject?.workspacePath ?? "";
       const result = await invoke<ReadFileResult>("read_workspace_file", {
-        projectPath: ws || null,
+        projectPath: sessionWorkspace(),
         path,
         maxChars: maxChars ?? null,
         offsetChars: offsetChars ?? null,
@@ -1050,11 +1050,10 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
         };
       }
       const maxDepth = numArg(json, "maxDepth") ?? DEFAULT_MAX_DEPTH;
-      const ws = runtime.activeProject?.workspacePath ?? "";
       // 复用 /read_file 的读取管道：工作区解析、绝对路径直读、截断策略全部一致，
       // 大纲只是把读到的内容换一种更省上下文的呈现方式。
       const result = await invoke<ReadFileResult>("read_workspace_file", {
-        projectPath: ws || null,
+        projectPath: sessionWorkspace(),
         path,
         maxChars: null,
         offsetChars: null,
@@ -1101,7 +1100,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           after: string[];
         }>
       >("search_workspace_files", {
-        projectPath: runtime.activeProject?.workspacePath || null,
+        projectPath: sessionWorkspace(),
         pattern,
         path: strArg(json, "path") ?? null,
         glob: strArg(json, "glob") ?? null,
@@ -1503,8 +1502,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
 
   const resolveGitPath = (json: Record<string, unknown> | null) =>
     strArg(json, "path", "repo") ??
-    runtime.activeProject?.workspacePath ??
-    null;
+    sessionWorkspace();
 
   const gitSandboxError = (
     json: Record<string, unknown> | null,

@@ -113,6 +113,7 @@ export async function executeTask(options: {
   signal?: AbortSignal;
   systemPrompt?: string;
   project?: Project | null;
+  workspacePath?: string;
   relatedContext?: {
     memories?: ProjectMemoryRecord[];
     summaries?: SessionSummaryRecord[];
@@ -206,6 +207,7 @@ export async function executeTask(options: {
                 messages,
                 baseSystemPrompt: systemPrompt,
                 project,
+                workspacePath: options.workspacePath ?? options.agentHost?.cwd,
                 relatedContext,
                 enabledToolNames,
                 enabledToolDescriptions: options.enabledToolDescriptions,
@@ -261,6 +263,7 @@ export async function executeTask(options: {
               signal,
               systemPrompt,
               project,
+              workspacePath: options.workspacePath ?? options.agentHost?.cwd,
               relatedContext,
               enabledToolNames,
               onChunk: onModelChunk,
@@ -357,6 +360,7 @@ export async function executeInputTask(options: {
   signal?: AbortSignal;
   systemPrompt?: string;
   project?: Project | null;
+  workspacePath?: string;
   relatedContext?: {
     memories?: ProjectMemoryRecord[];
     summaries?: SessionSummaryRecord[];
@@ -408,6 +412,7 @@ export async function executeInputTask(options: {
     signal,
     systemPrompt,
     project,
+    workspacePath,
     relatedContext,
     enabledToolNames,
     onChunk,
@@ -475,6 +480,7 @@ export async function executeInputTask(options: {
         signal,
         systemPrompt: skillSystemPrompt,
         project,
+        workspacePath,
         relatedContext,
         enabledToolNames,
         onChunk,
@@ -558,6 +564,7 @@ export async function executeInputTask(options: {
       teamDispatchHint,
     ].filter(Boolean).join("\n\n") || undefined,
     project,
+    workspacePath,
     relatedContext,
     enabledToolNames,
     onChunk,

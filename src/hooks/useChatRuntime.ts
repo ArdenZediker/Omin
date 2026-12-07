@@ -1495,6 +1495,7 @@ export function useChatRuntime({
           signal: abortController.signal,
           systemPrompt: [systemPrompt, options.hiddenContext?.trim(), builtin && buildBuiltinSessionContext(builtin)].filter(Boolean).join("\n\n") || undefined,
           project: executionProject,
+          workspacePath: toolScope.workspacePath,
           relatedContext,
           enabledToolNames: resolvedToolNames,
           enabledToolDescriptions: resolvedToolDescriptions,
@@ -2104,6 +2105,7 @@ export function useChatRuntime({
           signal: abortController.signal,
           systemPrompt,
           project: targetProject,
+          workspacePath: taskWs,
           knowledgeCollectionId: resources.knowledgeCollectionId,
           selectedKnowledgeCollection: selectedKnowledgeCollectionId
             ? { id: selectedKnowledgeCollectionId, name: options?.knowledgeCollectionName || selectedKnowledgeCollectionId }
@@ -2758,6 +2760,7 @@ export function useChatRuntime({
           currentMessages: scopedCurrentMessages,
           model: executionModel,
           project: activeProject,
+          workspacePath: taskWs,
           onPrepareConversation: (preparedMessages) => {
             conversationMessagesForTask = preparedMessages;
             if (!sessionId) {

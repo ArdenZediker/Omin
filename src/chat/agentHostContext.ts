@@ -18,6 +18,7 @@ export interface AgentHostContextOptions {
   messages: Message[];
   baseSystemPrompt?: string;
   project?: Project | null;
+  workspacePath?: string;
   relatedContext?: {
     memories?: ProjectMemoryRecord[];
     summaries?: SessionSummaryRecord[];
@@ -72,9 +73,10 @@ export async function buildAgentHostContext(
     });
   }
 
-  const projectAgentsMd = options.project?.workspacePath
+  const projectWorkspacePath = options.workspacePath?.trim() || options.project?.workspacePath;
+  const projectAgentsMd = projectWorkspacePath
     ? await invoke<string>("read_project_agents_md", {
-        projectPath: options.project.workspacePath,
+        projectPath: projectWorkspacePath,
       }).catch(() => "")
     : "";
   const persona = await loadPersonaConfig();

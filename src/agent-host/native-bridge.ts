@@ -11,6 +11,7 @@ export interface NativeToolDescriptor extends AgentToolSchema {
 
 export interface NativeToolExecutionContext {
   sessionId: string;
+  cwd?: string;
   turn: number;
   step: number;
   modelCallId?: string;
@@ -36,6 +37,7 @@ export type NativeBridgeRequest =
       tool: string;
       arguments: string;
       sessionId: string;
+      cwd?: string;
       turn: number;
       step: number;
       modelCallId?: string;
@@ -69,6 +71,8 @@ interface PendingCall {
   reject: (error: unknown) => void;
   cleanup: () => void;
 }
+
+const NATIVE_WORKSPACE_TOOLS = new Set(["list_files", "read_file", "search_files"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -145,6 +149,7 @@ export class NativeStdioBridge implements NativeToolBridge {
         tool,
         arguments: argumentsText,
         sessionId: context.sessionId,
+        ...(NATIVE_WORKSPACE_TOOLS.has(tool) && context.cwd !== undefined ? { cwd: context.cwd } : {}),
         turn: context.turn,
         step: context.step,
         ...(context.modelCallId ? { modelCallId: context.modelCallId } : {}),
@@ -286,6 +291,7 @@ export class NativeToolController {
           context.call.arguments,
           {
             sessionId: context.sessionId,
+            cwd: context.cwd,
             turn: context.turn,
             step: context.step,
             modelCallId: context.call.id,

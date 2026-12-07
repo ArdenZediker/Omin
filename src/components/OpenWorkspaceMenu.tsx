@@ -384,7 +384,7 @@ export default function OpenWorkspaceMenu({
         type="button"
         className="main-chat-toolbar__icon-button open-workspace-menu__main"
         aria-label={`用 ${preferred.name} 打开项目`}
-        title={`用 ${preferred.name} 打开项目`}
+        title={`用 ${preferred.name} 打开工作目录：${workspacePath}`}
         disabled={isOpening || isLoadingApps}
         onClick={() => void run(preferred)}
       >

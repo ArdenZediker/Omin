@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "../adapters/types";
 import type { CompactionTrace } from "../chat/compactionTrace";
 import { requestConfirmation } from "../chat/confirmationGate";
+import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import {
   getInitialProjectMemories,
   createChatSession,
@@ -612,7 +613,13 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         source.expertBinding,
       );
       session.title = options.title?.trim() || `${source.title || "会话"} · 分支`;
-      if (source.workspacePath) session.workspacePath = source.workspacePath;
+      const workspacePath = resolveSessionWorkspace({
+        sessionId: source.id,
+        session: source,
+        sessionProject: projectsRef.current.find((project) => project.id === source.projectId),
+        defaultWorkspacePath,
+      });
+      if (workspacePath) session.workspacePath = workspacePath;
       ownedSessionIdsRef.current.add(session.id);
       const nextSessions = [session, ...chatSessionsRef.current];
       chatSessionsRef.current = nextSessions;
@@ -629,7 +636,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
           options.sourceSessionId,
           options.turn,
           {
-            cwd: source.workspacePath || "",
+            cwd: workspacePath,
             title: session.title,
             forkedOmniSessionId: session.id,
           },
@@ -652,7 +659,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         throw error;
       }
     },
-    [],
+    [defaultWorkspacePath],
   );
 
   const bindChatSessionExpert = useCallback((sessionId: string, expertBinding: NonNullable<ChatSession["expertBinding"]>) => {

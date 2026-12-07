@@ -125,6 +125,7 @@ interface Deferred<T> {
 
 interface SessionState {
   sessionId: AgentSessionId;
+  cwd: string;
   inbox: AgentInbox;
   lastTurn: number;
   acceptingSteerTurn?: number;
@@ -1328,6 +1329,7 @@ export class AgentRuntime {
     try {
       const result = await tool.execute({
         sessionId: options.sessionId,
+        cwd: this.sessions.get(options.sessionId)?.cwd,
         turn: options.turn,
         step: options.step,
         call: options.call,
@@ -1588,8 +1590,10 @@ export class AgentRuntime {
     events: readonly AgentEvent[],
     restoredInbox?: AgentInbox,
   ): Promise<SessionState> {
+    const created = events.find((event) => event.type === "session/created");
     return {
       sessionId,
+      cwd: created?.payload.cwd ?? "",
       inbox: restoredInbox ?? await AgentInbox.load(sessionId, this.store),
       lastTurn: latestTurn(events),
       running: false,

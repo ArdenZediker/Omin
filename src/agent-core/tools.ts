@@ -7,6 +7,8 @@ export type ToolExecutionMode = "parallel" | "exclusive";
 
 export interface ToolExecutionContext {
   sessionId: string;
+  /** Workspace pinned by the durable session/created event, not by tool arguments. */
+  cwd?: string;
   turn: number;
   step: number;
   call: AgentToolCall;

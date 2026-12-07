@@ -2563,7 +2563,7 @@ export default function MainChatView({
             </div>
 
             <div className="main-chat-toolbar__actions no-drag">
-              {!showPluginMarketplace && activeProject?.workspacePath && (
+              {!showPluginMarketplace && activeSessionWorkspace && (
                 <OpenWorkspaceMenu
                   workspacePath={activeSessionWorkspace}
                   onError={(message) => showProjectNotice(message, "error")}

@@ -1122,6 +1122,8 @@ export async function executeChatTurnRaw(options: {
   signal?: AbortSignal;
   systemPrompt?: string;
   project?: Project | null;
+  /** Effective session workspace, pinned when the session was created. */
+  workspacePath?: string;
   relatedContext?: {
     memories?: ProjectMemoryRecord[];
     summaries?: SessionSummaryRecord[];
@@ -1151,6 +1153,7 @@ export async function executeChatTurnRaw(options: {
     signal,
     systemPrompt = DEFAULT_SYSTEM_PROMPT,
     project,
+    workspacePath,
     relatedContext,
     enabledToolNames,
     enabledToolDescriptions,
@@ -1229,8 +1232,9 @@ export async function executeChatTurnRaw(options: {
     });
   }
 
-  const projectAgentsMd = project?.workspacePath
-    ? await invoke<string>("read_project_agents_md", { projectPath: project.workspacePath }).catch(() => "")
+  const projectWorkspacePath = workspacePath?.trim() || project?.workspacePath;
+  const projectAgentsMd = projectWorkspacePath
+    ? await invoke<string>("read_project_agents_md", { projectPath: projectWorkspacePath }).catch(() => "")
     : "";
 
   // 本轮是否具备工具能力：决定技能走「目录 + 按需载入正文」还是退回内联正文。

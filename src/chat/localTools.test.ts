@@ -573,6 +573,29 @@ describe("localTools /read_file", () => {
     };
   }
 
+  it.each([
+    ["/list_files", "", "list_workspace_files", []],
+    ["/read_file", "src/example.ts", "read_workspace_file", makeReadFilePayload()],
+    ["/code_outline", "src/example.ts", "read_workspace_file", makeReadFilePayload()],
+    ["/search_files", "example", "search_workspace_files", []],
+    ["/git_info", "status", "git_info", "clean"],
+  ] as const)("%s uses the old session workspace after the project directory changes", async (command, args, backend, response) => {
+    const resolveWorkspace = vi.fn(() => "D:/original-workspace");
+    const runtime = createRuntime({
+      activeProject: createProject({ workspacePath: "D:/moved-project" }),
+      getWorkspacePathForSession: resolveWorkspace,
+    });
+    mockedInvoke.mockResolvedValueOnce(response);
+
+    const result = await executeLocalTool(runtime, { command, args });
+
+    expect(result?.ok).toBe(true);
+    expect(resolveWorkspace).toHaveBeenCalledWith("session-1");
+    expect(mockedInvoke).toHaveBeenCalledWith(backend, expect.objectContaining({
+      projectPath: "D:/original-workspace",
+    }));
+  });
+
   it("兼容旧「仅路径」调用：invoke 透传 path 默认 maxChars/offsetChars/limitChars=null", async () => {
     const runtime = createRuntime({
       activeProject: createProject({ workspacePath: "D:/repo" }),

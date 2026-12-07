@@ -59,7 +59,6 @@ struct AgentHostInner {
     startup: Mutex<()>,
     process: Mutex<Option<AgentHostProcess>>,
     pending: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
-    session_cwds: Mutex<HashMap<String, String>>,
     native_calls: Mutex<HashMap<String, NativeCall>>,
     running: AtomicBool,
     ready: AtomicBool,
@@ -573,36 +572,6 @@ impl AgentHostInner {
                 Err(format!("Agent Host 已退出：{command}"))
             }
         }
-    }
-
-    fn record_session_cwd(&self, command: &str, params: &Option<Value>, result: &Value) {
-        if command != "session.create" {
-            return;
-        }
-        let Some(session_id) = result.get("sessionId").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(cwd) = params
-            .as_ref()
-            .and_then(|value| value.get("cwd"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return;
-        };
-        self.session_cwds
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(session_id.to_string(), cwd.to_string());
-    }
-
-    fn session_cwd(&self, session_id: &str) -> Option<String> {
-        self.session_cwds
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(session_id)
-            .cloned()
     }
 
     fn send_native_result(
@@ -1375,7 +1344,19 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                 return;
             }
         };
-        let session_cwd = inner.session_cwd(&session_id);
+        let session_cwd = match native_workspace_cwd(&message) {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                inner.send_native_result(
+                    &app,
+                    &id,
+                    Err(error),
+                    DeliveryResultRoute::Native,
+                    Some("not-dispatched"),
+                );
+                return;
+            }
+        };
         if cancelled.load(Ordering::SeqCst) {
             inner.send_native_result(
                 &app,
@@ -1486,6 +1467,14 @@ fn is_native_tool_name(tool: &str) -> bool {
     matches!(tool, "list_files" | "read_file" | "search_files")
 }
 
+fn native_workspace_cwd(message: &Value) -> Result<Option<String>, String> {
+    let cwd = message["cwd"]
+        .as_str()
+        .ok_or_else(|| "Agent Host 未提供会话工作目录，已拒绝派发原生文件工具".to_string())?
+        .trim();
+    Ok((!cwd.is_empty()).then(|| cwd.to_string()))
+}
+
 fn workspace_cancel_receipt(
     cancelled: bool,
     elapsed_since_dispatch: Duration,
@@ -1510,11 +1499,10 @@ async fn run_native_tool(
 ) -> Result<Value, String> {
     match tool {
         "list_files" => {
-            let project_path = optional_string(&args, "projectPath")?.or(session_cwd);
             let glob = optional_string(&args, "glob")?;
             let limit = optional_usize(&args, "limit")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
-                workspace_files::list_files_with_cancel(project_path, glob, limit, &cancelled)
+                workspace_files::list_files_with_cancel(session_cwd, glob, limit, &cancelled)
             })
             .await
             .map_err(|error| format!("list_files 任务失败：{error}"))??;
@@ -1522,13 +1510,12 @@ async fn run_native_tool(
         }
         "read_file" => {
             let path = required_string(&args, "path")?;
-            let project_path = optional_string(&args, "projectPath")?.or(session_cwd);
             let max_chars = optional_usize(&args, "maxChars")?;
             let offset_chars = optional_usize(&args, "offsetChars")?;
             let limit_chars = optional_usize(&args, "limitChars")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
                 workspace_files::read_file_with_cancel(
-                    project_path,
+                    session_cwd,
                     path,
                     max_chars,
                     offset_chars,
@@ -1542,7 +1529,6 @@ async fn run_native_tool(
         }
         "search_files" => {
             let pattern = required_string(&args, "pattern")?;
-            let project_path = optional_string(&args, "projectPath")?.or(session_cwd);
             let path = optional_string(&args, "path")?;
             let glob = optional_string(&args, "glob")?;
             let literal = optional_bool(&args, "literal")?;
@@ -1551,7 +1537,7 @@ async fn run_native_tool(
             let limit = optional_usize(&args, "limit")?;
             let result = tauri::async_runtime::spawn_blocking(move || {
                 workspace_files::search_files_with_cancel(
-                    project_path,
+                    session_cwd,
                     pattern,
                     path,
                     glob,
@@ -1655,7 +1641,6 @@ fn native_tool_descriptors() -> Value {
             "name": "list_files",
             "description": "List files in the current project workspace. Relative paths are resolved against the session workspace.",
             "parameters": object_schema(json!({
-                "projectPath": { "type": "string", "description": "Optional workspace root. Defaults to the current session cwd." },
                 "glob": { "type": "string", "description": "Optional glob filter such as **/*.ts." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 2000 }
             }), &[]),
@@ -1666,7 +1651,6 @@ fn native_tool_descriptors() -> Value {
             "description": "Read a UTF-8 text file. Absolute paths are allowed; relative paths are resolved inside the project workspace. Sensitive credential files are blocked.",
             "parameters": object_schema(json!({
                 "path": { "type": "string", "description": "Absolute path or path relative to the project workspace." },
-                "projectPath": { "type": "string", "description": "Optional workspace root. Defaults to the current session cwd." },
                 "maxChars": { "type": "integer", "minimum": 1, "maximum": 80000 },
                 "offsetChars": { "type": "integer", "minimum": 0 },
                 "limitChars": { "type": "integer", "minimum": 1, "maximum": 80000 }
@@ -1678,7 +1662,6 @@ fn native_tool_descriptors() -> Value {
             "description": "Search text in the current project workspace using ripgrep-compatible path and glob filtering.",
             "parameters": object_schema(json!({
                 "pattern": { "type": "string", "description": "Text or regular expression to search for." },
-                "projectPath": { "type": "string", "description": "Optional workspace root. Defaults to the current session cwd." },
                 "path": { "type": "string", "description": "Optional relative path to restrict the search." },
                 "glob": { "type": "string", "description": "Optional glob filter." },
                 "literal": { "type": "boolean", "description": "Treat pattern as literal text." },
@@ -1846,9 +1829,7 @@ pub(crate) async fn agent_host_request(
     tauri::async_runtime::spawn_blocking(move || {
         inner.ensure_started(&app)?;
         let id = uuid::Uuid::new_v4().to_string();
-        let result = inner.request(&id, &command, params.clone())?;
-        inner.record_session_cwd(&command, &params, &result);
-        Ok(result)
+        inner.request(&id, &command, params)
     })
     .await
     .map_err(|error| format!("Agent Host 请求任务失败：{error}"))?
@@ -2323,6 +2304,20 @@ mod tests {
             .find(|tool| tool["name"] == "search_files")
             .expect("search_files");
         assert_eq!(search["parameters"]["required"], json!(["pattern"]));
+        assert!(tools.iter().all(|tool| !tool["parameters"]["properties"]
+            .as_object()
+            .unwrap()
+            .contains_key("projectPath")));
+    }
+
+    #[test]
+    fn native_workspace_tools_require_session_workspace_metadata() {
+        assert_eq!(
+            native_workspace_cwd(&json!({ "cwd": " D:/session " })).unwrap(),
+            Some("D:/session".to_string())
+        );
+        assert_eq!(native_workspace_cwd(&json!({ "cwd": " " })).unwrap(), None);
+        assert!(native_workspace_cwd(&json!({})).is_err());
     }
 
     #[test]

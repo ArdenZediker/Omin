@@ -224,6 +224,9 @@ class HostProcess {
       return;
     }
     if (message.kind === "native-tool-call") {
+      if (message.cwd !== root) {
+        throw new Error(`native file tool did not receive its durable session cwd: ${message.cwd}`);
+      }
       if (!this.respondToTools) return;
       this.child.stdin.write(`${JSON.stringify({
         kind: "native-tool-result",

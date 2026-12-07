@@ -45,6 +45,7 @@ describe("OpenWorkspaceMenu", () => {
     const button = await screen.findByRole("button", {
       name: "用 文件资源管理器 打开项目",
     });
+    expect(button).toHaveAttribute("title", "用 文件资源管理器 打开工作目录：D:/Code/omni");
     fireEvent.click(button);
 
     await waitFor(() =>

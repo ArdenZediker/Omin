@@ -67,6 +67,7 @@ describe("buildAgentHostContext", () => {
       messages: [{ role: "user", content: "question" }],
       baseSystemPrompt: "BASE",
       project,
+      workspacePath: "D:/frozen-session-workspace",
       relatedContext: {
         memories: [{
           id: "memory-1",
@@ -97,6 +98,9 @@ describe("buildAgentHostContext", () => {
     expect(result.system).toContain("MEMORY RULE");
     expect(result.system).toContain("LONG TERM RULE");
     expect(result.system).toContain("KNOWLEDGE BLOCK");
+    expect(invoke).toHaveBeenCalledWith("read_project_agents_md", {
+      projectPath: "D:/frozen-session-workspace",
+    });
   });
 
   it.each([

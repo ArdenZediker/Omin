@@ -10,7 +10,7 @@ import {
 } from "../agent-core";
 import { AgentInbox } from "../agent-core/inbox";
 import { AgentHost } from "./host";
-import { NativeToolController } from "./native-bridge";
+import { NativeStdioBridge, NativeToolController, type NativeBridgeRequest } from "./native-bridge";
 import type {
   HostNotification,
   HostRequest,
@@ -489,6 +489,52 @@ describe("AgentHost", () => {
         }],
       },
     });
+  });
+
+  it("routes native file calls with the persisted cwd of reopened and forked sessions", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: oneTurnModel(), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "D:/original" });
+    await first.prompt(sessionId, "source", { model: { provider: "test", model: "test" } });
+    const sourceEvents = await store.read(sessionId);
+    const boundary = sourceEvents.find((event) => event.type === "turn/completed");
+    if (!boundary) throw new Error("missing completed source turn");
+
+    const tools = new AgentToolRegistry();
+    const nativeTools = new NativeToolController(tools);
+    const frames: Array<Extract<NativeBridgeRequest, { kind: "native-tool-call" }>> = [];
+    const bridge = new NativeStdioBridge((message) => {
+      if (message.kind !== "native-tool-call") return;
+      frames.push(message);
+      bridge.receive({ kind: "native-tool-result", id: message.id, ok: true, result: { content: "file result" } });
+    });
+    nativeTools.attachBridge(bridge);
+    nativeTools.configureTools([{ name: "read_file", description: "Read a file", parameters: {} }]);
+    const reopened = new AgentRuntime({
+      store,
+      tools,
+      model: {
+        async *stream(request) {
+          if (!request.messages.some((message) => message.role === "tool")) {
+            yield { type: "finish", reason: {
+              kind: "tool-calls",
+              calls: [{ id: "file-call", name: "read_file", arguments: '{"path":"README.md"}' }],
+            } };
+            return;
+          }
+          yield { type: "text-delta", text: "done" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        },
+      },
+    });
+    const forkedId = await reopened.forkSession(sessionId, { throughSeq: boundary.seq, cwd: "D:/fork" });
+    await reopened.prompt(sessionId, "read original", { model: { provider: "test", model: "test" } });
+    await reopened.prompt(forkedId, "read fork", { model: { provider: "test", model: "test" } });
+
+    expect(frames).toMatchObject([
+      { sessionId, cwd: "D:/original", tool: "read_file" },
+      { sessionId: forkedId, cwd: "D:/fork", tool: "read_file" },
+    ]);
   });
 
   it("keeps configured tools scoped to one session", async () => {

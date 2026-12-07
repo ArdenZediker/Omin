@@ -19,13 +19,14 @@ describe("NativeStdioBridge", () => {
     });
 
     const result = bridge.call("read_file", "{\"path\":\"README.md\"}", {
-      ...context(), modelCallId: "model-call-1",
+      ...context(), modelCallId: "model-call-1", cwd: "D:/session-workspace",
     });
     expect(written[0]).toMatchObject({
       kind: "native-tool-call",
       tool: "read_file",
       arguments: "{\"path\":\"README.md\"}",
       sessionId: "session-1",
+      cwd: "D:/session-workspace",
       turn: 1,
       step: 2,
       modelCallId: "model-call-1",
@@ -41,6 +42,15 @@ describe("NativeStdioBridge", () => {
     await expect(result).resolves.toEqual({
       content: "contents",
     });
+  });
+
+  it("keeps workspace metadata off non-file native calls", async () => {
+    const written: NativeBridgeRequest[] = [];
+    const bridge = new NativeStdioBridge((message) => { written.push(message); });
+    const pending = bridge.call("mcp__connector__tool", "{}", { ...context(), cwd: "D:/session-workspace" });
+    expect(written[0]).not.toHaveProperty("cwd");
+    bridge.receive({ kind: "native-tool-result", id: written[0].id, ok: true, result: { content: "ok" } });
+    await expect(pending).resolves.toEqual({ content: "ok" });
   });
 
   it("waits briefly for a trusted not-dispatched receipt after cancellation", async () => {
