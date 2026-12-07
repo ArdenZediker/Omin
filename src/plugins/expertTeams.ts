@@ -2,6 +2,7 @@ import { readSqliteBackedJson, saveSqliteBackedValue } from "../app/sqliteStorag
 
 export const EXPERT_TEAMS_STORAGE_KEY = "omni_expert_teams_v1";
 export const MAX_EXPERT_TEAM_WORKFLOW_DISPATCHES = 5;
+export const MAX_EXPERT_TEAM_RUN_TASKS = 20;
 
 export type ExpertTeamMember = {
   id: string;
@@ -183,6 +184,57 @@ export const expertTeamRegistry = {
     return run?.stopRequested === true;
   },
 
+  /** Runtime task-board growth is intentionally narrow: only an active run can
+   * add an unclaimed task owned by a current team member. */
+  createTask(
+    runId: string,
+    input: {
+      title: string;
+      description: string;
+      ownerMemberId: string;
+      blockedBy?: string[];
+    },
+  ): ExpertTeamTask {
+    const title = input.title.trim();
+    const description = input.description.trim();
+    if (!title || !description) throw new Error("动态任务需要标题和明确任务说明");
+    const store = readStore();
+    const run = store.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error(`团队运行不存在：${runId}`);
+    if (run.status !== "running") throw new Error("团队运行已经结束，不能追加任务");
+    const team = store.teams.find((entry) => entry.id === run.teamId);
+    if (!team?.members.some((member) => member.id === input.ownerMemberId)) {
+      throw new Error(`动态任务负责人不属于当前团队：${input.ownerMemberId}`);
+    }
+    const tasks = projectTeamTasks(run.events);
+    if (tasks.length >= MAX_EXPERT_TEAM_RUN_TASKS) {
+      throw new Error(`团队任务已达上限：${MAX_EXPERT_TEAM_RUN_TASKS}`);
+    }
+    const taskIds = new Set(tasks.map((task) => task.id));
+    const blockedBy = [...new Set(input.blockedBy ?? [])];
+    for (const dependencyId of blockedBy) {
+      if (!taskIds.has(dependencyId)) {
+        throw new Error(`动态任务依赖了不存在的任务：${dependencyId}`);
+      }
+    }
+    const now = Date.now();
+    const task: ExpertTeamTask = {
+      id: `${runId}-dynamic-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      description,
+      ownerMemberId: input.ownerMemberId,
+      blockedBy,
+      status: "pending",
+      revision: 1,
+      updatedAt: now,
+    };
+    assertTaskDependencyGraph([...tasks, task]);
+    run.events.push({ type: "task_created", task });
+    run.updatedAt = now;
+    writeStore(store);
+    return task;
+  },
+
   startRun(run: ExpertTeamRun): ExpertTeamRun {
     const store = readStore();
     if (!store.teams.some((team) => team.id === run.teamId)) throw new Error("找不到对应的专家团");
@@ -217,6 +269,7 @@ export const expertTeamRegistry = {
       }
       if (current.task.revision !== event.expectedRevision) throw new Error("团队任务版本冲突，请刷新后重试");
       if (event.task.revision !== event.expectedRevision + 1) throw new Error("团队任务版本必须递增 1");
+      assertTaskDependencyGraph(projectTeamTasks([...run.events, event]));
     }
     run.events.push(event);
     run.updatedAt = Date.now();
@@ -314,6 +367,22 @@ export function projectTeamTasks(events: readonly ExpertTeamEvent[]): ExpertTeam
     if (event.type === "task_created" || event.type === "task_updated") tasks.set(event.task.id, event.task);
   }
   return [...tasks.values()].sort((left, right) => left.updatedAt - right.updatedAt);
+}
+
+function assertTaskDependencyGraph(tasks: readonly ExpertTeamTask[]): void {
+  const taskIds = new Set(tasks.map((task) => task.id));
+  for (const task of tasks) {
+    if (task.blockedBy.includes(task.id)) throw new Error("动态任务依赖存在循环");
+    for (const dependencyId of task.blockedBy) {
+      if (!taskIds.has(dependencyId)) throw new Error(`动态任务依赖了不存在的任务：${dependencyId}`);
+    }
+  }
+  const resolved = new Set<string>();
+  while (resolved.size < tasks.length) {
+    const ready = tasks.filter((task) => !resolved.has(task.id) && task.blockedBy.every((dependencyId) => resolved.has(dependencyId)));
+    if (ready.length === 0) throw new Error("动态任务依赖存在循环");
+    ready.forEach((task) => resolved.add(task.id));
+  }
 }
 
 export function projectTeamMessages(events: readonly ExpertTeamEvent[]): ExpertTeamMessage[] {

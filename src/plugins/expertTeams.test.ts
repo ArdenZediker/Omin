@@ -8,7 +8,7 @@ vi.mock("../app/sqliteStorage", () => ({
   saveSqliteBackedValue: (_key: string, value: string) => { storage.value = value; },
 }));
 
-import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamMessages, projectTeamTasks, type ExpertTeam, type ExpertTeamRun } from "./expertTeams";
+import { expertTeamRegistry, getTeamWorkflowDispatchCount, MAX_EXPERT_TEAM_RUN_TASKS, projectTeamMessages, projectTeamTasks, type ExpertTeam, type ExpertTeamRun } from "./expertTeams";
 
 const team: ExpertTeam = {
   id: "team-review",
@@ -145,5 +145,62 @@ describe("expertTeamRegistry", () => {
     expertTeamRegistry.save(team);
     expertTeamRegistry.startRun({ ...run, status: "completed" });
     expect(() => expertTeamRegistry.requestStopRun(run.id)).toThrow("已经结束");
+  });
+
+  it("allows bounded runtime task creation for active team members only", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充安全复核",
+      description: "追加检查新增依赖的供应链风险。",
+      ownerMemberId: team.members[1].id,
+    });
+    expect(projectTeamTasks(expertTeamRegistry.listRuns(team.id)[0].events)).toContainEqual(task);
+    expect(task.status).toBe("pending");
+    expect(task.claimedBy).toBeUndefined();
+
+    expect(() => expertTeamRegistry.createTask(run.id, { title: "", description: "x", ownerMemberId: team.members[0].id }))
+      .toThrow("标题和明确任务说明");
+    expect(() => expertTeamRegistry.createTask(run.id, { title: "x", description: "", ownerMemberId: team.members[0].id }))
+      .toThrow("标题和明确任务说明");
+    expect(() => expertTeamRegistry.createTask(run.id, { title: "x", description: "y", ownerMemberId: "missing" }))
+      .toThrow("不属于当前团队");
+    expect(() => expertTeamRegistry.createTask(run.id, { title: "x", description: "y", ownerMemberId: team.members[0].id, blockedBy: ["missing-task"] }))
+      .toThrow("依赖了不存在的任务");
+
+    expertTeamRegistry.finishRun(run.id, "completed");
+    expect(() => expertTeamRegistry.createTask(run.id, { title: "x", description: "y", ownerMemberId: team.members[0].id }))
+      .toThrow("不能追加任务");
+  });
+
+  it("rejects dynamic task dependency cycles across existing tasks", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const first = expertTeamRegistry.createTask(run.id, { title: "first", description: "one", ownerMemberId: team.members[0].id });
+    const second = expertTeamRegistry.createTask(run.id, {
+      title: "second", description: "two", ownerMemberId: team.members[1].id, blockedBy: [first.id],
+    });
+    expect(() => expertTeamRegistry.appendEvent(run.id, {
+      type: "task_updated",
+      expectedRevision: first.revision,
+      task: { ...first, blockedBy: [second.id], revision: first.revision + 1, updatedAt: Date.now() },
+    })).toThrow("依赖存在循环");
+    expect(() => expertTeamRegistry.createTask(run.id, {
+      title: "third", description: "three", ownerMemberId: team.members[0].id,
+      blockedBy: [first.id, second.id],
+    })).not.toThrow();
+  });
+
+  it("caps the number of tasks in one team run", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    for (let index = 0; index < MAX_EXPERT_TEAM_RUN_TASKS; index += 1) {
+      expertTeamRegistry.createTask(run.id, {
+        title: `task-${index}`, description: "bounded", ownerMemberId: team.members[index % 2].id,
+      });
+    }
+    expect(() => expertTeamRegistry.createTask(run.id, {
+      title: "overflow", description: "too many", ownerMemberId: team.members[0].id,
+    })).toThrow(`团队任务已达上限：${MAX_EXPERT_TEAM_RUN_TASKS}`);
   });
 });
