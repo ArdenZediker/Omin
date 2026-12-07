@@ -254,6 +254,8 @@ export type SubAgentRunContext = {
   /** Selected team identity, inherited by durable child runs for audit markers. */
   selectedExpertTeamId?: string;
   selectedExpertTeamName?: string;
+  /** Exact active team-run identity, injected only while executing that team round. */
+  teamRunId?: string;
   runExpertTeam?: (teamId: string, memberIds: string[], task: string, workflowId?: string) => Promise<{
     outputText: string;
     status: "completed" | "failed";
@@ -291,6 +293,8 @@ export type SubAgentRunContext = {
     projectId?: string;
     expertTeamId?: string;
     expertTeamName?: string;
+    /** Exact expert-team run bound to this durable member dispatch. */
+    teamRunId?: string;
     onToolStep: (step: ChatStep) => void;
     onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
   }) => Promise<void>;
@@ -598,6 +602,7 @@ export async function runSubAgent(options: {
             detail,
           ...(context.selectedExpertTeamId ? { expertTeamId: context.selectedExpertTeamId } : {}),
           ...(context.selectedExpertTeamName ? { expertTeamName: context.selectedExpertTeamName } : {}),
+          ...(context.teamRunId ? { teamRunId: context.teamRunId } : {}),
             dispatchId: runId,
             backgroundRunId: runId,
             status,

@@ -43,6 +43,7 @@ describe("expertTeamRuntime", () => {
 
     expect(result.run.status).toBe("completed");
     expect(projectTeamTasks(result.run.events).map((task) => task.status)).toEqual(["completed", "completed"]);
+    expect(projectTeamTasks(result.run.events).map((task) => task.claimedBy)).toEqual(["code", "security"]);
     expect(projectTeamMessages(result.run.events).map((message) => message.fromMemberId)).toEqual(["code", "security"]);
     expect(formatExpertTeamReports(team, result.reports)).toContain("需要确认访问令牌轮换");
   });
@@ -223,5 +224,38 @@ describe("expertTeamRuntime", () => {
     })).rejects.toThrow();
     const runsAfterInterrupt = expertTeamRegistry.listRuns(team.id);
     expect(runsAfterInterrupt[runsAfterInterrupt.length - 1]?.status).toBe("interrupted");
+  });
+
+  it("stops before the next phase after a stop request", async () => {
+    const workflowTeam: ExpertTeam = {
+      ...team,
+      workflows: [{
+        id: "stoppable-flow",
+        name: "可停止流程",
+        description: "先审代码，再复核",
+        triggers: ["停止测试"],
+        phases: [
+          { id: "first", name: "首阶段", description: "先完成", dependsOn: [], assignments: [{ memberId: "code", instruction: "检查代码" }] },
+          { id: "second", name: "后续阶段", description: "复核", dependsOn: ["first"], assignments: [{ memberId: "security", instruction: "复核风险" }] },
+        ],
+      }],
+    };
+    expertTeamRegistry.save(workflowTeam);
+    const runMembers = vi.fn(async (tasks: Array<{ memberId: string }>) => {
+      if (tasks[0]?.memberId === "code") expertTeamRegistry.requestStopRun(expertTeamRegistry.listRuns(workflowTeam.id)[0].id);
+      return tasks.map((entry) => ({ memberId: entry.memberId, memberName: entry.memberId, expertId: `${entry.memberId}-expert`, outputText: "report" }));
+    });
+    const result = await runExpertTeamRound({
+      team: workflowTeam,
+      sessionId: "chat-stop",
+      task: "测试停止",
+      workflowId: "stoppable-flow",
+      runMembers,
+    }).catch((error) => ({ error }));
+
+    expect(runMembers).toHaveBeenCalledTimes(1);
+    const stopRuns = expertTeamRegistry.listRuns(workflowTeam.id);
+    expect(stopRuns[stopRuns.length - 1]?.status).toBe("interrupted");
+    expect("error" in result ? result.error : undefined).toBeInstanceOf(DOMException);
   });
 });

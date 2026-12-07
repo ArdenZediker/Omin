@@ -52,6 +52,7 @@ export type ExpertTeamTask = {
   blockedBy: string[];
   status: ExpertTeamTaskStatus;
   revision: number;
+  claimedBy?: string;
   updatedAt: number;
 };
 
@@ -73,6 +74,7 @@ export type ExpertTeamRun = {
   teamId: string;
   sessionId: string;
   status: "provisioning" | "running" | "completed" | "failed" | "interrupted";
+  stopRequested?: boolean;
   events: ExpertTeamEvent[];
   createdAt: number;
   updatedAt: number;
@@ -162,6 +164,23 @@ export const expertTeamRegistry = {
 
   listRunsForParentSession(sessionId: string): ExpertTeamRun[] {
     return readStore().runs.filter((run) => run.sessionId === sessionId);
+  },
+
+  /** Set stop-requested so phase boundaries can check before the next dispatch. */
+  requestStopRun(runId: string): ExpertTeamRun {
+    const store = readStore();
+    const run = store.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error(`团队运行不存在：${runId}`);
+    if (run.status !== "provisioning" && run.status !== "running") throw new Error("团队运行已经结束");
+    run.stopRequested = true;
+    run.updatedAt = Date.now();
+    writeStore(store);
+    return run;
+  },
+
+  isStopRequested(runId: string): boolean {
+    const run = readStore().runs.find((entry) => entry.id === runId);
+    return run?.stopRequested === true;
   },
 
   startRun(run: ExpertTeamRun): ExpertTeamRun {

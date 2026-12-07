@@ -644,6 +644,7 @@ export class AgentRuntime {
         ...(options.run?.parentRunId ? { parentRunId: options.run.parentRunId } : {}),
         ...(options.run?.expertTeamId ? { expertTeamId: options.run.expertTeamId } : {}),
         ...(options.run?.expertTeamName ? { expertTeamName: options.run.expertTeamName } : {}),
+        ...(options.run?.teamRunId ? { teamRunId: options.run.teamRunId } : {}),
         ...(options.run?.deliveryId ? { deliveryId: options.run.deliveryId } : {}),
         ...(options.run?.taskFingerprint ? { taskFingerprint: options.run.taskFingerprint } : {}),
         ...(options.run?.unattended ? { unattended: true } : {}),

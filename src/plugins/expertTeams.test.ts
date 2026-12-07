@@ -128,4 +128,22 @@ describe("expertTeamRegistry", () => {
     expect(expertTeamRegistry.recoverInterruptedRuns()).toBe(1);
     expect(expertTeamRegistry.listRuns(team.id)[0].status).toBe("interrupted");
   });
+
+  it("records stop requests only for active runs", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const stopped = expertTeamRegistry.requestStopRun(run.id);
+    expect(stopped.stopRequested).toBe(true);
+    expect(expertTeamRegistry.isStopRequested(run.id)).toBe(true);
+    expect(() => expertTeamRegistry.requestStopRun(run.id)).not.toThrow();
+    expertTeamRegistry.finishRun(run.id, "interrupted");
+    expect(expertTeamRegistry.isStopRequested(run.id)).toBe(true);
+    expect(() => expertTeamRegistry.requestStopRun("missing")).toThrow("不存在");
+  });
+
+  it("rejects stop requests for finished runs", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun({ ...run, status: "completed" });
+    expect(() => expertTeamRegistry.requestStopRun(run.id)).toThrow("已经结束");
+  });
 });

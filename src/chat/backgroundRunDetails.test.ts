@@ -308,4 +308,62 @@ describe("projectBackgroundRunDetail", () => {
     expect(second.expertTeamReports?.length).toBe(1);
     expect(expertTeamRegistry.listRunsForParentSession(parent).length).toBe(1);
   });
+
+  it("binds the exact team run when a dispatch carries teamRunId", () => {
+    const now = Date.now();
+    const team = {
+      id: "team-bound",
+      name: "绑定评审团",
+      description: "check",
+      members: [{ id: "member-bound", expertId: "expert-bound", name: "写作", role: "writer" }],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const activeRun = {
+      id: "team-run-active",
+      teamId: team.id,
+      sessionId: "older-parent",
+      status: "running" as const,
+      createdAt: now,
+      updatedAt: now,
+      events: [
+        {
+          type: "task_created" as const,
+          task: {
+            id: "task-bound", title: "绑定任务", description: "exact", ownerMemberId: "member-bound",
+            blockedBy: [], status: "in_progress" as const, revision: 1, updatedAt: now, claimedBy: "member-bound",
+          },
+        },
+      ],
+    };
+    const prior = readSqliteBackedJson<{ teams?: unknown[]; runs?: unknown[] }>(EXPERT_TEAMS_STORAGE_KEY, {});
+    saveSqliteBackedValue(EXPERT_TEAMS_STORAGE_KEY, JSON.stringify({ teams: [...prior.teams ?? [], team], runs: [...prior.runs ?? [], activeRun] }));
+    const boundRecord = {
+      ...record,
+      runId: "run-bound",
+      parentSessionId: "current-parent",
+      childSessionId: "child-bound",
+      expertId: "expert-bound",
+      expertName: "写作",
+      expertTeamId: team.id,
+      expertTeamName: team.name,
+      teamRunId: activeRun.id,
+    };
+    createBackgroundSubAgentRecord({
+      runId: boundRecord.runId,
+      parentSessionId: boundRecord.parentSessionId,
+      childSessionId: boundRecord.childSessionId,
+      task: boundRecord.task,
+      model: boundRecord.model,
+      expertId: boundRecord.expertId,
+      expertTeamId: boundRecord.expertTeamId,
+      expertTeamName: boundRecord.expertTeamName,
+      teamRunId: boundRecord.teamRunId,
+      projectId: boundRecord.projectId,
+    });
+    const detail = projectBackgroundRunDetail(boundRecord, []);
+    expect(detail.expertTeamTasks?.map((task) => task.title)).toEqual(["绑定任务"]);
+    expect(detail.expertTeamTasks?.[0].claimedBy).toBe("member-bound");
+    expect(detail.expertTeamReports).toBeUndefined();
+  });
 });

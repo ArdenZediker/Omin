@@ -98,8 +98,10 @@ function projectTeamLedger(
 ): Pick<BackgroundRunDetail, "expertTeamTasks" | "expertTeamReports"> {
   const memberNameById = new Map<string, string>();
   const runByMember = new Map(records.map((record) => {
-    const run = expertTeamRegistry.listRunsForParentSession(record.parentSessionId)
-      .find((entry) => entry.teamId === record.expertTeamId);
+    const run = record.teamRunId
+      ? expertTeamRegistry.listRuns().find((entry) => entry.id === record.teamRunId && entry.teamId === record.expertTeamId)
+      : expertTeamRegistry.listRunsForParentSession(record.parentSessionId)
+        .find((entry) => entry.teamId === record.expertTeamId);
     const team = run ? expertTeamRegistry.get(run.teamId) : null;
     if (team) {
       for (const member of team.members) {

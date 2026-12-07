@@ -259,12 +259,26 @@ export default function ExpertTeamManager({
                     {teamRuns.map((run) => {
                       const tasks = projectTeamTasks(run.events);
                       const messages = projectTeamMessages(run.events);
+                      const canStop = run.status === "provisioning" || run.status === "running";
                       return (
                         <details className="expert-team-manager__run" key={run.id}>
                           <summary>
                             <span className={`expert-team-manager__run-state expert-team-manager__run-state--${run.status}`} />
                             <span>{new Date(run.createdAt).toLocaleString()}</span>
                             <strong>{run.status === "completed" ? "已完成" : run.status === "failed" ? "失败" : run.status === "interrupted" ? "已中断" : "进行中"}</strong>
+                            {canStop && (
+                              <button
+                                type="button"
+                                className="expert-team-manager__stop"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  expertTeamRegistry.requestStopRun(run.id);
+                                }}
+                              >
+                                停止协作
+                              </button>
+                            )}
                           </summary>
                           <div className="expert-team-manager__run-content">
                             <div className="expert-team-manager__run-group">
@@ -272,7 +286,10 @@ export default function ExpertTeamManager({
                               {tasks.length > 0 ? tasks.map((task) => (
                                 <div className="expert-team-manager__run-task" key={task.id}>
                                   <span>{task.title}</span>
-                                  <small>{task.status === "completed" ? "已完成" : task.status === "in_progress" ? "进行中" : task.status === "blocked" ? "受阻" : "待处理"}</small>
+                                  <small>
+                                    {task.claimedBy && `已认领 · ${task.claimedBy} · `}
+                                    {task.status === "completed" ? "已完成" : task.status === "in_progress" ? "进行中" : task.status === "blocked" ? "受阻" : "待处理"}
+                                  </small>
                                 </div>
                               )) : <p className="expert-team-manager__empty">运行未生成任务状态。</p>}
                             </div>

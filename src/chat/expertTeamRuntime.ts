@@ -95,6 +95,7 @@ export async function runExpertTeamRound(options: {
       expertTeamRegistry.appendEvent(run.id, { type: "task_created", task: storedTask });
     }
     for (const phaseLayer of resolvedPhases) {
+      if (expertTeamRegistry.isStopRequested(run.id)) throw new DOMException("团队运行已请求停止", "AbortError");
       await Promise.allSettled(phaseLayer.map(async (phase) => {
         const phaseTasks = recordByPhase.get(phase.id) ?? [];
         if (phase.dependsOn.some((id) => phaseStatus.get(id) !== "completed")) {
@@ -103,8 +104,11 @@ export async function runExpertTeamRound(options: {
           return;
         }
         try {
-          if (signal?.aborted) throw new DOMException("Request aborted", "AbortError");
+          if (signal?.aborted || expertTeamRegistry.isStopRequested(run.id)) throw new DOMException("Request aborted", "AbortError");
           for (const record of phaseTasks) updateTask(run.id, record, "in_progress");
+          for (const record of phaseTasks) {
+            if (record.ownerMemberId) claimTask(run.id, record.id, record.ownerMemberId);
+          }
           const ancestorIds = getWorkflowAncestors(phase.id, phaseSpecs);
           const priorReports = reports
             .filter((report) => report.phaseId && ancestorIds.has(report.phaseId))
@@ -158,7 +162,7 @@ export async function runExpertTeamRound(options: {
           for (const record of phaseTasks) updateTask(run.id, record, "blocked");
         }
       }));
-      if (signal?.aborted) throw new DOMException("Request aborted", "AbortError");
+      if (signal?.aborted || expertTeamRegistry.isStopRequested(run.id)) throw new DOMException("Request aborted", "AbortError");
     }
     const status = phaseStatus.size === phaseSpecs.length && [...phaseStatus.values()].every((value) => value === "completed")
       ? "completed"
@@ -169,7 +173,9 @@ export async function runExpertTeamRound(options: {
       || (assignmentOrder.get(`${left.phaseId}:${left.memberId}`) ?? 0) - (assignmentOrder.get(`${right.phaseId}:${right.memberId}`) ?? 0));
     return { run: expertTeamRegistry.finishRun(run.id, status), reports };
   } catch (error) {
-    const aborted = signal?.aborted || (error instanceof DOMException && error.name === "AbortError");
+    const aborted = signal?.aborted
+      || expertTeamRegistry.isStopRequested(run.id)
+      || (error instanceof DOMException && error.name === "AbortError");
     const latestRun = expertTeamRegistry.listRuns(team.id).find((entry) => entry.id === run.id);
     for (const currentTask of projectTeamTasks(latestRun?.events ?? [])) {
       if (currentTask.status !== "pending" && currentTask.status !== "in_progress") continue;
@@ -208,6 +214,17 @@ function updateTask(runId: string, task: { id: string }, status: "in_progress" |
     type: "task_updated",
     expectedRevision: current.revision,
     task: { ...current, status, revision: current.revision + 1, updatedAt: Date.now() },
+  });
+}
+
+function claimTask(runId: string, taskId: string, claimedBy: string) {
+  const current = projectTeamTasks(expertTeamRegistry.listRuns().find((entry) => entry.id === runId)?.events ?? [])
+    .find((entry) => entry.id === taskId);
+  if (!current || current.claimedBy === claimedBy) return;
+  expertTeamRegistry.appendEvent(runId, {
+    type: "task_updated",
+    expectedRevision: current.revision,
+    task: { ...current, claimedBy, revision: current.revision + 1, updatedAt: Date.now() },
   });
 }
 

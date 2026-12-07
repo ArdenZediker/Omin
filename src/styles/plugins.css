@@ -2522,6 +2522,22 @@
   color: var(--omni-app-muted);
 }
 
+.expert-team-manager__stop {
+  margin-left: 10px;
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--omni-danger) 45%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--omni-danger);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.expert-team-manager__stop:hover {
+  background: color-mix(in srgb, var(--omni-danger) 12%, transparent);
+}
+
 .expert-team-manager__report {
   padding: 8px;
   border-left: 2px solid var(--omni-accent);

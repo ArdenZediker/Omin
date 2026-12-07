@@ -84,6 +84,8 @@ export interface AgentRunIdentity {
   /** Expert-team identity when the run belongs to an explicitly selected team. */
   expertTeamId?: string;
   expertTeamName?: string;
+  /** Exact team-run identity; unavailable in legacy team dispatches. */
+  teamRunId?: string;
   deliveryId?: string;
   /** Fingerprint of the scheduled-task definition that authorized this delivery. */
   taskFingerprint?: string;

@@ -613,6 +613,8 @@ export function useChatRuntime({
       /** Selected expert-team identity, if this turn was dispatched as a team. */
       expertTeamId?: string;
       expertTeamName?: string;
+      /** Selected expert-team run, if this turn was dispatched as a team. */
+      teamRunId?: string;
     }): NonNullable<SubAgentRunContext["startBackgroundSubAgent"]> => async (task) => {
       const parentSessionId = options.getParentSessionId();
       if (!parentSessionId) throw new Error("请先保存父会话，再派遣后台子 Agent。");
@@ -632,6 +634,7 @@ export function useChatRuntime({
         ...(task.expertName ? { expertName: task.expertName } : {}),
         ...(task.expertTeamId ? { expertTeamId: task.expertTeamId } : {}),
         ...(task.expertTeamName ? { expertTeamName: task.expertTeamName } : {}),
+        ...(task.teamRunId ? { teamRunId: task.teamRunId } : {}),
         projectId: task.projectId,
       });
       updateChatSessionMessages(childSessionId, [
@@ -668,6 +671,7 @@ export function useChatRuntime({
           ...(options.unattended ? { unattended: true } : {}),
           ...(options.expertTeamId ? { expertTeamId: options.expertTeamId } : {}),
           ...(options.expertTeamName ? { expertTeamName: options.expertTeamName } : {}),
+          ...(options.teamRunId ? { teamRunId: options.teamRunId } : {}),
         },
         executeClientToolCall: async (call, { signal }) => {
           signal.throwIfAborted();
