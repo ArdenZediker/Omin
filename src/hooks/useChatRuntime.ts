@@ -19,7 +19,10 @@ import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
-import { notifyBackgroundSubAgentOutcome } from "../chat/backgroundSubAgentNotifications";
+import {
+  isBackgroundSubAgentNotificationStatus,
+  notifyBackgroundSubAgentOutcome,
+} from "../chat/backgroundSubAgentNotifications";
 import { notifyExpertTeamTaskAssignment } from "../chat/expertTeamNotifications";
 import { buildMessageReferenceContext } from "../chat/sessionMessageReference";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
@@ -868,6 +871,17 @@ export function useChatRuntime({
       const reconcile = () => reconcileBackgroundSubAgent(record, {
         readOutcome: readAgentHostTurnOutcome,
         shouldApply: () => !abortControllersRef.current.has(record.childSessionId),
+        onSettled: (next) => {
+          if (isBackgroundSubAgentNotificationStatus(next.status)) {
+            void notifyBackgroundSubAgentOutcome({
+              status: next.status,
+              task: next.task,
+              report: next.report,
+              error: next.error,
+              expertName: next.expertName,
+            });
+          }
+        },
         persistOutcome: persistBackgroundSubAgentOutcome,
       });
       const summarizeRun = (latest: ReturnType<typeof readBackgroundSubAgent>) => {
@@ -948,6 +962,17 @@ export function useChatRuntime({
         const next = await reconcileBackgroundSubAgent(record, {
           readOutcome: readAgentHostTurnOutcome,
           shouldApply: () => !cancelled && !abortControllersRef.current.has(record.childSessionId),
+          onSettled: (settled) => {
+            if (isBackgroundSubAgentNotificationStatus(settled.status)) {
+              void notifyBackgroundSubAgentOutcome({
+                status: settled.status,
+                task: settled.task,
+                report: settled.report,
+                error: settled.error,
+                expertName: settled.expertName,
+              });
+            }
+          },
           persistOutcome: persistBackgroundSubAgentOutcome,
         });
         if (cancelled || !next) return;

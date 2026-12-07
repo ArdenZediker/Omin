@@ -129,6 +129,8 @@ export async function reconcileBackgroundSubAgent(
     readOutcome: (childSessionId: string, hostInput: BackgroundSubAgentRecord["hostInput"]) => Promise<BackgroundSubAgentOutcome | null>;
     shouldApply: () => boolean;
     persistOutcome: (childSessionId: string, task: string, content: string) => void;
+    /** Called only for a transition into a terminal state. UI notifications stay best effort. */
+    onSettled?: (next: BackgroundSubAgentRecord) => void;
   },
 ): Promise<BackgroundSubAgentRecord | null> {
   if (!isBackgroundSubAgentActive(record.status) || !options.shouldApply()) return null;
@@ -148,7 +150,10 @@ export async function reconcileBackgroundSubAgent(
     : transitionBackgroundSubAgent(record.runId, "outcome_unknown", {
       error: "Agent Host 当前没有该子会话的持久事件记录，执行结果需要核对；系统不会自动重跑。",
     });
-  if (next) options.persistOutcome(next.childSessionId, next.task, next.report ?? next.error ?? "后台子 Agent 已结束。");
+  if (next) {
+    options.onSettled?.(next);
+    options.persistOutcome(next.childSessionId, next.task, next.report ?? next.error ?? "后台子 Agent 已结束。");
+  }
   return next;
 }
 

@@ -5,6 +5,12 @@ export type BackgroundSubAgentNotificationStatus =
   | "failed"
   | "interrupted";
 
+export function isBackgroundSubAgentNotificationStatus(
+  status: string,
+): status is BackgroundSubAgentNotificationStatus {
+  return status === "completed" || status === "failed" || status === "interrupted";
+}
+
 export function describeBackgroundSubAgentNotification(options: {
   status: BackgroundSubAgentNotificationStatus;
   task: string;

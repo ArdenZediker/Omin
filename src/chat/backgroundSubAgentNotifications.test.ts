@@ -8,6 +8,7 @@ vi.mock("../app/systemNotifications", () => ({
 
 import {
   describeBackgroundSubAgentNotification,
+  isBackgroundSubAgentNotificationStatus,
   notifyBackgroundSubAgentOutcome,
 } from "./backgroundSubAgentNotifications";
 
@@ -39,6 +40,15 @@ describe("background sub-agent completion notifications", () => {
 
     expect(notification.title).toBe("后台子 Agent 未完成");
     expect(notification.body).toContain("结果需要核对");
+  });
+
+  it("excludes non-terminal observation states from OS notifications", () => {
+    expect(isBackgroundSubAgentNotificationStatus("completed")).toBe(true);
+    expect(isBackgroundSubAgentNotificationStatus("failed")).toBe(true);
+    expect(isBackgroundSubAgentNotificationStatus("interrupted")).toBe(true);
+    expect(isBackgroundSubAgentNotificationStatus("outcome_unknown")).toBe(false);
+    expect(isBackgroundSubAgentNotificationStatus("running")).toBe(false);
+    expect(isBackgroundSubAgentNotificationStatus("queued")).toBe(false);
   });
 
   it("sends the notification but swallows permission failures", async () => {

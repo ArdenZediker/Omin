@@ -115,14 +115,20 @@ describe("background sub-agent lifecycle", () => {
       hostInput: { sessionId: "host-1", promptId: "prompt-1" },
     });
     const persistOutcome = vi.fn();
+    const onSettled = vi.fn();
 
     const next = await reconcileBackgroundSubAgent(readBackgroundSubAgent(record.runId)!, {
       readOutcome: vi.fn().mockResolvedValue({ status: "completed", report: "finished" }),
       shouldApply: () => true,
+      onSettled,
       persistOutcome,
     });
 
     expect(next).toMatchObject({ status: "completed", report: "finished" });
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: "completed",
+      report: "finished",
+    }));
     expect(persistOutcome).toHaveBeenCalledExactlyOnceWith("child-terminal", "inspect files", "finished");
   });
 
@@ -138,6 +144,7 @@ describe("background sub-agent lifecycle", () => {
       hostInput: { sessionId: "host-1", promptId: "prompt-1" },
     });
     const persistOutcome = vi.fn();
+    const onSettled = vi.fn();
 
     const next = await reconcileBackgroundSubAgent(readBackgroundSubAgent(record.runId)!, {
       readOutcome: async () => {
@@ -147,10 +154,12 @@ describe("background sub-agent lifecycle", () => {
         return { status: "completed", report: "stale" };
       },
       shouldApply: () => true,
+      onSettled,
       persistOutcome,
     });
 
     expect(next).toBeNull();
+    expect(onSettled).not.toHaveBeenCalled();
     expect(readBackgroundSubAgent(record.runId)).toMatchObject({ status: "running", hostInput: { promptId: "prompt-2" } });
     expect(persistOutcome).not.toHaveBeenCalled();
   });
