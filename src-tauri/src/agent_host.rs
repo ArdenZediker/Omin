@@ -330,6 +330,28 @@ fn emit_client_tool_call(app: &AppHandle, message: &Value) -> Result<(), String>
     Ok(())
 }
 
+fn persist_native_result_receipt(
+    app: &AppHandle,
+    id: &str,
+    result: &Result<Value, String>,
+    receipt: Option<&str>,
+) {
+    let status = if result.is_ok() {
+        "completed"
+    } else {
+        match receipt {
+            Some("not-dispatched") => "not-dispatched",
+            Some("unknown-outcome") => "outcome-unknown",
+            _ => "failed",
+        }
+    };
+    if let Ok(connection) = crate::open_sqlite_connection(app) {
+        if let Err(error) = update_client_tool_delivery(&connection, id, status, true) {
+            eprintln!("[Omni] 无法记录原生工具调用状态：{error}");
+        }
+    }
+}
+
 impl AgentHostInner {
     fn status(&self) -> AgentHostStatus {
         let pid = self
@@ -1015,6 +1037,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                         false,
                         Some("not-dispatched"),
                     );
+                    persist_native_result_receipt(
+                        &app,
+                        &id,
+                        &Err("MCP 服务器未连接".into()),
+                        Some("not-dispatched"),
+                    );
                     return;
                 }
                 Ok(Ok(McpAuthorization::ClientPlanGate)) => {
@@ -1047,6 +1075,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                                 false,
                                 Some("not-dispatched"),
                             );
+                            persist_native_result_receipt(
+                                &app,
+                                &id,
+                                &Err("客户端工具调用未能投递".into()),
+                                Some("not-dispatched"),
+                            );
                         }
                     } else {
                         inner.send_native_result(
@@ -1055,11 +1089,25 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                             false,
                             Some("not-dispatched"),
                         );
+                        persist_native_result_receipt(
+                            &app,
+                            &id,
+                            &Err("MCP 调用尚未派发".into()),
+                            Some("not-dispatched"),
+                        );
                     }
                     return;
                 }
                 Ok(Err(error)) => {
+                    let receipt =
+                        crate::mcp::native_tool_error_receipt(&error).unwrap_or("not-dispatched");
                     inner.send_native_result(&id, Err(error), false, Some("not-dispatched"));
+                    persist_native_result_receipt(
+                        &app,
+                        &id,
+                        &Err("MCP 授权失败".into()),
+                        Some(receipt),
+                    );
                     return;
                 }
                 Err(_) => {
@@ -1067,6 +1115,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                         &id,
                         Err("MCP 授权核验失败".into()),
                         false,
+                        Some("not-dispatched"),
+                    );
+                    persist_native_result_receipt(
+                        &app,
+                        &id,
+                        &Err("MCP 授权核验失败".into()),
                         Some("not-dispatched"),
                     );
                     return;
@@ -1077,6 +1131,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                     &id,
                     Err("MCP 调用尚未派发".to_string()),
                     false,
+                    Some("not-dispatched"),
+                );
+                persist_native_result_receipt(
+                    &app,
+                    &id,
+                    &Err("MCP 调用尚未派发".into()),
                     Some("not-dispatched"),
                 );
                 return;
@@ -1145,6 +1205,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                     false,
                     None,
                 );
+                persist_native_result_receipt(
+                    &app,
+                    &id,
+                    &Err("原生工具参数不是有效 JSON".into()),
+                    None,
+                );
                 return;
             }
         };
@@ -1156,6 +1222,12 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                 false,
                 Some("not-dispatched"),
             );
+            persist_native_result_receipt(
+                &app,
+                &id,
+                &Err("原生工具尚未派发".into()),
+                Some("not-dispatched"),
+            );
             return;
         }
         let started_at = Instant::now();
@@ -1164,7 +1236,21 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             .map(|value| native_tool_result(&tool, value));
         let receipt =
             workspace_cancel_receipt(cancelled.load(Ordering::SeqCst), started_at.elapsed());
+        let status = if result.is_ok() {
+            "completed"
+        } else {
+            match receipt {
+                Some("not-dispatched") => "not-dispatched",
+                Some("unknown-outcome") => "outcome-unknown",
+                _ => "failed",
+            }
+        };
         inner.send_native_result(&id, result, false, receipt);
+        if let Ok(connection) = crate::open_sqlite_connection(&app) {
+            if let Err(error) = update_client_tool_delivery(&connection, &id, status, true) {
+                eprintln!("[Omni] 无法记录原生工具调用状态：{error}");
+            }
+        }
     });
 }
 
