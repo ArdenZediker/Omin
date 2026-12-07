@@ -235,6 +235,73 @@ export const expertTeamRegistry = {
     return task;
   },
 
+  /** Start or finish a task with a single optimistic-CAS event. Ownership is
+   * only claimed for in_progress; completion is allowed by the current owner. */
+  updateTaskStatus(
+    runId: string,
+    taskId: string,
+    input: {
+      status: "in_progress" | "completed" | "blocked";
+      claimedBy: string;
+      report?: string;
+    },
+  ): ExpertTeamTask {
+    const store = readStore();
+    const run = store.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error(`团队运行不存在：${runId}`);
+    if (run.status !== "running") throw new Error("团队运行已经结束，不能更新任务");
+    const team = store.teams.find((entry) => entry.id === run.teamId);
+    if (!team?.members.some((member) => member.id === input.claimedBy)) {
+      throw new Error(`团队成员无效：${input.claimedBy}`);
+    }
+    const tasks = projectTeamTasks(run.events);
+    const current = tasks.find((entry) => entry.id === taskId);
+    if (!current) throw new Error(`团队任务不存在：${taskId}`);
+    if (current.ownerMemberId !== input.claimedBy) {
+      throw new Error(`只能更新分配给自己的任务：${taskId}`);
+    }
+    if (input.status !== "in_progress" && !input.report?.trim()) {
+      throw new Error("结束任务需要明确结果或失败说明");
+    }
+    if (current.claimedBy && current.claimedBy !== input.claimedBy) {
+      throw new Error("任务已被其他成员认领，请刷新任务板后重试");
+    }
+    if (current.status === "in_progress" && input.status === "in_progress") {
+      return current;
+    }
+    if (current.status === "completed" || current.status === "blocked") {
+      throw new Error("任务已经结束，不能再次更新");
+    }
+    const updated: ExpertTeamTask = {
+      ...current,
+      status: input.status,
+      claimedBy: input.claimedBy,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+    };
+    expertTeamRegistry.appendEvent(runId, {
+      type: "task_updated",
+      expectedRevision: current.revision,
+      task: updated,
+    });
+    if (input.status !== "in_progress" && input.report?.trim()) {
+      expertTeamRegistry.appendEvent(runId, {
+        type: "message_sent",
+        message: {
+          id: `${runId}-${taskId}-update-${Date.now()}`,
+          fromMemberId: input.claimedBy,
+          toMemberId: "lead",
+          content: input.report.trim(),
+          createdAt: Date.now(),
+        },
+      });
+    }
+    const latestRun = readStore().runs.find((entry) => entry.id === runId);
+    const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
+    if (!latest) throw new Error("任务更新后无法从事件投影读取");
+    return latest;
+  },
+
   startRun(run: ExpertTeamRun): ExpertTeamRun {
     const store = readStore();
     if (!store.teams.some((team) => team.id === run.teamId)) throw new Error("找不到对应的专家团");

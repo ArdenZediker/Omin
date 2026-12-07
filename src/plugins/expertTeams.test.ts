@@ -203,4 +203,57 @@ describe("expertTeamRegistry", () => {
       title: "overflow", description: "too many", ownerMemberId: team.members[0].id,
     })).toThrow(`团队任务已达上限：${MAX_EXPERT_TEAM_RUN_TASKS}`);
   });
+
+  it("supports safe owner transitions for dynamic tasks", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充供应链复核",
+      description: "检查新增依赖许可证与已知漏洞。",
+      ownerMemberId: team.members[1].id,
+    });
+    const started = expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[1].id,
+    });
+    expect(started.status).toBe("in_progress");
+    expect(started.claimedBy).toBe("security");
+    expect(started.revision).toBe(task.revision + 1);
+
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "completed",
+      claimedBy: team.members[0].id,
+      report: "不是负责人",
+    })).toThrow("只能更新分配给自己的任务");
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "completed",
+      claimedBy: team.members[1].id,
+    })).toThrow("明确结果或失败说明");
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[0].id,
+    })).toThrow("已被其他成员认领");
+
+    const completed = expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "completed",
+      claimedBy: team.members[1].id,
+      report: "依赖许可证合规，未发现已知高危漏洞。",
+    });
+    expect(completed.status).toBe("completed");
+    expect(projectTeamMessages(expertTeamRegistry.listRuns(team.id)[0].events))
+      .toContainEqual(expect.objectContaining({
+        fromMemberId: "security",
+        content: "依赖许可证合规，未发现已知高危漏洞。",
+      }));
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[1].id,
+    })).toThrow("不能再次更新");
+
+    expertTeamRegistry.finishRun(run.id, "completed");
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[0].id,
+    })).toThrow("不能更新任务");
+  });
 });
