@@ -249,6 +249,8 @@ export type SubAgentRunContext = {
   fastModel?: string;
   /** Shared mutable budget created once for the parent turn. */
   dispatchBudget: SubAgentDispatchBudget;
+  /** Durable parent conversation id, when the turn belongs to a saved session. */
+  parentSessionId?: string;
   /** Only the team explicitly selected for this parent turn may be dispatched. */
   selectedExpertTeam?: ExpertTeam | null;
   /** Selected team identity, inherited by durable child runs for audit markers. */
@@ -585,9 +587,7 @@ export async function runSubAgent(options: {
       const teamRun: ExpertTeamRun = {
         id: teamRunId,
         teamId: team.id,
-        // SubAgentRunContext does not carry the parent session id; the exact
-        // teamRunId + teamMemberId binding is authoritative for projections.
-        sessionId: context.selectedExpertTeamId ?? team.id,
+        sessionId: context.parentSessionId ?? team.id,
         status: "running",
         events: [],
         createdAt: teamRunStartedAt,

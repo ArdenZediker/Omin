@@ -1466,6 +1466,7 @@ export function useChatRuntime({
         subAgentContextRef.current = {
           model: executionModel,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
+          parentSessionId: sessionId ?? undefined,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
@@ -2077,6 +2078,7 @@ export function useChatRuntime({
         subAgentContextRef.current = {
           model: resolvedModelId,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
+          parentSessionId: session.id,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
@@ -2609,6 +2611,7 @@ export function useChatRuntime({
         subAgentContextRef.current = {
           model: executionModel,
           dispatchBudget: { used: 0, max: MAX_SUB_AGENT_DISPATCHES_PER_TURN },
+          parentSessionId: sessionId ?? undefined,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
           allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
