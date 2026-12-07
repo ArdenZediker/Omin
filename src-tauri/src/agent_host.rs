@@ -1981,6 +1981,65 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_webview_claims_across_sqlite_connections_have_one_owner() {
+        let path = std::env::temp_dir().join(format!(
+            "omni-agent-delivery-claim-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let setup = rusqlite::Connection::open(&path).unwrap();
+        setup
+            .execute_batch(
+                r#"
+                CREATE TABLE agent_client_tool_deliveries (
+                  id TEXT PRIMARY KEY,
+                  tool TEXT NOT NULL,
+                  arguments TEXT,
+                  arguments_sha256 TEXT NOT NULL,
+                  session_id TEXT NOT NULL,
+                  turn INTEGER NOT NULL,
+                  step INTEGER NOT NULL,
+                  claim_token TEXT,
+                  model_call_id TEXT,
+                  status TEXT NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                INSERT INTO agent_client_tool_deliveries
+                  (id, tool, arguments, arguments_sha256, session_id, turn, step, model_call_id, status, created_at, updated_at)
+                VALUES ('delivery-1', 'todo_write', '{}', 'hash', 'session-1', 1, 1, 'model-call-1', 'dispatching', 1, 1);
+                "#,
+            )
+            .unwrap();
+        drop(setup);
+
+        let contenders = 8;
+        let barrier = Arc::new(std::sync::Barrier::new(contenders));
+        let workers = (0..contenders)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    let connection = rusqlite::Connection::open(path).unwrap();
+                    connection.busy_timeout(Duration::from_secs(5)).unwrap();
+                    barrier.wait();
+                    claim_client_tool_delivery(&connection, "delivery-1")
+                })
+            })
+            .collect::<Vec<_>>();
+        let claims = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(claims.iter().filter(|claim| claim.is_some()).count(), 1);
+        let winner = claims.into_iter().flatten().next().unwrap();
+        let verify = rusqlite::Connection::open(&path).unwrap();
+        assert!(client_tool_delivery_was_claimed(&verify, "delivery-1", &winner).unwrap());
+        drop(verify);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn unknown_outcome_is_not_overwritten_by_a_late_host_result() {
         let connection = delivery_test_database();
         claim_client_tool_delivery(&connection, "delivery-1")
