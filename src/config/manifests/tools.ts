@@ -669,14 +669,16 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "wait polls briefly and returns an explicit timeout instead of hanging (timeoutMs defaults to 30000, max 120000). Only operate on run ids returned for this parent session. " +
       "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
       "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
+      "For an active durable expert-team run, you may append a bounded task with {action:'create-task', runId, title, description, ownerMemberId, blockedBy?}; only current team members and existing run tasks are allowed, and validation rejects dependency cycles. " +
       "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "status", "wait", "message", "interrupt"],
-          description: "Background task control operation. When provided, use runId/message instead of task.",
+          enum: ["list", "status", "wait", "message", "interrupt", "create-task"],
+          description:
+            "Background task control operation. create-task appends one bounded task to an active durable expert-team run in this parent session; list/status/wait/message/interrupt manage child-agent runs.",
         },
         runId: {
           type: "string",
@@ -689,6 +691,23 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         timeoutMs: {
           type: "number",
           description: "Optional wait cap for action=wait (1..120000; default 30000).",
+        },
+        title: {
+          type: "string",
+          description: "Short task-board title for action=create-task.",
+        },
+        description: {
+          type: "string",
+          description: "Complete task-board instruction for action=create-task.",
+        },
+        ownerMemberId: {
+          type: "string",
+          description: "Team member id that owns action=create-task; must belong to the selected team.",
+        },
+        blockedBy: {
+          type: "array",
+          description: "Optional existing task ids that must finish before this dynamically created task.",
+          items: { type: "string" },
         },
         task: {
           type: "string",

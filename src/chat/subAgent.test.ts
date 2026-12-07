@@ -447,6 +447,67 @@ describe("runSubAgent", () => {
     expect(manageBackgroundSubAgent).toHaveBeenCalledOnce();
   });
 
+  it("create-task 操作转发团队任务字段并去重依赖", async () => {
+    const manageBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["manageBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.action).toBe("create-task");
+      expect(options.runId).toBe("team-run-1");
+      expect(options.title).toBe("补充风险评估");
+      expect(options.description).toBe("复述已完成调研中的发布风险，并给出缓解建议。");
+      expect(options.ownerMemberId).toBe("reviewer");
+      expect(options.blockedBy).toEqual(["task-1", "task-2"]);
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      return "已追加团队任务 task-3 | pending | 负责人 reviewer";
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "create-task",
+        runId: " team-run-1 ",
+        title: " 补充风险评估 ",
+        description: " 复述已完成调研中的发布风险，并给出缓解建议。 ",
+        ownerMemberId: " reviewer ",
+        blockedBy: [" task-1 ", "", "task-2", "task-1"],
+      }),
+      context: makeContext({ manageBackgroundSubAgent, signal: new AbortController().signal }),
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("task-3");
+    expect(manageBackgroundSubAgent).toHaveBeenCalledOnce();
+  });
+
+  it("create-task 缺少必填参数时拒绝且不透传", async () => {
+    const manageBackgroundSubAgent = vi.fn();
+    const result = await runSubAgent({
+      args: JSON.stringify({ action: "create-task", runId: "team-run-1", title: "补充风险评估", description: "  " }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("create-task 需要 runId、title、description 和 ownerMemberId");
+    expect(manageBackgroundSubAgent).not.toHaveBeenCalled();
+  });
+
+  it("create-task 上层校验失败时降级为失败结果", async () => {
+    const manageBackgroundSubAgent = vi.fn(async () => {
+      throw new Error("找不到当前会话拥有的团队运行 runId");
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "create-task",
+        runId: "team-run-1",
+        title: "补充风险评估",
+        description: "输出风险清单。",
+        ownerMemberId: "reviewer",
+      }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.outputText).toContain("追加团队任务失败：找不到当前会话拥有的团队运行 runId");
+  });
+
   it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
     const startBackgroundSubAgent = vi.fn(async (
       options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],
