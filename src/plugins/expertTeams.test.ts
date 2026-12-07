@@ -252,4 +252,59 @@ describe("expertTeamRegistry", () => {
       claimedBy: team.members[0].id,
     })).toThrow("不能更新任务");
   });
+
+  it("reassigns unfinished tasks to a new active member and records the reason", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充供应链复核",
+      description: "检查新增依赖许可证与已知漏洞。",
+      ownerMemberId: team.members[0].id,
+    });
+    const started = expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[0].id,
+    });
+
+    const reassigned = expertTeamRegistry.reassignTask(run.id, started.id, {
+      ownerMemberId: team.members[1].id,
+      reason: "原成员上下文不足",
+    });
+    expect(reassigned.ownerMemberId).toBe("security");
+    expect(reassigned.status).toBe("pending");
+    expect(reassigned.claimedBy).toBeUndefined();
+    expect(reassigned.revision).toBe(started.revision + 1);
+    expect(projectTeamMessages(expertTeamRegistry.listRuns(team.id)[0].events))
+      .toContainEqual(expect.objectContaining({
+        fromMemberId: "lead",
+        toMemberId: "security",
+        content: expect.stringContaining("任务「补充供应链复核」已重派"),
+      }));
+
+    expect(() => expertTeamRegistry.reassignTask(run.id, started.id, { ownerMemberId: team.members[1].id }))
+      .toThrow("任务已分配给该负责人");
+    expect(() => expertTeamRegistry.reassignTask(run.id, started.id, { ownerMemberId: "missing" }))
+      .toThrow("不属于当前团队");
+
+    expertTeamRegistry.updateTaskStatus(run.id, started.id, {
+      status: "completed",
+      claimedBy: team.members[1].id,
+      report: "复核完成。",
+    });
+    expect(() => expertTeamRegistry.reassignTask(run.id, started.id, { ownerMemberId: team.members[0].id }))
+      .toThrow("已完成任务不能重派");
+  });
+
+  it("rejects task reassignment after the run finishes", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充供应链复核",
+      description: "检查新增依赖许可证与已知漏洞。",
+      ownerMemberId: team.members[0].id,
+    });
+    expertTeamRegistry.finishRun(run.id, "failed");
+    expect(() => expertTeamRegistry.reassignTask(run.id, task.id, { ownerMemberId: team.members[1].id }))
+      .toThrow("不能重派任务");
+  });
 });

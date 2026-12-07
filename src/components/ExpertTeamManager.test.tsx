@@ -114,6 +114,68 @@ describe("ExpertTeamManager task board", () => {
     expect(screen.getByRole("alert").textContent).toContain("团队任务已达上限");
   });
 
+  it("把进行中的任务重派给其他成员", () => {
+    const team = makeTeam();
+    const run = expertTeamRegistry.startRun({
+      id: "team-run-reassign",
+      teamId: team.id,
+      sessionId: "chat-task-ui",
+      status: "provisioning",
+      events: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expertTeamRegistry.setRunStatus(run.id, "running");
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充安全复核",
+      description: "核对新增依赖和权限变更。",
+      ownerMemberId: "reviewer",
+    });
+    expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: "reviewer",
+    });
+    render(<ExpertTeamManager initialTeam={team} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "重派" }));
+    fireEvent.change(screen.getByLabelText("重派负责人"), { target: { value: "writer" } });
+    fireEvent.change(screen.getByLabelText("重派原因"), { target: { value: "复核上下文不足" } });
+    fireEvent.click(screen.getByRole("button", { name: "重派" }));
+
+    const current = expertTeamRegistry.listRuns(team.id).find((entry) => entry.id === run.id);
+    const taskUpdates = current?.events.filter((event) => event.type === "task_updated") ?? [];
+    const projected = taskUpdates[taskUpdates.length - 1];
+    expect(projected && projected.type === "task_updated" ? projected.task.ownerMemberId : null).toBe("writer");
+    expect(screen.getByText(/任务已重派给 writer/)).toBeTruthy();
+  });
+
+  it("已完成任务不提供重派入口", () => {
+    const team = makeTeam();
+    const run = expertTeamRegistry.startRun({
+      id: "team-run-completed",
+      teamId: team.id,
+      sessionId: "chat-task-ui",
+      status: "provisioning",
+      events: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expertTeamRegistry.setRunStatus(run.id, "running");
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "补充安全复核",
+      description: "核对新增依赖和权限变更。",
+      ownerMemberId: "reviewer",
+    });
+    expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "completed",
+      claimedBy: "reviewer",
+      report: "复核完成。",
+    });
+    render(<ExpertTeamManager initialTeam={team} onClose={vi.fn()} />);
+
+    expect(screen.queryByRole("button", { name: "重派" })).toBeNull();
+  });
+
   it("已结束运行不提供追加入口", () => {
     const team = makeTeam();
     const run = expertTeamRegistry.startRun({

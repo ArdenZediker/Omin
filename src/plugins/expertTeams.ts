@@ -299,6 +299,62 @@ export const expertTeamRegistry = {
     return latest;
   },
 
+  /** Control-plane reassignment: the current task is reset for a new owner, but
+   * terminal outcomes are never reopened silently. */
+  reassignTask(
+    runId: string,
+    taskId: string,
+    input: {
+      ownerMemberId: string;
+      reason?: string;
+    },
+  ): ExpertTeamTask {
+    const ownerMemberId = input.ownerMemberId.trim();
+    const reason = input.reason?.trim() ?? "";
+    if (!ownerMemberId) throw new Error("重派任务需要明确新负责人");
+    const store = readStore();
+    const run = store.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error(`团队运行不存在：${runId}`);
+    if (run.status !== "running") throw new Error("团队运行已经结束，不能重派任务");
+    const team = store.teams.find((entry) => entry.id === run.teamId);
+    if (!team?.members.some((member) => member.id === ownerMemberId)) {
+      throw new Error(`重派负责人不属于当前团队：${ownerMemberId}`);
+    }
+    const current = projectTeamTasks(run.events).find((entry) => entry.id === taskId);
+    if (!current) throw new Error(`团队任务不存在：${taskId}`);
+    if (current.status === "completed") throw new Error("已完成任务不能重派");
+    if (current.ownerMemberId === ownerMemberId) throw new Error("任务已分配给该负责人");
+    const updated: ExpertTeamTask = {
+      ...current,
+      ownerMemberId,
+      status: "pending",
+      claimedBy: undefined,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+    };
+    expertTeamRegistry.appendEvent(runId, {
+      type: "task_updated",
+      expectedRevision: current.revision,
+      task: updated,
+    });
+    if (reason) {
+      expertTeamRegistry.appendEvent(runId, {
+        type: "message_sent",
+        message: {
+          id: `${runId}-${taskId}-reassign-${Date.now()}`,
+          fromMemberId: "lead",
+          toMemberId: ownerMemberId,
+          content: `任务「${current.title}」已重派：${reason}`,
+          createdAt: Date.now(),
+        },
+      });
+    }
+    const latestRun = readStore().runs.find((entry) => entry.id === runId);
+    const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
+    if (!latest) throw new Error("任务重派后无法从事件投影读取");
+    return latest;
+  },
+
   startRun(run: ExpertTeamRun): ExpertTeamRun {
     const store = readStore();
     if (!store.teams.some((team) => team.id === run.teamId)) throw new Error("找不到对应的专家团");

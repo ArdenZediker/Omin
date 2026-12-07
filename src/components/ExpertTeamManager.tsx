@@ -70,6 +70,9 @@ export default function ExpertTeamManager({
   const [taskDescription, setTaskDescription] = useState("");
   const [taskOwnerMemberId, setTaskOwnerMemberId] = useState("");
   const [taskBlockedBy, setTaskBlockedBy] = useState<string[]>([]);
+  const [reassignTaskId, setReassignTaskId] = useState("");
+  const [reassignOwnerMemberId, setReassignOwnerMemberId] = useState("");
+  const [reassignReason, setReassignReason] = useState("");
   const teamRuns = useMemo(
     () => draft ? expertTeamRegistry.listRuns(draft.id).sort((left, right) => right.updatedAt - left.updatedAt) : [],
     [draft?.id, runVersion],
@@ -156,6 +159,29 @@ export default function ExpertTeamManager({
     setTaskDescription("");
     setTaskOwnerMemberId("");
     setTaskBlockedBy([]);
+  };
+  const openReassignForm = (task: { id: string; ownerMemberId: string | null }) => {
+    setReassignTaskId(task.id);
+    setReassignOwnerMemberId("");
+    setReassignReason("");
+    setError("");
+  };
+  const closeReassignForm = () => {
+    setReassignTaskId("");
+    setReassignOwnerMemberId("");
+    setReassignReason("");
+  };
+  const reassignTask = (runId: string, taskId: string) => {
+    try {
+      const task = expertTeamRegistry.reassignTask(runId, taskId, {
+        ownerMemberId: reassignOwnerMemberId,
+        reason: reassignReason,
+      });
+      closeReassignForm();
+      setError(`任务已重派给 ${task.ownerMemberId}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
   const createTask = (runId: string) => {
     if (!draft) return;
@@ -378,11 +404,53 @@ export default function ExpertTeamManager({
                               )}
                               {tasks.length > 0 ? tasks.map((task) => (
                                 <div className="expert-team-manager__run-task" key={task.id}>
-                                  <span>{task.title}</span>
-                                  <small>
-                                    {task.claimedBy && `已认领 · ${task.claimedBy} · `}
-                                    {task.status === "completed" ? "已完成" : task.status === "in_progress" ? "进行中" : task.status === "blocked" ? "受阻" : "待处理"}
-                                  </small>
+                                  <div className="expert-team-manager__run-task-main">
+                                    <span>{task.title}</span>
+                                    <small>
+                                      {task.claimedBy && `已认领 · ${task.claimedBy} · `}
+                                      {task.status === "completed" ? "已完成" : task.status === "in_progress" ? "进行中" : task.status === "blocked" ? "受阻" : "待处理"}
+                                    </small>
+                                  </div>
+                                  {run.status === "running" && task.status !== "completed" && task.id !== reassignTaskId && (
+                                    <button
+                                      type="button"
+                                      className="expert-team-manager__inline-action"
+                                      onClick={() => openReassignForm(task)}
+                                    >
+                                      重派
+                                    </button>
+                                  )}
+                                  {run.status === "running" && task.id === reassignTaskId && (
+                                    <form
+                                      className="expert-team-manager__reassign-form"
+                                      aria-label="重派团队任务"
+                                      onSubmit={(event) => {
+                                        event.preventDefault();
+                                        reassignTask(run.id, task.id);
+                                      }}
+                                    >
+                                      <select
+                                        aria-label="重派负责人"
+                                        value={reassignOwnerMemberId}
+                                        onChange={(event) => setReassignOwnerMemberId(event.target.value)}
+                                      >
+                                        <option value="">选择新负责人</option>
+                                        {draft.members.filter((member) => member.id !== task.ownerMemberId).map((member) => (
+                                          <option key={member.id} value={member.id}>{member.name || member.id}</option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        aria-label="重派原因"
+                                        value={reassignReason}
+                                        onChange={(event) => setReassignReason(event.target.value)}
+                                        placeholder="重派原因（可选）"
+                                      />
+                                      <div className="expert-team-manager__task-form-actions">
+                                        <button type="button" onClick={closeReassignForm}>取消</button>
+                                        <button type="submit" disabled={!reassignOwnerMemberId}>重派</button>
+                                      </div>
+                                    </form>
+                                  )}
                                 </div>
                               )) : <p className="expert-team-manager__empty">运行未生成任务状态。</p>}
                             </div>

@@ -2509,17 +2509,40 @@
 }
 
 .expert-team-manager__run-task {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
   gap: 10px;
   padding: 6px 8px;
   background: var(--omni-soft-bg);
   font-size: 11px;
 }
 
+.expert-team-manager__run-task-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .expert-team-manager__run-task small {
   flex: none;
   color: var(--omni-app-muted);
+}
+
+.expert-team-manager__reassign-form {
+  display: grid;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--omni-border);
+}
+
+.expert-team-manager__reassign-form select,
+.expert-team-manager__reassign-form input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--omni-border);
+  background: var(--omni-bg);
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 11px;
 }
 
 .expert-team-manager__task-form {
