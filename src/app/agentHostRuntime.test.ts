@@ -708,7 +708,7 @@ describe("runAgentHostTurn", () => {
       },
     }));
 
-    const result = await runAgentHostTurn({
+    const resultPromise = runAgentHostTurn({
       omniSessionId: "omni-session",
       cwd: "D:/workspace",
       history: [],
@@ -722,6 +722,8 @@ describe("runAgentHostTurn", () => {
       executeClientToolCall: clientCall,
     });
 
+    await vi.waitFor(() => expect(clientCall).toHaveBeenCalled());
+    const result = await resultPromise;
     expect(mocks.configureAgentSessionTools).toHaveBeenCalledWith(
       "host-new",
       [expect.objectContaining({ name: "todo_write" })],
@@ -743,6 +745,9 @@ describe("runAgentHostTurn", () => {
         },
       },
     );
+    expect(mocks.acknowledgeAgentHostClientToolCall).toHaveBeenCalledWith("client-call-1");
+    expect(clientCall).toHaveBeenCalledOnce();
+    expect(mocks.readAgentHostClientToolDeliveries).toHaveBeenCalledWith("host-new");
     expect(result).toMatchObject({
       content: "done",
       toolCallResults: [{
@@ -762,6 +767,61 @@ describe("runAgentHostTurn", () => {
         turn: 1,
         completedSeq: 4,
       },
+    });
+  });
+
+  it("recovers an unclaimed delivery once and never executes it twice", async () => {
+    let clientToolListener: ((call: unknown) => void) | undefined;
+    let eventListener: ((message: unknown) => void) | undefined;
+    const clientCall = vi.fn(async () => {
+      eventListener?.({ kind: "event", event: {
+        seq: 1, sessionId: "host-reconnect", at: 1, type: "tool/result",
+        payload: {
+          turn: 1, step: 1, callId: "client-call-recovery", name: "todo_write",
+          isError: false,
+          message: { id: "tool-result", role: "tool", createdAt: 1,
+            content: [{ type: "text", text: "recovered" }] },
+        },
+      } });
+      eventListener?.({ kind: "event", event: {
+        seq: 2, sessionId: "host-reconnect", at: 2, type: "turn/completed",
+        payload: { turn: 1, reason: { kind: "completed" } },
+      } });
+      return "recovered";
+    });
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.subscribeAgentHostClientToolCalls.mockImplementation(async (listener) => {
+      clientToolListener = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockResolvedValue("prompt-recovery");
+    mocks.readAgentHostClientToolDeliveries.mockResolvedValue([
+      {
+        kind: "native-tool-call", id: "client-call-recovery", tool: "todo_write",
+        arguments: "{}", sessionId: "host-reconnect", turn: 1, step: 1,
+      },
+    ]);
+    mocks.readSqliteBackedJson.mockReturnValue({ "omni-recovery": { hostSessionId: "host-reconnect" } });
+
+    const result = await runAgentHostTurn({
+      omniSessionId: "omni-recovery", cwd: "D:/workspace", history: [],
+      prompt: "resume", modelId: "mock-model",
+      tools: [{ name: "todo_write", description: "Write todos", parameters: {} }],
+      executeClientToolCall: clientCall,
+    });
+
+    expect(clientCall).toHaveBeenCalledExactlyOnceWith({
+      id: "client-call-recovery", name: "todo_write", arguments: "{}",
+    }, { signal: expect.any(AbortSignal) });
+    expect(mocks.acknowledgeAgentHostClientToolCall).toHaveBeenCalledExactlyOnceWith(
+      "client-call-recovery",
+    );
+    expect(clientToolListener).toBeTypeOf("function");
+    expect(result.toolCallResults?.[0]).toMatchObject({
+      id: "client-call-recovery", result: "recovered",
     });
   });
 
