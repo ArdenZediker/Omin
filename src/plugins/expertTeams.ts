@@ -263,9 +263,6 @@ export const expertTeamRegistry = {
     if (input.status !== "in_progress" && !input.report?.trim()) {
       throw new Error("结束任务需要明确结果或失败说明");
     }
-    if (current.claimedBy && current.claimedBy !== input.claimedBy) {
-      throw new Error("任务已被其他成员认领，请刷新任务板后重试");
-    }
     if (current.status === "in_progress" && input.status === "in_progress") {
       return current;
     }

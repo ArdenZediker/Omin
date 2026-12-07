@@ -229,10 +229,6 @@ describe("expertTeamRegistry", () => {
       status: "completed",
       claimedBy: team.members[1].id,
     })).toThrow("明确结果或失败说明");
-    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
-      status: "in_progress",
-      claimedBy: team.members[0].id,
-    })).toThrow("已被其他成员认领");
 
     const completed = expertTeamRegistry.updateTaskStatus(run.id, task.id, {
       status: "completed",
