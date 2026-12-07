@@ -1,5 +1,5 @@
 import type { ExpertTeam, ExpertTeamRun, ExpertTeamWorkflowPhase } from "../plugins/expertTeams";
-import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamTasks } from "../plugins/expertTeams";
+import { expertTeamRegistry, EXPERT_TEAM_TASK_VERSION_CONFLICT, getTeamWorkflowDispatchCount, projectTeamTasks } from "../plugins/expertTeams";
 
 export type TeamMemberResult = {
   memberId: string;
@@ -158,6 +158,7 @@ export async function runExpertTeamRound(options: {
           }
         } catch (error) {
           if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+          if (error instanceof Error && error.message === EXPERT_TEAM_TASK_VERSION_CONFLICT) throw error;
           phaseStatus.set(phase.id, "failed");
           for (const record of phaseTasks) updateTask(run.id, record, "blocked");
         }
@@ -208,24 +209,38 @@ function getWorkflowAncestors(phaseId: string, phases: readonly ExpertTeamWorkfl
 }
 
 function updateTask(runId: string, task: { id: string }, status: "in_progress" | "completed" | "blocked") {
-  const current = projectTeamTasks(expertTeamRegistry.listRuns().find((entry) => entry.id === runId)?.events ?? []).find((entry) => entry.id === task.id);
-  if (!current || current.status === status) return;
-  expertTeamRegistry.appendEvent(runId, {
-    type: "task_updated",
-    expectedRevision: current.revision,
-    task: { ...current, status, revision: current.revision + 1, updatedAt: Date.now() },
-  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = projectTeamTasks(expertTeamRegistry.listRuns().find((entry) => entry.id === runId)?.events ?? []).find((entry) => entry.id === task.id);
+    if (!current || current.status === status) return;
+    try {
+      expertTeamRegistry.appendEvent(runId, {
+        type: "task_updated",
+        expectedRevision: current.revision,
+        task: { ...current, status, revision: current.revision + 1, updatedAt: Date.now() },
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== EXPERT_TEAM_TASK_VERSION_CONFLICT || attempt === 2) throw error;
+    }
+  }
 }
 
 function claimTask(runId: string, taskId: string, claimedBy: string) {
-  const current = projectTeamTasks(expertTeamRegistry.listRuns().find((entry) => entry.id === runId)?.events ?? [])
-    .find((entry) => entry.id === taskId);
-  if (!current || current.claimedBy === claimedBy) return;
-  expertTeamRegistry.appendEvent(runId, {
-    type: "task_updated",
-    expectedRevision: current.revision,
-    task: { ...current, claimedBy, revision: current.revision + 1, updatedAt: Date.now() },
-  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = projectTeamTasks(expertTeamRegistry.listRuns().find((entry) => entry.id === runId)?.events ?? [])
+      .find((entry) => entry.id === taskId);
+    if (!current || current.claimedBy === claimedBy) return;
+    try {
+      expertTeamRegistry.appendEvent(runId, {
+        type: "task_updated",
+        expectedRevision: current.revision,
+        task: { ...current, claimedBy, revision: current.revision + 1, updatedAt: Date.now() },
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== EXPERT_TEAM_TASK_VERSION_CONFLICT || attempt === 2) throw error;
+    }
+  }
 }
 
 export function formatExpertTeamReports(team: ExpertTeam, reports: readonly TeamMemberResult[]): string {

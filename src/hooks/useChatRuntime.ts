@@ -2771,30 +2771,38 @@ export function useChatRuntime({
                 ? { ...teamSubAgentContext.project, boundExpertIds: [...new Set([...(teamSubAgentContext.project.boundExpertIds ?? []), ...memberExpertIds])] }
                 : teamSubAgentContext.project,
             };
-            const result = await runExpertTeamRound({
-              team: activeExpertTeam,
-              sessionId: sessionId ?? "draft-session",
-              task,
-              memberIds,
-              workflowId,
-              signal: abortController.signal,
-              runMembers: (memberTasks) => runExpertTeamMembers({
-                tasks: memberTasks.map((memberTask) => {
-                  const member = selectedMembers.find((entry) => entry.id === memberTask.memberId);
-                  if (!member) throw new Error(`协作阶段引用了未授权成员：${memberTask.memberId}`);
-                  const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
-                  return {
-                  memberId: member.id,
-                  memberName: capability,
-                  role: member.role,
-                  expertId: member.expertId,
-                  task: memberTask.task,
-                  tier: "capable" as const,
-                  };
+            let result: Awaited<ReturnType<typeof runExpertTeamRound>>;
+            try {
+              result = await runExpertTeamRound({
+                team: activeExpertTeam,
+                sessionId: sessionId ?? "draft-session",
+                task,
+                memberIds,
+                workflowId,
+                signal: abortController.signal,
+                runMembers: (memberTasks) => runExpertTeamMembers({
+                  tasks: memberTasks.map((memberTask) => {
+                    const member = selectedMembers.find((entry) => entry.id === memberTask.memberId);
+                    if (!member) throw new Error(`协作阶段引用了未授权成员：${memberTask.memberId}`);
+                    const capability = getExpertCapabilityLabel(pluginRegistry.getManifest(member.expertId), member.name);
+                    return {
+                      memberId: member.id,
+                      memberName: capability,
+                      role: member.role,
+                      expertId: member.expertId,
+                      task: memberTask.task,
+                      tier: "capable" as const,
+                    };
+                  }),
+                  context: teamContext,
                 }),
-                context: teamContext,
-              }),
-            });
+              });
+            } catch (error) {
+              if (error instanceof Error && error.message === "团队任务版本冲突，请刷新后重试") {
+                return { status: "failed", outputText: "专家团任务并发写入冲突，请重试或刷新任务板后继续。" };
+              }
+              throw error;
+            }
             return {
               status: result.run.status === "completed" ? "completed" : "failed",
               outputText: formatExpertTeamReports(activeExpertTeam, result.reports),

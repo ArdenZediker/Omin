@@ -689,6 +689,42 @@ export async function runSubAgent(options: {
       };
       const settledMemberIds = new Set<string>();
       const pendingMemberCount = selectedMembers.length;
+      const latestMemberTask = (_memberId: string, fallback: ExpertTeamTask): ExpertTeamTask | null => {
+        const current = teamRunStarted
+          ? projectTeamTasks(expertTeamRegistry.listRuns(team.id).find((run) => run.id === teamRunId)?.events ?? [])
+              .find((task) => task.id === fallback.id)
+          : null;
+        return current ?? null;
+      };
+      const settleMemberTask = (memberId: string, fallback: ExpertTeamTask, completed: boolean, detail: string) => {
+        if (!teamRunStarted) return;
+        const current = latestMemberTask(memberId, fallback);
+        if (!current || current.status === "completed" || current.status === "blocked") return;
+        try {
+          expertTeamRegistry.appendEvent(teamRunId, {
+            type: "task_updated",
+            expectedRevision: current.revision,
+            task: {
+              ...current,
+              status: completed ? "completed" : "blocked",
+              revision: current.revision + 1,
+              updatedAt: Date.now(),
+            },
+          });
+          expertTeamRegistry.appendEvent(teamRunId, {
+            type: "message_sent",
+            message: {
+              id: `${teamRunId}-${memberId}-report-${Date.now()}`,
+              fromMemberId: memberId,
+              toMemberId: "lead",
+              content: detail,
+              createdAt: Date.now(),
+            },
+          });
+        } catch {
+          // Preserve the member outcome even if the UI ledger races recovery.
+        }
+      };
       try {
         expertTeamRegistry.startRun(teamRun);
         teamRunStarted = true;
@@ -797,28 +833,14 @@ export async function runSubAgent(options: {
                   : `${summarizeTask(memberTask)} · ${result.error ?? "任务未完成"}`,
               );
               try {
-                expertTeamRegistry.appendEvent(teamRunId, {
-                  type: "task_updated",
-                  expectedRevision: 1,
-                  task: {
-                    ...backgroundTask,
-                    status: result.status === "completed" ? "completed" : "blocked",
-                    revision: 2,
-                    updatedAt: Date.now(),
-                  },
-                });
-                expertTeamRegistry.appendEvent(teamRunId, {
-                  type: "message_sent",
-                  message: {
-                    id: `${teamRunId}-${member.id}-report-${Date.now()}`,
-                    fromMemberId: member.id,
-                    toMemberId: "lead",
-                    content: result.status === "completed"
-                      ? (result.report ?? "").trim() || "成员已完成，但没有返回报告内容。"
-                      : `成员未完成：${result.error ?? "任务未完成"}`,
-                    createdAt: Date.now(),
-                  },
-                });
+                settleMemberTask(
+                  member.id,
+                  backgroundTask,
+                  result.status === "completed",
+                  result.status === "completed"
+                    ? (result.report ?? "").trim() || "成员已完成，但没有返回报告内容。"
+                    : `成员未完成：${result.error ?? "任务未完成"}`,
+                );
               } catch {
                 // Preserve the member outcome even if the UI ledger races recovery.
               }
@@ -833,11 +855,7 @@ export async function runSubAgent(options: {
           if (settledMemberIds.has(runId)) continue;
           settledMemberIds.add(runId);
           try {
-            if (teamRunStarted) expertTeamRegistry.appendEvent(teamRunId, {
-              type: "task_updated",
-              expectedRevision: 1,
-              task: { ...backgroundTask, status: "blocked", revision: 2, updatedAt: Date.now() },
-            });
+            if (teamRunStarted) settleMemberTask(member.id, backgroundTask, false, `成员启动失败：${error instanceof Error ? error.message : String(error)}`);
           } catch {
             // Preserve dispatch outcome handling if a ledger update races recovery.
           }

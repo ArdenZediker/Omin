@@ -90,6 +90,9 @@ const listeners = new Set<() => void>();
 let version = 0;
 let teamSnapshotSignature = "";
 let teamSnapshot: readonly ExpertTeam[] = [];
+const MAX_TASK_WRITE_RETRIES = 3;
+
+export const EXPERT_TEAM_TASK_VERSION_CONFLICT = "团队任务版本冲突，请刷新后重试";
 
 function readStore(): ExpertTeamStore {
   const value = readSqliteBackedJson<Partial<ExpertTeamStore>>(EXPERT_TEAMS_STORAGE_KEY, {});
@@ -104,6 +107,25 @@ function writeStore(store: ExpertTeamStore): void {
   teamSnapshotSignature = "";
   version += 1;
   listeners.forEach((listener) => listener());
+}
+
+/** Task event writes are optimistic CAS writes. A conflicting writer changes
+ * the whole store between read and append, so high-level task operations must
+ * re-read the latest projection and try again instead of failing the run. */
+function withTaskWriteRetry<T>(operation: () => T): T {
+  let lastConflict: unknown;
+  for (let attempt = 0; attempt < MAX_TASK_WRITE_RETRIES; attempt += 1) {
+    try {
+      return operation();
+    } catch (error) {
+      if (error instanceof Error && error.message === EXPERT_TEAM_TASK_VERSION_CONFLICT) {
+        lastConflict = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastConflict ?? new Error(EXPERT_TEAM_TASK_VERSION_CONFLICT);
 }
 
 export const expertTeamRegistry = {
@@ -198,40 +220,43 @@ export const expertTeamRegistry = {
     const title = input.title.trim();
     const description = input.description.trim();
     if (!title || !description) throw new Error("动态任务需要标题和明确任务说明");
-    const store = readStore();
-    const run = store.runs.find((entry) => entry.id === runId);
-    if (!run) throw new Error(`团队运行不存在：${runId}`);
-    if (run.status !== "running") throw new Error("团队运行已经结束，不能追加任务");
-    const team = store.teams.find((entry) => entry.id === run.teamId);
-    if (!team?.members.some((member) => member.id === input.ownerMemberId)) {
-      throw new Error(`动态任务负责人不属于当前团队：${input.ownerMemberId}`);
-    }
-    const tasks = projectTeamTasks(run.events);
-    if (tasks.length >= MAX_EXPERT_TEAM_RUN_TASKS) {
-      throw new Error(`团队任务已达上限：${MAX_EXPERT_TEAM_RUN_TASKS}`);
-    }
-    const taskIds = new Set(tasks.map((task) => task.id));
-    const blockedBy = [...new Set(input.blockedBy ?? [])];
-    for (const dependencyId of blockedBy) {
-      if (!taskIds.has(dependencyId)) {
-        throw new Error(`动态任务依赖了不存在的任务：${dependencyId}`);
+    const task = withTaskWriteRetry(() => {
+      const store = readStore();
+      const run = store.runs.find((entry) => entry.id === runId);
+      if (!run) throw new Error(`团队运行不存在：${runId}`);
+      if (run.status !== "running") throw new Error("团队运行已经结束，不能追加任务");
+      const team = store.teams.find((entry) => entry.id === run.teamId);
+      if (!team?.members.some((member) => member.id === input.ownerMemberId)) {
+        throw new Error(`动态任务负责人不属于当前团队：${input.ownerMemberId}`);
       }
-    }
-    const now = Date.now();
-    const task: ExpertTeamTask = {
-      id: `${runId}-dynamic-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      title,
-      description,
-      ownerMemberId: input.ownerMemberId,
-      blockedBy,
-      status: "pending",
-      revision: 1,
-      updatedAt: now,
-    };
-    assertTaskDependencyGraph([...tasks, task]);
-    run.events.push({ type: "task_created", task });
-    run.updatedAt = now;
-    writeStore(store);
+      const tasks = projectTeamTasks(run.events);
+      if (tasks.length >= MAX_EXPERT_TEAM_RUN_TASKS) {
+        throw new Error(`团队任务已达上限：${MAX_EXPERT_TEAM_RUN_TASKS}`);
+      }
+      const taskIds = new Set(tasks.map((task) => task.id));
+      const blockedBy = [...new Set(input.blockedBy ?? [])];
+      for (const dependencyId of blockedBy) {
+        if (!taskIds.has(dependencyId)) {
+          throw new Error(`动态任务依赖了不存在的任务：${dependencyId}`);
+        }
+      }
+      const now = Date.now();
+      const created: ExpertTeamTask = {
+        id: `${runId}-dynamic-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        title,
+        description,
+        ownerMemberId: input.ownerMemberId,
+        blockedBy,
+        status: "pending",
+        revision: 1,
+        updatedAt: now,
+      };
+      assertTaskDependencyGraph([...tasks, created]);
+      run.events.push({ type: "task_created", task: created });
+      run.updatedAt = now;
+      writeStore(store);
+      return created;
+    });
     return task;
   },
 
@@ -246,57 +271,58 @@ export const expertTeamRegistry = {
       report?: string;
     },
   ): ExpertTeamTask {
-    const store = readStore();
-    const run = store.runs.find((entry) => entry.id === runId);
-    if (!run) throw new Error(`团队运行不存在：${runId}`);
-    if (run.status !== "running") throw new Error("团队运行已经结束，不能更新任务");
-    const team = store.teams.find((entry) => entry.id === run.teamId);
-    if (!team?.members.some((member) => member.id === input.claimedBy)) {
-      throw new Error(`团队成员无效：${input.claimedBy}`);
-    }
-    const tasks = projectTeamTasks(run.events);
-    const current = tasks.find((entry) => entry.id === taskId);
-    if (!current) throw new Error(`团队任务不存在：${taskId}`);
-    if (current.ownerMemberId !== input.claimedBy) {
-      throw new Error(`只能更新分配给自己的任务：${taskId}`);
-    }
-    if (input.status !== "in_progress" && !input.report?.trim()) {
-      throw new Error("结束任务需要明确结果或失败说明");
-    }
-    if (current.status === "in_progress" && input.status === "in_progress") {
-      return current;
-    }
-    if (current.status === "completed" || current.status === "blocked") {
-      throw new Error("任务已经结束，不能再次更新");
-    }
-    const updated: ExpertTeamTask = {
-      ...current,
-      status: input.status,
-      claimedBy: input.claimedBy,
-      revision: current.revision + 1,
-      updatedAt: Date.now(),
-    };
-    expertTeamRegistry.appendEvent(runId, {
-      type: "task_updated",
-      expectedRevision: current.revision,
-      task: updated,
-    });
-    if (input.status !== "in_progress" && input.report?.trim()) {
+    return withTaskWriteRetry(() => {
+      const store = readStore();
+      const run = store.runs.find((entry) => entry.id === runId);
+      if (!run) throw new Error(`团队运行不存在：${runId}`);
+      if (run.status !== "running") throw new Error("团队运行已经结束，不能更新任务");
+      const team = store.teams.find((entry) => entry.id === run.teamId);
+      if (!team?.members.some((member) => member.id === input.claimedBy)) {
+        throw new Error(`团队成员无效：${input.claimedBy}`);
+      }
+      const tasks = projectTeamTasks(run.events);
+      const current = tasks.find((entry) => entry.id === taskId);
+      if (!current) throw new Error(`团队任务不存在：${taskId}`);
+      if (current.ownerMemberId !== input.claimedBy) {
+        throw new Error(`只能更新分配给自己的任务：${taskId}`);
+      }
+      if (input.status !== "in_progress" && !input.report?.trim()) {
+        throw new Error("结束任务需要明确结果或失败说明");
+      }
+      if (current.status === "in_progress" && input.status === "in_progress") {
+        return current;
+      }
+      if (current.status === "completed" || current.status === "blocked") {
+        throw new Error("任务已经结束，不能再次更新");
+      }
       expertTeamRegistry.appendEvent(runId, {
-        type: "message_sent",
-        message: {
-          id: `${runId}-${taskId}-update-${Date.now()}`,
-          fromMemberId: input.claimedBy,
-          toMemberId: "lead",
-          content: input.report.trim(),
-          createdAt: Date.now(),
+        type: "task_updated",
+        expectedRevision: current.revision,
+        task: {
+          ...current,
+          status: input.status,
+          claimedBy: input.claimedBy,
+          revision: current.revision + 1,
+          updatedAt: Date.now(),
         },
       });
-    }
-    const latestRun = readStore().runs.find((entry) => entry.id === runId);
-    const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
-    if (!latest) throw new Error("任务更新后无法从事件投影读取");
-    return latest;
+      if (input.status !== "in_progress" && input.report?.trim()) {
+        expertTeamRegistry.appendEvent(runId, {
+          type: "message_sent",
+          message: {
+            id: `${runId}-${taskId}-update-${Date.now()}`,
+            fromMemberId: input.claimedBy,
+            toMemberId: "lead",
+            content: input.report.trim(),
+            createdAt: Date.now(),
+          },
+        });
+      }
+      const latestRun = readStore().runs.find((entry) => entry.id === runId);
+      const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
+      if (!latest) throw new Error("任务更新后无法从事件投影读取");
+      return latest;
+    });
   },
 
   /** Control-plane reassignment: the current task is reset for a new owner, but
@@ -312,47 +338,49 @@ export const expertTeamRegistry = {
     const ownerMemberId = input.ownerMemberId.trim();
     const reason = input.reason?.trim() ?? "";
     if (!ownerMemberId) throw new Error("重派任务需要明确新负责人");
-    const store = readStore();
-    const run = store.runs.find((entry) => entry.id === runId);
-    if (!run) throw new Error(`团队运行不存在：${runId}`);
-    if (run.status !== "running") throw new Error("团队运行已经结束，不能重派任务");
-    const team = store.teams.find((entry) => entry.id === run.teamId);
-    if (!team?.members.some((member) => member.id === ownerMemberId)) {
-      throw new Error(`重派负责人不属于当前团队：${ownerMemberId}`);
-    }
-    const current = projectTeamTasks(run.events).find((entry) => entry.id === taskId);
-    if (!current) throw new Error(`团队任务不存在：${taskId}`);
-    if (current.status === "completed") throw new Error("已完成任务不能重派");
-    if (current.ownerMemberId === ownerMemberId) throw new Error("任务已分配给该负责人");
-    const updated: ExpertTeamTask = {
-      ...current,
-      ownerMemberId,
-      status: "pending",
-      claimedBy: undefined,
-      revision: current.revision + 1,
-      updatedAt: Date.now(),
-    };
-    expertTeamRegistry.appendEvent(runId, {
-      type: "task_updated",
-      expectedRevision: current.revision,
-      task: updated,
-    });
-    if (reason) {
+    return withTaskWriteRetry(() => {
+      const store = readStore();
+      const run = store.runs.find((entry) => entry.id === runId);
+      if (!run) throw new Error(`团队运行不存在：${runId}`);
+      if (run.status !== "running") throw new Error("团队运行已经结束，不能重派任务");
+      const team = store.teams.find((entry) => entry.id === run.teamId);
+      if (!team?.members.some((member) => member.id === ownerMemberId)) {
+        throw new Error(`重派负责人不属于当前团队：${ownerMemberId}`);
+      }
+      const current = projectTeamTasks(run.events).find((entry) => entry.id === taskId);
+      if (!current) throw new Error(`团队任务不存在：${taskId}`);
+      if (current.status === "completed") throw new Error("已完成任务不能重派");
+      if (current.ownerMemberId === ownerMemberId) throw new Error("任务已分配给该负责人");
+      const updated: ExpertTeamTask = {
+        ...current,
+        ownerMemberId,
+        status: "pending",
+        claimedBy: undefined,
+        revision: current.revision + 1,
+        updatedAt: Date.now(),
+      };
       expertTeamRegistry.appendEvent(runId, {
-        type: "message_sent",
-        message: {
-          id: `${runId}-${taskId}-reassign-${Date.now()}`,
-          fromMemberId: "lead",
-          toMemberId: ownerMemberId,
-          content: `任务「${current.title}」已重派：${reason}`,
-          createdAt: Date.now(),
-        },
+        type: "task_updated",
+        expectedRevision: current.revision,
+        task: updated,
       });
-    }
-    const latestRun = readStore().runs.find((entry) => entry.id === runId);
-    const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
-    if (!latest) throw new Error("任务重派后无法从事件投影读取");
-    return latest;
+      if (reason) {
+        expertTeamRegistry.appendEvent(runId, {
+          type: "message_sent",
+          message: {
+            id: `${runId}-${taskId}-reassign-${Date.now()}`,
+            fromMemberId: "lead",
+            toMemberId: ownerMemberId,
+            content: `任务「${current.title}」已重派：${reason}`,
+            createdAt: Date.now(),
+          },
+        });
+      }
+      const latestRun = readStore().runs.find((entry) => entry.id === runId);
+      const latest = latestRun ? projectTeamTasks(latestRun.events).find((entry) => entry.id === taskId) : undefined;
+      if (!latest) throw new Error("任务重派后无法从事件投影读取");
+      return latest;
+    });
   },
 
   startRun(run: ExpertTeamRun): ExpertTeamRun {
@@ -387,7 +415,7 @@ export const expertTeamRegistry = {
       if (!current || (current.type !== "task_created" && current.type !== "task_updated")) {
         throw new Error(`团队任务不存在：${event.task.id}`);
       }
-      if (current.task.revision !== event.expectedRevision) throw new Error("团队任务版本冲突，请刷新后重试");
+      if (current.task.revision !== event.expectedRevision) throw new Error(EXPERT_TEAM_TASK_VERSION_CONFLICT);
       if (event.task.revision !== event.expectedRevision + 1) throw new Error("团队任务版本必须递增 1");
       assertTaskDependencyGraph(projectTeamTasks([...run.events, event]));
     }

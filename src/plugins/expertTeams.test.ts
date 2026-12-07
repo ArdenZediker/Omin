@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storage = vi.hoisted(() => ({ value: "{}" }));
 vi.mock("../app/sqliteStorage", () => ({
@@ -34,6 +34,8 @@ const run: ExpertTeamRun = {
 
 describe("expertTeamRegistry", () => {
   beforeEach(() => { storage.value = JSON.stringify({ teams: [], runs: [] }); });
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("persists named teams and notifies subscribers", () => {
     const listener = vi.fn();
@@ -293,6 +295,61 @@ describe("expertTeamRegistry", () => {
     });
     expect(() => expertTeamRegistry.reassignTask(run.id, started.id, { ownerMemberId: team.members[0].id }))
       .toThrow("已完成任务不能重派");
+  });
+
+  it("retries high-level task writes after a concurrent revision race", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "并发评审补充",
+      description: "模拟另一个窗口先完成写入，随后本调用重读最新投影。",
+      ownerMemberId: team.members[0].id,
+    });
+
+    const originalAppend = expertTeamRegistry.appendEvent.bind(expertTeamRegistry);
+    const appendEvent = vi.spyOn(expertTeamRegistry, "appendEvent").mockImplementation((runId, event) => {
+      if (event.type === "task_updated" && event.expectedRevision === task.revision) {
+        expertTeamRegistry.appendEvent = originalAppend;
+        originalAppend(runId, {
+          type: "task_updated",
+          expectedRevision: task.revision,
+          task: { ...task, status: "completed", revision: task.revision + 1, updatedAt: task.updatedAt + 1 },
+        });
+        expertTeamRegistry.appendEvent = appendEvent.getMockImplementation()!;
+        throw new Error("团队任务版本冲突，请刷新后重试");
+      }
+      return originalAppend(runId, event);
+    });
+
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[0].id,
+    })).toThrow("任务已经结束");
+    appendEvent.mockRestore();
+  });
+
+  it("propagates a persistent revision conflict after bounded retries", () => {
+    expertTeamRegistry.save(team);
+    expertTeamRegistry.startRun(run);
+    const task = expertTeamRegistry.createTask(run.id, {
+      title: "持续冲突",
+      description: "模拟持续竞争写入，验证最终错误可被上层感知。",
+      ownerMemberId: team.members[0].id,
+    });
+
+    const originalAppend = expertTeamRegistry.appendEvent.bind(expertTeamRegistry);
+    const appendEvent = vi.spyOn(expertTeamRegistry, "appendEvent").mockImplementation((runId, event) => {
+      if (event.type === "task_updated") throw new Error("团队任务版本冲突，请刷新后重试");
+      return originalAppend(runId, event);
+    });
+
+    expect(() => expertTeamRegistry.updateTaskStatus(run.id, task.id, {
+      status: "in_progress",
+      claimedBy: team.members[0].id,
+    })).toThrow("团队任务版本冲突");
+
+    expect(projectTeamTasks(expertTeamRegistry.listRuns(team.id)[0].events)[0].status).toBe("pending");
+    appendEvent.mockRestore();
   });
 
   it("rejects task reassignment after the run finishes", () => {
