@@ -1460,4 +1460,48 @@ mod tests {
         assert!(!is_native_tool_name("todo_write"));
         assert!(!is_native_tool_name("mcp__github__search"));
     }
+
+    #[test]
+    fn mcp_tool_names_parse_connector_and_tool() {
+        assert_eq!(
+            parse_mcp_tool_name("mcp__github__search"),
+            Some(("github".to_string(), "search".to_string()))
+        );
+        assert_eq!(
+            parse_mcp_tool_name("mcp__server__nested__tool"),
+            Some(("server".to_string(), "nested__tool".to_string()))
+        );
+        assert_eq!(parse_mcp_tool_name("mcp__github"), None);
+        assert_eq!(parse_mcp_tool_name("mcp____search"), None);
+        assert_eq!(parse_mcp_tool_name("mcp__github__"), None);
+    }
+
+    #[test]
+    fn mcp_authorization_requires_configured_catalog_entry() {
+        let tools = json!({"tools": [{"name": "mcp__github__search"}]});
+        authorize_mcp_tool_catalog(&tools, "mcp__github__search").unwrap();
+        let error = authorize_mcp_tool_catalog(&tools, "mcp__github__write").unwrap_err();
+        assert!(error.contains("未授权"));
+    }
+
+    #[test]
+    fn mcp_authorization_requires_enabled_trusted_connector() {
+        let trusted_connector = json!({
+            "enabled": true,
+            "manifest": {"kind": "connector"},
+            "config": {"trusted": true}
+        });
+        authorize_mcp_connector_entry(&trusted_connector).unwrap();
+
+        let cases = [
+            json!({"enabled": false, "manifest": {"kind": "connector"}, "config": {"trusted": true}}),
+            json!({"enabled": true, "manifest": {"kind": "connector"}, "config": {"trusted": false}}),
+            json!({"enabled": true, "manifest": {"kind": "skill"}, "config": {"trusted": true}}),
+            json!({"enabled": true, "manifest": {"kind": "connector"}}),
+        ];
+        for entry in cases {
+            let error = authorize_mcp_connector_entry(&entry).unwrap_err();
+            assert!(error.contains("未启用或未获信任"));
+        }
+    }
 }
