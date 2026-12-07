@@ -129,6 +129,8 @@ fn init_schema_once(connection: &Connection, app: &tauri::AppHandle) -> Result<(
           api_key TEXT NOT NULL,
           base_url TEXT,
           name TEXT,
+          protocol TEXT,
+          custom_headers_json TEXT,
           custom_models_json TEXT,
           updated_at INTEGER NOT NULL
         );
@@ -401,7 +403,25 @@ fn ensure_storage_migrations(
     connection: &Connection,
     app: &tauri::AppHandle,
 ) -> Result<(), String> {
+    ensure_provider_config_columns(connection)?;
     migrate_legacy_chat_kv_to_structured(connection, app)?;
     migrate_legacy_app_kv_to_structured(connection)?;
+    Ok(())
+}
+
+fn ensure_provider_config_columns(connection: &Connection) -> Result<(), String> {
+    if !table_has_column(connection, "provider_configs", "protocol")? {
+        connection
+            .execute("ALTER TABLE provider_configs ADD COLUMN protocol TEXT", [])
+            .map_err(|error| error.to_string())?;
+    }
+    if !table_has_column(connection, "provider_configs", "custom_headers_json")? {
+        connection
+            .execute(
+                "ALTER TABLE provider_configs ADD COLUMN custom_headers_json TEXT",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
 }

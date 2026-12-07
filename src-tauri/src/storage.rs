@@ -35,6 +35,10 @@ struct DbProviderConfigRecord {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    protocol: Option<String>,
+    #[serde(default)]
+    custom_headers: Option<JsonValue>,
+    #[serde(default)]
     custom_models: Option<JsonValue>,
 }
 
@@ -945,7 +949,7 @@ fn read_provider_configs_value(connection: &Connection) -> Result<Option<String>
     let mut stmt = connection
         .prepare(
             r#"
-            SELECT provider, api_key, base_url, name, custom_models_json
+            SELECT provider, api_key, base_url, name, protocol, custom_headers_json, custom_models_json
             FROM provider_configs
             ORDER BY provider ASC
             "#,
@@ -960,6 +964,8 @@ fn read_provider_configs_value(connection: &Connection) -> Result<Option<String>
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|err| err.to_string())?
@@ -971,7 +977,9 @@ fn read_provider_configs_value(connection: &Connection) -> Result<Option<String>
     }
 
     let mut result = JsonMap::new();
-    for (provider, api_key, base_url, name, custom_models_json) in rows {
+    for (provider, api_key, base_url, name, protocol, custom_headers_json, custom_models_json) in
+        rows
+    {
         let mut item = JsonMap::new();
         item.insert("apiKey".into(), JsonValue::String(api_key));
         if let Some(base_url) = base_url {
@@ -979,6 +987,16 @@ fn read_provider_configs_value(connection: &Connection) -> Result<Option<String>
         }
         if let Some(name) = name {
             item.insert("name".into(), JsonValue::String(name));
+        }
+        if let Some(protocol) = protocol {
+            item.insert("protocol".into(), JsonValue::String(protocol));
+        }
+        if let Some(custom_headers_json) = custom_headers_json {
+            let parsed = serde_json::from_str::<JsonValue>(&custom_headers_json)
+                .unwrap_or(JsonValue::Object(JsonMap::new()));
+            if parsed.is_object() {
+                item.insert("customHeaders".into(), parsed);
+            }
         }
         if let Some(custom_models_json) = custom_models_json {
             let parsed = serde_json::from_str::<JsonValue>(&custom_models_json)
@@ -1006,8 +1024,8 @@ fn write_provider_configs_value(connection: &Connection, value: &str) -> Result<
         let mut stmt = tx
             .prepare(
                 r#"
-                INSERT INTO provider_configs (provider, api_key, base_url, name, custom_models_json, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                INSERT INTO provider_configs (provider, api_key, base_url, name, protocol, custom_headers_json, custom_models_json, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 "#,
             )
             .map_err(|err| err.to_string())?;
@@ -1020,6 +1038,13 @@ fn write_provider_configs_value(connection: &Connection, value: &str) -> Result<
                 record.api_key,
                 record.base_url,
                 record.name,
+                record.protocol,
+                record
+                    .custom_headers
+                    .filter(JsonValue::is_object)
+                    .map(|value| serde_json::to_string(&value))
+                    .transpose()
+                    .map_err(|err| err.to_string())?,
                 record
                     .custom_models
                     .map(|value| serde_json::to_string(&value))

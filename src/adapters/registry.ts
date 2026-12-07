@@ -284,7 +284,7 @@ const STORAGE_KEY = "omni_provider_configs";
 export const CURRENT_MODEL_STORAGE_KEY = "omni_current_model";
 
 export async function saveProviderConfigs(): Promise<void> {
-  const data: Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customModels?: CustomModelConfig[] }> = {};
+  const data: Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customHeaders?: Record<string, string>; customModels?: CustomModelConfig[] }> = {};
   modelRegistry.getRegisteredProviders().forEach((provider) => {
     // 保存时需要原始配置，直接访问私有映射
     const rawConfig = (modelRegistry as unknown as { configs: Map<string, ProviderConfig> }).configs.get(provider);
@@ -294,6 +294,7 @@ export async function saveProviderConfigs(): Promise<void> {
         baseUrl: rawConfig.baseUrl,
         name: rawConfig.name,
         protocol: rawConfig.protocol,
+        customHeaders: rawConfig.customHeaders,
         customModels: rawConfig.customModels,
       };
     }
@@ -307,13 +308,14 @@ export async function loadProviderConfigs(): Promise<void> {
     const entries = await loadAppKvEntries([STORAGE_KEY, CURRENT_MODEL_STORAGE_KEY]);
     const raw = entries[STORAGE_KEY];
     if (raw) {
-      const data = JSON.parse(raw) as Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customModels?: CustomModelConfig[] }>;
+      const data = JSON.parse(raw) as Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customHeaders?: Record<string, string>; customModels?: CustomModelConfig[] }>;
       for (const [provider, config] of Object.entries(data)) {
         modelRegistry.registerProvider(provider, {
           apiKey: config.apiKey ?? "",
           baseUrl: config.baseUrl,
           name: config.name,
           protocol: config.protocol,
+          customHeaders: config.customHeaders,
           customModels: config.customModels,
         });
       }

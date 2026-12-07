@@ -1192,7 +1192,7 @@ mod tests {
     #[test]
     fn provider_config_requests_restore_only_transient_host_settings() {
         let requests = provider_config_requests(
-            r#"{"openai":{"apiKey":"secret","baseUrl":"https://example.test","customModels":[{"id":"x"}]},"ollama":{"apiKey":"","baseUrl":"http://localhost:11434"}}"#,
+            r#"{"openai":{"apiKey":"secret","baseUrl":"https://example.test","customHeaders":{"x-tenant":"omni"},"customModels":[{"id":"x"}]},"ollama":{"apiKey":"","baseUrl":"http://localhost:11434"}}"#,
         )
         .expect("provider config should parse");
 
@@ -1205,6 +1205,7 @@ mod tests {
         assert_eq!(openai["apiKey"], "secret");
         assert_eq!(openai["baseUrl"], "https://example.test");
         assert_eq!(openai["protocol"], "openai");
+        assert_eq!(openai["customHeaders"]["x-tenant"], "omni");
         assert!(openai.get("customModels").is_none());
 
         let ollama = requests
