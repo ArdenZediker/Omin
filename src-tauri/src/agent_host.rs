@@ -66,6 +66,10 @@ struct AgentHostInner {
 
 enum NativeCall {
     Workspace(Arc<AtomicBool>),
+    Mcp {
+        call_id: String,
+        cancelled: Arc<AtomicBool>,
+    },
     Client {
         session_id: String,
         cancelling: bool,
@@ -77,6 +81,11 @@ impl NativeCall {
         match self {
             Self::Workspace(signal) => {
                 signal.store(true, Ordering::SeqCst);
+                None
+            }
+            Self::Mcp { call_id, cancelled } => {
+                cancelled.store(true, Ordering::SeqCst);
+                let _ = crate::mcp::cancel_mcp_tool(call_id.clone());
                 None
             }
             Self::Client {
@@ -257,7 +266,7 @@ impl AgentHostInner {
                 // Host cancel frame reaches Rust. The call's route, not frame
                 // arrival order, determines who can submit its final result.
                 Some(NativeCall::Client { .. }) => client,
-                Some(NativeCall::Workspace(_)) => !client,
+                Some(NativeCall::Workspace(_) | NativeCall::Mcp { .. }) => !client,
                 None => false,
             };
             if matches_route {
@@ -718,6 +727,8 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         .to_string();
     let cancelled = Arc::new(AtomicBool::new(false));
     let workspace_tool = is_native_tool_name(&tool);
+    let mcp_tool = parse_mcp_tool_name(&tool);
+    let mcp_call_id = id.clone();
     {
         let mut calls = inner
             .native_calls
@@ -728,6 +739,11 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         }
         let call = if workspace_tool {
             NativeCall::Workspace(Arc::clone(&cancelled))
+        } else if mcp_tool.is_some() {
+            NativeCall::Mcp {
+                call_id: mcp_call_id.clone(),
+                cancelled: Arc::clone(&cancelled),
+            }
         } else {
             NativeCall::Client {
                 session_id: session_id.clone(),
@@ -735,6 +751,64 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             }
         };
         calls.insert(id.clone(), call);
+    }
+
+    if let Some((connector_id, tool_name)) = mcp_tool {
+        tauri::async_runtime::spawn(async move {
+            let authorization =
+                authorize_agent_host_mcp_call(&app, &inner, &session_id, &tool, &connector_id);
+            if let Err(error) = authorization {
+                inner.send_native_result(&id, Err(error), false, Some("not-dispatched"));
+                return;
+            }
+            if cancelled.load(Ordering::SeqCst) {
+                inner.send_native_result(
+                    &id,
+                    Err("MCP 调用尚未派发".to_string()),
+                    false,
+                    Some("not-dispatched"),
+                );
+                return;
+            }
+            let arguments = match serde_json::from_str::<Value>(&arguments) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    inner.send_native_result(
+                        &id,
+                        Err(format!("MCP 工具参数不是有效 JSON：{error}")),
+                        false,
+                        None,
+                    );
+                    return;
+                }
+            };
+            let result = crate::mcp::call_mcp_tool_from_agent_host(
+                connector_id,
+                tool_name,
+                Some(arguments),
+                mcp_call_id,
+                Arc::clone(&cancelled),
+            )
+            .await;
+            match result {
+                Ok(result) => {
+                    inner.send_native_result(
+                        &id,
+                        Ok(json!({
+                            "content": result.text,
+                            "isError": !result.ok,
+                        })),
+                        false,
+                        None,
+                    );
+                }
+                Err(error) => {
+                    let receipt = crate::mcp::native_tool_error_receipt(&error);
+                    inner.send_native_result(&id, Err(error), false, receipt);
+                }
+            }
+        });
+        return;
     }
 
     if !workspace_tool {
@@ -773,6 +847,78 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             workspace_cancel_receipt(cancelled.load(Ordering::SeqCst), started_at.elapsed());
         inner.send_native_result(&id, result, false, receipt);
     });
+}
+
+fn parse_mcp_tool_name(tool: &str) -> Option<(String, String)> {
+    let rest = tool.strip_prefix("mcp__")?;
+    let (connector_id, tool_name) = rest.split_once("__")?;
+    if connector_id.is_empty() || tool_name.is_empty() {
+        return None;
+    }
+    Some((connector_id.to_string(), tool_name.to_string()))
+}
+
+fn authorize_agent_host_mcp_call(
+    app: &AppHandle,
+    inner: &AgentHostInner,
+    session_id: &str,
+    tool: &str,
+    connector_id: &str,
+) -> Result<(), String> {
+    let tools = inner.request(
+        &format!("mcp-authorize-{}", uuid::Uuid::new_v4()),
+        "tools.list",
+        Some(json!({ "sessionId": session_id })),
+    )?;
+    authorize_mcp_tool_catalog(&tools, tool)?;
+
+    let connection = crate::open_sqlite_connection(app)?;
+    let snapshot = crate::read_structured_app_value(&connection, "omni_installed_plugins")?
+        .ok_or_else(|| "无法读取连接器信任注册表，已拒绝 MCP 调用。".to_string())?;
+    let plugins: Value = serde_json::from_str(&snapshot)
+        .map_err(|_| "连接器注册表格式无效，已拒绝 MCP 调用。".to_string())?;
+    let entry = plugins
+        .get(connector_id)
+        .ok_or_else(|| "连接器已卸载，已拒绝 MCP 调用。".to_string())?;
+    authorize_mcp_connector_entry(entry)?;
+    Ok(())
+}
+
+fn authorize_mcp_tool_catalog(tools: &Value, tool: &str) -> Result<(), String> {
+    let configured = tools
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|schema| schema.get("name").and_then(Value::as_str) == Some(tool))
+        });
+    if configured {
+        Ok(())
+    } else {
+        Err("该会话当前工具目录未授权此 MCP 工具，已拒绝派发。".into())
+    }
+}
+
+fn authorize_mcp_connector_entry(entry: &Value) -> Result<(), String> {
+    let enabled = entry.get("enabled").and_then(Value::as_bool) == Some(true);
+    let connector = entry
+        .get("manifest")
+        .and_then(Value::as_object)
+        .and_then(|manifest| manifest.get("kind"))
+        .and_then(Value::as_str)
+        == Some("connector");
+    let trusted = entry
+        .get("config")
+        .and_then(Value::as_object)
+        .and_then(|config| config.get("trusted"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if enabled && connector && trusted {
+        Ok(())
+    } else {
+        Err("连接器当前未启用或未获信任，已拒绝 MCP 调用。".into())
+    }
 }
 
 fn is_native_tool_name(tool: &str) -> bool {

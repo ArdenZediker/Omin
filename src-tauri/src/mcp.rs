@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -783,9 +783,47 @@ pub async fn call_mcp_tool(
     let (_registration, mut cancel) = register_call(call_id)?;
     ready.send(()).map_err(|_| NOT_DISPATCHED.to_string())?;
     drop(ready);
+    execute_registered_mcp_tool(id, name, arguments, &mut cancel).await
+}
+
+pub(crate) async fn call_mcp_tool_from_agent_host(
+    id: String,
+    name: String,
+    arguments: Option<Value>,
+    call_id: String,
+    cancelled: Arc<AtomicBool>,
+) -> Result<McpToolResult, String> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(NOT_DISPATCHED.into());
+    }
+    let (_registration, mut cancel) = register_call(call_id.clone())?;
+    // Cancellation can arrive after the preflight check but before the call is
+    // registered. Re-apply the signal after registration to close that race.
+    if cancelled.load(Ordering::SeqCst) {
+        let _ = cancel_mcp_tool(call_id);
+    }
+    execute_registered_mcp_tool(id, name, arguments, &mut cancel).await
+}
+
+/// Maps storage/protocol failures to the same receipts the UI executor uses.
+/// These errors mean the call was not dispatched; they are not generic tool
+/// failures and must not be retried as side effects.
+pub(crate) fn native_tool_error_receipt(error: &str) -> Option<&'static str> {
+    if error.contains(NOT_DISPATCHED) {
+        return Some("not-dispatched");
+    }
+    None
+}
+
+async fn execute_registered_mcp_tool(
+    id: String,
+    name: String,
+    arguments: Option<Value>,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<McpToolResult, String> {
     let connector = get_connection(&id).map_err(|error| format!("{DISCONNECTED}: {error}"))?;
     let params = json!({ "name": name, "arguments": arguments.unwrap_or(json!({})) });
-    let result = run_tool_call(&connector, params, &mut cancel).await?;
+    let result = run_tool_call(&connector, params, cancel).await?;
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)
