@@ -9,6 +9,9 @@ export type ArtifactType = "docx" | "xlsx" | "pptx" | "web" | "skill" | "expert"
 /** 未绑定项目会话的产物统一归属 key */
 export const NO_PROJECT_ARTIFACT_KEY = "__no_project__";
 
+/** /bash 后台任务生命周期变化；右侧任务面板据此自动展开。 */
+export const SHELL_JOBS_CHANGED_EVENT = "omni:shell-jobs-changed";
+
 export interface Artifact {
   id: string;
   projectId: string;

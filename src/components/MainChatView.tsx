@@ -66,6 +66,7 @@ import {
 import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
+import ShellJobsPanel from "./ShellJobsPanel";
 import { aggregateSkillUsage } from "./mainChatViewUtils";
 import { openArtifactPath } from "./ArtifactCards";
 import type { ChangeEntry } from "../chat/toolActionMap";
@@ -76,6 +77,7 @@ import {
   notifyArtifactsChanged,
   NO_PROJECT_ARTIFACT_KEY,
   OPEN_ARTIFACT_EVENT,
+  SHELL_JOBS_CHANGED_EVENT,
 } from "../chat/artifacts";
 import type { EmptyChatStarter } from "../app/constants";
 import type { TaskExecutionResult } from "../chat/taskTypes";
@@ -138,7 +140,14 @@ type SessionGroup = {
   sessions: ChatSession[];
 };
 
-type SidePanelTab = "history" | "outline" | "artifacts" | "changes" | "runs" | "skills";
+type SidePanelTab =
+  | "history"
+  | "outline"
+  | "artifacts"
+  | "changes"
+  | "runs"
+  | "skills"
+  | "jobs";
 
 type ProjectDeleteConfirmState = {
   projectId: string;
@@ -555,6 +564,17 @@ export default function MainChatView({
     return () =>
       window.removeEventListener(ARTIFACTS_CHANGED_EVENT, onArtifactsChanged);
   }, [activeProject, activeChatId]);
+
+  // /bash 后台任务启动后自动展开右侧任务面板，避免用户找不到任务入口。
+  useEffect(() => {
+    const onShellJobsChanged = () => {
+      setTopicPanelManualVisible(true);
+      setSidePanelTab("jobs");
+    };
+    window.addEventListener(SHELL_JOBS_CHANGED_EVENT, onShellJobsChanged);
+    return () =>
+      window.removeEventListener(SHELL_JOBS_CHANGED_EVENT, onShellJobsChanged);
+  }, []);
 
   const resetTurnOutline = useCallback(() => {
     setTurnOutline([]);
@@ -2991,6 +3011,16 @@ export default function MainChatView({
             >
               <span>技能证据</span>
             </button>
+            <button
+              type="button"
+              className={`chat-topic-panel__tab ${sidePanelTab === "jobs" ? "chat-topic-panel__tab--active" : ""}`}
+              onClick={() => {
+                setTopicPanelManualVisible(true);
+                setSidePanelTab("jobs");
+              }}
+            >
+              <span>后台任务</span>
+            </button>
           </div>
 
           {sidePanelTab === "outline" ? (
@@ -3207,6 +3237,10 @@ export default function MainChatView({
               </div>
             );
           })() : null}
+
+          {sidePanelTab === "jobs" ? (
+            <ShellJobsPanel sessionId={activeChatId} />
+          ) : null}
               }}
             />
           ) : null}

@@ -29,6 +29,7 @@ import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
 import { skillContentFingerprint } from "./skillEvidence";
 import { resolveSessionOutputDir } from "../app/outputStorage";
 import { loadBasicSettings } from "../app/settings";
+import { SHELL_JOBS_CHANGED_EVENT } from "./artifacts";
 import type { SandboxMode } from "../app/types";
 import { parseCron } from "./scheduledTaskCron";
 import {
@@ -2777,6 +2778,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           shellPath,
           sandboxMode: effectiveSandboxMode,
         });
+        window.dispatchEvent(new CustomEvent(SHELL_JOBS_CHANGED_EVENT));
         return {
           ok: true,
           outputText:
