@@ -3,6 +3,8 @@ import type { AgentEvent } from "../agent-core";
 import { ToolNotDispatchedError } from "../agent-core/tools";
 
 const mocks = vi.hoisted(() => ({
+  acknowledgeAgentHostClientToolCall: vi.fn(),
+  readAgentHostClientToolDeliveries: vi.fn(),
   agentSessionStatus: vi.fn(),
   cancelAgentSession: vi.fn(),
   configureAgentSessionTools: vi.fn(),
@@ -35,6 +37,8 @@ vi.mock("./sqliteStorage", () => ({
 }));
 
 vi.mock("./agentHostClient", () => ({
+  acknowledgeAgentHostClientToolCall: mocks.acknowledgeAgentHostClientToolCall,
+  readAgentHostClientToolDeliveries: mocks.readAgentHostClientToolDeliveries,
   agentSessionStatus: mocks.agentSessionStatus,
   cancelAgentSession: mocks.cancelAgentSession,
   configureAgentSessionTools: mocks.configureAgentSessionTools,
@@ -495,6 +499,8 @@ describe("deleteAgentHostSession", () => {
 describe("runAgentHostTurn", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.acknowledgeAgentHostClientToolCall.mockReset().mockResolvedValue("claim-token");
+    mocks.readAgentHostClientToolDeliveries.mockReset().mockResolvedValue([]);
     mocks.readSqliteBackedJson.mockReturnValue({});
     mocks.ensureAgentHost.mockResolvedValue({ running: true });
     mocks.createAgentSession.mockResolvedValue("host-new");

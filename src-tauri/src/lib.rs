@@ -662,6 +662,8 @@ pub fn run() {
             agent_host::agent_host_status,
             agent_host::agent_host_request,
             agent_host::agent_host_client_tool_result,
+            agent_host::agent_host_client_tool_ack,
+            agent_host::agent_host_client_tool_deliveries,
             workbuddy_expert_import::inspect_workbuddy_expert_package,
             workbuddy_expert_import::fetch_workbuddy_expert_catalog,
             workbuddy_expert_import::download_workbuddy_expert_package,

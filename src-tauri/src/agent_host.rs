@@ -8,6 +8,7 @@
 use crate::workspace_files;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -140,6 +141,195 @@ pub(crate) struct AgentHostClientToolResultInput {
     receipt: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentHostClientToolSessionInput {
+    session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentHostClientToolDelivery {
+    kind: &'static str,
+    id: String,
+    tool: String,
+    arguments: String,
+    session_id: String,
+    turn: u32,
+    step: u32,
+}
+
+fn persist_client_tool_delivery(
+    connection: &rusqlite::Connection,
+    message: &Value,
+) -> Result<(), String> {
+    let id = message
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let tool = message
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let arguments = message
+        .get("arguments")
+        .and_then(Value::as_str)
+        .unwrap_or("{}");
+    let session_id = message
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let turn = message
+        .get("turn")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let step = message
+        .get("step")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    if id.is_empty() || tool.is_empty() || session_id.is_empty() {
+        return Err("客户端工具投递缺少调用身份".into());
+    }
+    let digest = Sha256::digest(arguments.as_bytes());
+    let arguments_sha256 = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    connection.execute(
+        r#"INSERT INTO agent_client_tool_deliveries
+           (id, tool, arguments, arguments_sha256, session_id, turn, step, status, created_at, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'dispatching', ?8, ?8)
+           ON CONFLICT(id) DO NOTHING"#,
+        rusqlite::params![
+            id, tool, arguments, arguments_sha256, session_id, turn as i64, step as i64,
+            crate::current_timestamp_ms(),
+        ],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn update_client_tool_delivery(
+    connection: &rusqlite::Connection,
+    id: &str,
+    status: &str,
+    clear_arguments: bool,
+) -> Result<(), String> {
+    connection.execute(
+        "UPDATE agent_client_tool_deliveries SET status = ?2, arguments = CASE WHEN ?3 THEN NULL ELSE arguments END, updated_at = ?4 WHERE id = ?1",
+        rusqlite::params![id, status, clear_arguments, crate::current_timestamp_ms()],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn pending_client_tool_deliveries(
+    connection: &rusqlite::Connection,
+    inner: &AgentHostInner,
+    session_id: &str,
+) -> Result<Vec<AgentHostClientToolDelivery>, String> {
+    let active_ids = inner
+        .native_calls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .filter_map(|(id, call)| matches!(call, NativeCall::Client { session_id: active_session, .. } if active_session == session_id).then_some(id.clone()))
+        .collect::<std::collections::HashSet<_>>();
+    if active_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT id, tool, arguments, session_id, turn, step FROM agent_client_tool_deliveries WHERE session_id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL ORDER BY created_at, id",
+    ).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([session_id], |row| {
+            Ok(AgentHostClientToolDelivery {
+                kind: "native-tool-call",
+                id: row.get(0)?,
+                tool: row.get(1)?,
+                arguments: row.get(2)?,
+                session_id: row.get(3)?,
+                turn: row.get(4)?,
+                step: row.get(5)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map(|deliveries| {
+            deliveries
+                .into_iter()
+                .filter(|delivery| active_ids.contains(&delivery.id))
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn settle_stale_client_tool_deliveries(connection: &rusqlite::Connection) -> Result<(), String> {
+    connection.execute(
+        "UPDATE agent_client_tool_deliveries SET status = 'outcome-unknown', arguments = NULL, updated_at = ?1 WHERE status IN ('dispatching', 'received')",
+        [crate::current_timestamp_ms()],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn claim_client_tool_delivery(connection: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    connection.execute(
+        "UPDATE agent_client_tool_deliveries SET status = 'received', updated_at = ?2 WHERE id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL",
+        rusqlite::params![id, crate::current_timestamp_ms()],
+    ).map(|updated| updated == 1).map_err(|error| error.to_string())
+}
+
+fn acknowledge_client_tool_delivery(
+    app: &AppHandle,
+    inner: &AgentHostInner,
+    id: &str,
+) -> Result<bool, String> {
+    let calls = inner
+        .native_calls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !matches!(calls.get(id), Some(NativeCall::Client { .. })) {
+        return Ok(false);
+    }
+    let connection = crate::open_sqlite_connection(app)?;
+    claim_client_tool_delivery(&connection, id)
+}
+
+fn settle_client_tool_delivery(
+    connection: &rusqlite::Connection,
+    id: &str,
+    status: &str,
+) -> Result<(), String> {
+    connection.execute(
+        "UPDATE agent_client_tool_deliveries SET status = ?2, arguments = NULL, updated_at = ?3 WHERE id = ?1 AND status IN ('dispatching', 'received')",
+        rusqlite::params![id, status, crate::current_timestamp_ms()],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn client_tool_delivery_was_claimed(
+    connection: &rusqlite::Connection,
+    id: &str,
+) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_client_tool_deliveries WHERE id = ?1 AND status = 'received')",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn emit_client_tool_call(app: &AppHandle, message: &Value) -> Result<(), String> {
+    let connection = crate::open_sqlite_connection(app)?;
+    persist_client_tool_delivery(&connection, message)?;
+    if let Err(error) = app.emit(CLIENT_TOOL_EVENT_NAME, message) {
+        if let Some(id) = message.get("id").and_then(Value::as_str) {
+            let _ = settle_client_tool_delivery(&connection, id, "not-dispatched");
+        }
+        return Err(format!("发送客户端工具调用失败：{error}"));
+    }
+    Ok(())
+}
+
 impl AgentHostInner {
     fn status(&self) -> AgentHostStatus {
         let pid = self
@@ -258,7 +448,7 @@ impl AgentHostInner {
         result: Result<Value, String>,
         client: bool,
         receipt: Option<&str>,
-    ) {
+    ) -> bool {
         let accepted = {
             let mut calls = self
                 .native_calls
@@ -279,7 +469,7 @@ impl AgentHostInner {
             }
         };
         if !accepted {
-            return;
+            return false;
         }
         let mut message = match result {
             Ok(result) => json!({
@@ -300,7 +490,9 @@ impl AgentHostInner {
         }
         if let Err(error) = self.write(&message) {
             eprintln!("[Omni] 回传原生工具结果失败：{error}");
+            return false;
         }
+        true
     }
 
     fn cancel_native_call(&self, app: &AppHandle, id: &str, reason: &str, abandon: bool) {
@@ -317,6 +509,15 @@ impl AgentHostInner {
             }
             event
         };
+        if abandon {
+            if let Ok(connection) = crate::open_sqlite_connection(app) {
+                if let Err(error) =
+                    update_client_tool_delivery(&connection, id, "outcome-unknown", true)
+                {
+                    eprintln!("[Omni] 无法持久化客户端工具未知结果：{error}");
+                }
+            }
+        }
         if let Some(event) = notify {
             let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
         }
@@ -340,6 +541,13 @@ impl AgentHostInner {
                 .unwrap_or_else(|error| error.into_inner()),
         );
         for (id, mut call) in native_calls {
+            if let Ok(connection) = crate::open_sqlite_connection(app) {
+                if let Err(error) =
+                    update_client_tool_delivery(&connection, &id, "outcome-unknown", true)
+                {
+                    eprintln!("[Omni] 无法持久化客户端工具退出状态：{error}");
+                }
+            }
             if let Some(event) = call.request_cancel(&id, reason) {
                 let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
             }
@@ -373,6 +581,13 @@ impl AgentHostInner {
         }
 
         if !self.running.load(Ordering::SeqCst) {
+            // Anything left in the client bridge from an older Host process
+            // has an ambiguous side-effect boundary. Keep its audit row, but
+            // never replay it into a new WebView.
+            {
+                let connection = crate::open_sqlite_connection(app)?;
+                settle_stale_client_tool_deliveries(&connection)?;
+            }
             let binary = resolve_sidecar_path()?;
             let data_dir = app
                 .path()
@@ -824,7 +1039,15 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                         }
                     };
                     if delegated {
-                        let _ = app.emit(CLIENT_TOOL_EVENT_NAME, message);
+                        if let Err(error) = emit_client_tool_call(&app, &message) {
+                            eprintln!("[Omni] 客户端计划审批调用未能投递：{error}");
+                            inner.send_native_result(
+                                &id,
+                                Err("客户端工具调用未能投递".into()),
+                                false,
+                                Some("not-dispatched"),
+                            );
+                        }
                     } else {
                         inner.send_native_result(
                             &id,
@@ -900,7 +1123,15 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
     }
 
     if !workspace_tool {
-        let _ = app.emit(CLIENT_TOOL_EVENT_NAME, message);
+        if let Err(error) = emit_client_tool_call(&app, &message) {
+            eprintln!("[Omni] 客户端工具调用未能投递：{error}");
+            inner.send_native_result(
+                &id,
+                Err("客户端工具调用未能投递".into()),
+                false,
+                Some("not-dispatched"),
+            );
+        }
         return;
     }
 
@@ -1397,16 +1628,48 @@ pub(crate) async fn agent_host_request(
 
 #[tauri::command]
 pub(crate) fn agent_host_client_tool_result(
+    app: AppHandle,
     state: State<'_, AgentHostState>,
     input: AgentHostClientToolResultInput,
 ) -> Result<(), String> {
+    let status = if input.ok {
+        "completed"
+    } else if input.receipt.as_deref() == Some("not-dispatched") {
+        "not-dispatched"
+    } else if input.receipt.as_deref() == Some("unknown-outcome") {
+        "outcome-unknown"
+    } else {
+        "failed"
+    };
+    let connection = crate::open_sqlite_connection(&app)?;
+    if !matches!(
+        state
+            .inner
+            .native_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&input.id),
+        Some(NativeCall::Client { .. })
+    ) {
+        return Err("客户端工具调用已结束或未认领".into());
+    }
+    if !client_tool_delivery_was_claimed(&connection, &input.id)? {
+        return Err("客户端工具调用尚未被 WebView 认领".into());
+    }
     if input.ok {
         let result = input
             .result
             .ok_or_else(|| "客户端工具成功结果缺少 result".to_string())?;
-        state
+        let submitted = state
             .inner
             .send_native_result(&input.id, Ok(result), true, None);
+        if let Err(error) = settle_client_tool_delivery(
+            &connection,
+            &input.id,
+            if submitted { status } else { "outcome-unknown" },
+        ) {
+            eprintln!("[Omni] 无法记录客户端工具结果状态：{error}");
+        }
         return Ok(());
     }
 
@@ -1417,7 +1680,7 @@ pub(crate) fn agent_host_client_tool_result(
         .and_then(Value::as_str)
         .unwrap_or("客户端工具执行失败")
         .to_string();
-    state.inner.send_native_result(
+    let submitted = state.inner.send_native_result(
         &input.id,
         Err(message),
         true,
@@ -1426,7 +1689,33 @@ pub(crate) fn agent_host_client_tool_result(
             .as_deref()
             .filter(|value| matches!(*value, "not-dispatched" | "unknown-outcome")),
     );
+    if let Err(error) = settle_client_tool_delivery(
+        &connection,
+        &input.id,
+        if submitted { status } else { "outcome-unknown" },
+    ) {
+        eprintln!("[Omni] 无法记录客户端工具结果状态：{error}");
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn agent_host_client_tool_ack(
+    app: AppHandle,
+    state: State<'_, AgentHostState>,
+    id: String,
+) -> Result<bool, String> {
+    acknowledge_client_tool_delivery(&app, &state.inner, &id)
+}
+
+#[tauri::command]
+pub(crate) fn agent_host_client_tool_deliveries(
+    app: AppHandle,
+    state: State<'_, AgentHostState>,
+    input: AgentHostClientToolSessionInput,
+) -> Result<Vec<AgentHostClientToolDelivery>, String> {
+    let connection = crate::open_sqlite_connection(&app)?;
+    pending_client_tool_deliveries(&connection, &state.inner, &input.session_id)
 }
 
 pub(crate) fn shutdown(app: &AppHandle) {

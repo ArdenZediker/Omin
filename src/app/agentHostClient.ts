@@ -175,6 +175,23 @@ export async function respondAgentHostClientToolCall(
   });
 }
 
+/**
+ * Atomically claims the delivery before the WebView executes a client tool.
+ * A reconnect can inspect the durable row, but only one live WebView may own
+ * the side effect.
+ */
+export async function acknowledgeAgentHostClientToolCall(id: string): Promise<boolean> {
+  return invoke<boolean>("agent_host_client_tool_ack", { id });
+}
+
+export async function readAgentHostClientToolDeliveries(
+  sessionId: string,
+): Promise<AgentHostClientToolCall[]> {
+  return invoke<AgentHostClientToolCall[]>("agent_host_client_tool_deliveries", {
+    input: { sessionId },
+  });
+}
+
 export async function failAgentHostClientToolCall(
   id: string,
   message: string,

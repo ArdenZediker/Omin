@@ -209,6 +209,19 @@ fn init_schema_once(connection: &Connection, app: &tauri::AppHandle) -> Result<(
           updated_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS agent_client_tool_deliveries (
+          id TEXT PRIMARY KEY,
+          tool TEXT NOT NULL,
+          arguments TEXT,
+          arguments_sha256 TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          turn INTEGER NOT NULL,
+          step INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS chat_sessions (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL,

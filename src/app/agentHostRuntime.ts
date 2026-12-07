@@ -53,6 +53,7 @@ export type AgentHostSkillUsageEvidence = SkillUsageRecord & { turn?: number };
 import { readSqliteBackedJson, saveSqliteBackedValue } from "./sqliteStorage";
 import {
   agentSessionStatus,
+  acknowledgeAgentHostClientToolCall,
   cancelAgentSession,
   configureAgentSessionTools,
   createAgentModelConfig,
@@ -65,6 +66,7 @@ import {
   compactAgentSession,
   promptAgentSession,
   readAgentEvents,
+  readAgentHostClientToolDeliveries,
   respondAgentHostClientToolCall,
   rehydrateAgentHostProviders,
   resumeQueuedAgentRun,
@@ -661,6 +663,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   let rejectTurn!: (error: unknown) => void;
   let unlisten: (() => void) | undefined;
   let unlistenClientTools: (() => void) | undefined;
+  let recoverClientToolDeliveries: (() => void) | undefined;
   let cancelSettleTimer: ReturnType<typeof setTimeout> | undefined;
   let activeTurn: ReturnType<typeof getActiveAgentHostTurn>;
   const resultPromise = new Promise<ChatExecutionResult>((resolve, reject) => {
@@ -795,7 +798,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   try {
     const executeClientToolCall = options.executeClientToolCall;
     if (executeClientToolCall) {
-      unlistenClientTools = await subscribeAgentHostClientToolCalls((call) => {
+      const handleClientToolCall = async (call: import("./agentHostClient").AgentHostClientToolCall | import("./agentHostClient").AgentHostClientToolCancel) => {
         if (closed || !submissionStarted || call.sessionId !== hostSessionId) return;
         if (call.kind === "native-tool-cancel") {
           const controller = clientToolControllers.get(call.id);
@@ -805,6 +808,8 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         }
         if (seenClientCalls.has(call.id)) return;
         seenClientCalls.add(call.id);
+        if (typeof acknowledgeAgentHostClientToolCall === "function"
+          && !await acknowledgeAgentHostClientToolCall(call.id).catch(() => false)) return;
         const controller = new AbortController();
         if (earlyClientCancels.delete(call.id) || options.signal?.aborted) controller.abort();
         clientToolControllers.set(call.id, controller);
@@ -854,7 +859,16 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             clientToolControllers.delete(call.id);
           }
         })();
+      };
+      unlistenClientTools = await subscribeAgentHostClientToolCalls((call) => {
+        void handleClientToolCall(call);
       });
+      recoverClientToolDeliveries = () => {
+        if (typeof readAgentHostClientToolDeliveries !== "function") return;
+        void readAgentHostClientToolDeliveries(hostSessionId)
+          .then((calls) => Promise.all(calls.map((call) => handleClientToolCall(call))))
+          .catch(() => undefined);
+      };
       if (closed) {
         unlistenClientTools();
         return resultPromise;
@@ -996,6 +1010,11 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   }
   try {
     submissionStarted = true;
+    // The event is best-effort; query the durable delivery ledger after the
+    // listener is installed so a WebView reconnect can recover a call that
+    // was emitted while no turn handler was mounted. The Rust side filters
+    // this list to calls still owned by the live Host process.
+    recoverClientToolDeliveries?.();
     const promptId = options.resumeQueuedRun
       ? options.resumeQueuedRun.promptId
       : await promptAgentSession(
@@ -1011,6 +1030,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             }
           : undefined,
       );
+    recoverClientToolDeliveries?.();
     if (options.resumeQueuedRun) {
       if (!options.tools) throw new Error("queued-run recovery requires the original tool catalog");
       await resumeQueuedAgentRun(hostSessionId, promptId, options.resumeQueuedRun.runId, options.tools);
