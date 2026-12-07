@@ -19,7 +19,7 @@ import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
-import { notifyExpertTeamTaskReassignment } from "../chat/expertTeamNotifications";
+import { notifyExpertTeamTaskAssignment } from "../chat/expertTeamNotifications";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { resolveScheduledTaskResources, ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
@@ -797,7 +797,16 @@ export function useChatRuntime({
           ownerMemberId: request.ownerMemberId ?? "",
           ...(request.blockedBy?.length ? { blockedBy: request.blockedBy } : {}),
         });
-        return `已追加团队任务 ${task.id} | pending | 负责人 ${task.ownerMemberId}${task.blockedBy.length ? ` | 依赖 ${task.blockedBy.join("、")}` : ""}`;
+        const ownerMemberId = task.ownerMemberId;
+        if (!ownerMemberId) throw new Error("追加任务结果缺少负责人");
+        const notification = await notifyExpertTeamTaskAssignment({
+          parentSessionId,
+          taskId: task.id,
+          taskTitle: task.title,
+          ownerMemberId,
+          reason: "created",
+        });
+        return `已追加团队任务 ${task.id} | pending | 负责人 ${ownerMemberId}${task.blockedBy.length ? ` | 依赖 ${task.blockedBy.join("、")}` : ""}${notification === "notified" ? " | 已通知活跃后台会话" : " | 将由下次派遣消费"}`;
       }
       if (request.action === "update-task") {
         const teamRun = expertTeamRegistry.listRunsForParentSession(parentSessionId)
@@ -825,11 +834,12 @@ export function useChatRuntime({
         });
         const ownerMemberId = task.ownerMemberId;
         if (!ownerMemberId) throw new Error("重派结果缺少新负责人");
-        const notification = await notifyExpertTeamTaskReassignment({
+        const notification = await notifyExpertTeamTaskAssignment({
           parentSessionId,
           taskId: task.id,
           taskTitle: task.title,
           ownerMemberId,
+          reason: "reassigned",
         });
         return notification === "notified"
           ? `团队任务 ${task.id} | ${task.status} | 负责人 ${ownerMemberId}；已通知其活跃后台会话接手。`

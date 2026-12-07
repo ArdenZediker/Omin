@@ -60,7 +60,7 @@ describe("ExpertTeamManager task board", () => {
     pluginRegistry.install(writerExpert, { type: "local", path: "user" });
   });
 
-  it("为运行中的协作追加负责人任务", () => {
+  it("为运行中的协作追加负责人任务", async () => {
     const team = makeTeam();
     const run = expertTeamRegistry.startRun({
       id: "team-run-ui",
@@ -82,7 +82,7 @@ describe("ExpertTeamManager task board", () => {
 
     const savedRun = expertTeamRegistry.listRuns(team.id).find((entry) => entry.id === run.id);
     expect(savedRun?.events.some((event) => event.type === "task_created" && event.task.title === "补充风险复核")).toBe(true);
-    expect(screen.getByText(/已追加团队任务/)).toBeTruthy();
+    expect(await screen.findByText(/已追加团队任务/)).toBeTruthy();
   });
 
   it("创建失败时显示 registry 校验原因", () => {

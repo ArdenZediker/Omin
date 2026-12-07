@@ -4,7 +4,7 @@ import { ListTodo, MessageSquareText, Plus, Save, Trash2, UsersRound, X } from "
 import { pluginRegistry } from "../plugins/registry";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
-import { notifyExpertTeamTaskReassignment } from "../chat/expertTeamNotifications";
+import { notifyExpertTeamTaskAssignment } from "../chat/expertTeamNotifications";
 import {
   expertTeamRegistry,
   projectTeamMessages,
@@ -187,11 +187,12 @@ export default function ExpertTeamManager({
           setError("重派结果缺少新负责人，通知未发送");
           return;
         }
-        void notifyExpertTeamTaskReassignment({
+        void notifyExpertTeamTaskAssignment({
           parentSessionId: run.sessionId,
           taskId: task.id,
           taskTitle: task.title,
           ownerMemberId,
+          reason: "reassigned",
         }).then((notification) => {
           setError(
             notification === "notified"
@@ -211,6 +212,8 @@ export default function ExpertTeamManager({
   const createTask = (runId: string) => {
     if (!draft) return;
     try {
+      const run = expertTeamRegistry.listRuns().find((entry) => entry.id === runId);
+      if (!run) throw new Error("找不到当前会话拥有的团队运行 runId");
       const task = expertTeamRegistry.createTask(runId, {
         title: taskTitle,
         description: taskDescription,
@@ -218,7 +221,30 @@ export default function ExpertTeamManager({
         ...(taskBlockedBy.length ? { blockedBy: taskBlockedBy } : {}),
       });
       closeTaskForm();
-      setError(`已追加团队任务 ${task.id}`);
+      const ownerMemberId = task.ownerMemberId;
+      if (!ownerMemberId) {
+        setError("追加结果缺少负责人");
+        return;
+      }
+      if (run.sessionId) {
+        void notifyExpertTeamTaskAssignment({
+          parentSessionId: run.sessionId,
+          taskId: task.id,
+          taskTitle: task.title,
+          ownerMemberId,
+          reason: "created",
+        }).then((notification) => {
+          setError(
+            notification === "notified"
+              ? `已追加团队任务 ${task.id}，并已通知活跃后台会话。`
+              : `已追加团队任务 ${task.id}，将由负责人的下次派遣消费。`,
+          );
+        }).catch((cause: unknown) => {
+          setError(`已追加团队任务 ${task.id}，但通知活跃会话失败：${cause instanceof Error ? cause.message : String(cause)}`);
+        });
+      } else {
+        setError(`已追加团队任务 ${task.id}`);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
