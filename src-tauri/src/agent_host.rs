@@ -55,11 +55,14 @@ impl AgentHostState {
 
 #[derive(Default)]
 struct AgentHostInner {
+    startup: Mutex<()>,
     process: Mutex<Option<AgentHostProcess>>,
     pending: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
     session_cwds: Mutex<HashMap<String, String>>,
     native_calls: Mutex<HashMap<String, NativeCall>>,
     running: AtomicBool,
+    ready: AtomicBool,
+    generation: std::sync::atomic::AtomicU64,
     binary_path: Mutex<Option<PathBuf>>,
     data_dir: Mutex<Option<PathBuf>>,
 }
@@ -344,11 +347,15 @@ impl AgentHostInner {
         self.running.store(false, Ordering::SeqCst);
     }
 
-    fn mark_exited(&self, app: &AppHandle, reason: &str) {
+    fn mark_exited(&self, app: &AppHandle, reason: &str, generation: u64) {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
         self.process
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
+        self.ready.store(false, Ordering::SeqCst);
         self.fail_pending(app, reason);
         let _ = app.emit(
             STATUS_EVENT_NAME,
@@ -357,74 +364,78 @@ impl AgentHostInner {
     }
 
     fn ensure_started(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
-        if self.running.load(Ordering::SeqCst) {
+        let _startup = self
+            .startup
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.ready.load(Ordering::SeqCst) {
             return Ok(());
         }
 
-        let binary = resolve_sidecar_path()?;
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("读取应用数据目录失败：{error}"))?
-            .join("agent-host");
-        std::fs::create_dir_all(&data_dir)
-            .map_err(|error| format!("创建 Agent Host 数据目录失败：{error}"))?;
+        if !self.running.load(Ordering::SeqCst) {
+            let binary = resolve_sidecar_path()?;
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| format!("读取应用数据目录失败：{error}"))?
+                .join("agent-host");
+            std::fs::create_dir_all(&data_dir)
+                .map_err(|error| format!("创建 Agent Host 数据目录失败：{error}"))?;
 
-        let mut command = Command::new(&binary);
-        command
-            .arg("--data-dir")
-            .arg(&data_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
+            let mut command = Command::new(&binary);
+            command
+                .arg("--data-dir")
+                .arg(&data_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            let mut child = command.spawn().map_err(|error| {
+                format!("启动 Agent Host 失败（{}）：{error}", binary.display())
+            })?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Agent Host stdin 不可用".to_string())?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Agent Host stdout 不可用".to_string())?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| "Agent Host stderr 不可用".to_string())?;
+
+            *self
+                .binary_path
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(binary);
+            *self
+                .data_dir
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(data_dir);
+            *self
+                .process
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(AgentHostProcess {
+                child,
+                stdin: Arc::new(Mutex::new(stdin)),
+            });
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            self.running.store(true, Ordering::SeqCst);
+
+            spawn_stderr_reader(stderr);
+            spawn_stdout_reader(app.clone(), Arc::clone(self), stdout, generation);
+            let _ = app.emit(
+                STATUS_EVENT_NAME,
+                json!({ "running": true, "pid": self.status().pid }),
+            );
         }
-
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("启动 Agent Host 失败（{}）：{error}", binary.display()))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Agent Host stdin 不可用".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Agent Host stdout 不可用".to_string())?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "Agent Host stderr 不可用".to_string())?;
-
-        *self
-            .binary_path
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(binary);
-        *self
-            .data_dir
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(data_dir);
-        *self
-            .process
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(AgentHostProcess {
-            child,
-            stdin: Arc::new(Mutex::new(stdin)),
-        });
-        self.running.store(true, Ordering::SeqCst);
-
-        spawn_stderr_reader(stderr);
-        spawn_stdout_reader(app.clone(), Arc::clone(self), stdout);
-        let _ = app.emit(
-            STATUS_EVENT_NAME,
-            json!({ "running": true, "pid": self.status().pid }),
-        );
-
-        let schedule_id = format!("schedule-restore-{}", uuid::Uuid::new_v4());
-        self.request(&schedule_id, "schedule.restore", None)?;
 
         let tools_id = format!("native-tools-{}", uuid::Uuid::new_v4());
         self.request(
@@ -432,24 +443,25 @@ impl AgentHostInner {
             "tools.configure",
             Some(json!({ "tools": native_tool_descriptors() })),
         )?;
-        // The UI normally rehydrates provider credentials after starting the
-        // sidecar. Scheduled work must also be able to start when no main
-        // WebView is available, so restore the saved credentials directly from
-        // the SQLite-backed provider table. They are sent
-        // only to the in-memory Host registry and never enter an event log.
-        self.rehydrate_persisted_providers(app);
+        // Restore credentials before schedules are armed. A due wake must never
+        // race ahead of the provider registry restoration on a cold Host start.
+        self.rehydrate_persisted_providers(app)?;
+
+        let schedule_id = format!("schedule-restore-{}", uuid::Uuid::new_v4());
+        self.request(&schedule_id, "schedule.restore", None)?;
+        self.ready.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    fn rehydrate_persisted_providers(&self, app: &AppHandle) {
+    fn rehydrate_persisted_providers(&self, app: &AppHandle) -> Result<(), String> {
         let raw = match crate::open_sqlite_connection(app).and_then(|connection| {
             crate::read_structured_app_value(&connection, "omni_provider_configs")
         }) {
             Ok(Some(raw)) => raw,
-            Ok(None) => return,
+            Ok(None) => return Ok(()),
             Err(error) => {
                 eprintln!("[Omni] Agent Host 无法读取已保存的模型配置：{error}");
-                return;
+                return Err("Agent Host 无法恢复已保存的模型配置".into());
             }
         };
 
@@ -457,7 +469,7 @@ impl AgentHostInner {
             Ok(requests) => requests,
             Err(error) => {
                 eprintln!("[Omni] Agent Host 已保存的模型配置格式无效：{error}");
-                return;
+                return Err("Agent Host 已保存的模型配置格式无效".into());
             }
         };
         for (provider, params) in requests {
@@ -465,13 +477,21 @@ impl AgentHostInner {
             if let Err(error) = self.request(&request_id, "provider.configure", Some(params)) {
                 // Do not include the request body: it contains the API key.
                 eprintln!("[Omni] Agent Host 恢复提供方 {provider} 失败：{error}");
+                return Err(format!("Agent Host 无法恢复提供方 {provider}"));
             }
         }
+        Ok(())
     }
 
     fn stop(&self, app: &AppHandle) {
+        let _startup = self
+            .startup
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.ready.store(false, Ordering::SeqCst);
         let shutdown_id = format!("host-shutdown-{}", uuid::Uuid::new_v4());
         let _ = self.request(&shutdown_id, "host.shutdown", None);
+        let generation = self.generation.load(Ordering::SeqCst);
         let process = self
             .process
             .lock()
@@ -491,7 +511,7 @@ impl AgentHostInner {
             }
             let _ = process.child.wait();
         }
-        self.mark_exited(app, "Agent Host 已停止");
+        self.mark_exited(app, "Agent Host 已停止", generation);
     }
 }
 
@@ -557,6 +577,7 @@ fn spawn_stdout_reader(
     app: AppHandle,
     inner: Arc<AgentHostInner>,
     stdout: impl std::io::Read + Send + 'static,
+    generation: u64,
 ) {
     thread::Builder::new()
         .name("omni-agent-host-stdout".to_string())
@@ -572,12 +593,16 @@ fn spawn_stdout_reader(
                         }
                     },
                     Err(error) => {
-                        inner.mark_exited(&app, &format!("读取 Agent Host 输出失败：{error}"));
+                        inner.mark_exited(
+                            &app,
+                            &format!("读取 Agent Host 输出失败：{error}"),
+                            generation,
+                        );
                         return;
                     }
                 }
             }
-            inner.mark_exited(&app, "Agent Host 输出已关闭");
+            inner.mark_exited(&app, "Agent Host 输出已关闭", generation);
         })
         .ok();
 }
@@ -1349,6 +1374,7 @@ pub(crate) fn agent_host_status(state: State<'_, AgentHostState>) -> AgentHostSt
 
 #[tauri::command]
 pub(crate) async fn agent_host_request(
+    app: AppHandle,
     state: State<'_, AgentHostState>,
     request: AgentHostRequestInput,
 ) -> Result<Value, String> {
@@ -1359,6 +1385,7 @@ pub(crate) async fn agent_host_request(
     }
     let params = request.params;
     tauri::async_runtime::spawn_blocking(move || {
+        inner.ensure_started(&app)?;
         let id = uuid::Uuid::new_v4().to_string();
         let result = inner.request(&id, &command, params.clone())?;
         inner.record_session_cwd(&command, &params, &result);
