@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -436,6 +437,16 @@ try {
   }
 
   const second = new HostProcess("second");
+  const savedToolResult = first.events.find((event) =>
+    event.sessionId === created.sessionId && event.type === "tool/result"
+  );
+  const { turn, step, callId, name, isError } = savedToolResult.payload;
+  const verified = await second.request("session.tool-receipts", {
+    sessionId: created.sessionId,
+    calls: [{ turn, step, callId, name }, { turn, step: step + 1, callId, name }],
+  });
+  deepStrictEqual(verified?.receipts, [{ turn, step, callId, name, isError }],
+    "cold Host did not return the exact persisted tool receipt");
   const replayed = await second.request("session.events", {
     sessionId: created.sessionId,
   });
@@ -481,7 +492,7 @@ try {
     sessionId, model, content: "first scheduled prompt",
     run: { runId: "interrupted-run", source: "scheduled" },
   });
-  await interrupted.waitForEvent((event) => event.sessionId === sessionId && event.type === "tool/call");
+  const interruptedCall = await interrupted.waitForEvent((event) => event.sessionId === sessionId && event.type === "tool/call");
   const { promptId } = await interrupted.request("session.followup", {
     sessionId, model, content: "queued scheduled prompt",
     run: { runId: "queued-run", source: "scheduled" },
@@ -492,7 +503,17 @@ try {
 
   for (const label of ["reconcile", "reconcile-again"]) {
     const restarted = new HostProcess(label);
-    // This first command recovers the run directly from its log. No UI,
+    const { turn, step, call } = interruptedCall.payload;
+    const lookup = await restarted.request("session.tool-receipts", {
+      sessionId, calls: [{ turn, step, callId: call.id, name: call.name }],
+    });
+    // The first cold lookup is read-only and cannot invent a receipt. The
+    // second cold lookup sees the unknown receipt persisted by run.outcome.
+    if (label === "reconcile" ? lookup?.receipts?.length !== 0
+      : lookup?.receipts?.length !== 1 || lookup.receipts[0].recovery !== "unknown-outcome") {
+      throw new Error("tool receipt lookup reported a result at the wrong recovery boundary");
+    }
+    // This command recovers the run directly from its log. No UI,
     // provider reconfiguration or replay request participates in recovery.
     const unknown = await restarted.request("run.outcome", { sessionId, runId: "interrupted-run" });
     const queued = await restarted.request("run.outcome", { sessionId, runId: "queued-run" });
@@ -513,7 +534,7 @@ try {
   }
 
   process.stdout.write(
-    `agent-host smoke passed: ${eventTypes.length} events, ${modelRequests.length} model calls, steer + restart + delete + crash reconciliation ok\n`,
+    `agent-host smoke passed: ${eventTypes.length} events, ${modelRequests.length} model calls, steer + restart + delete + tool receipt + crash reconciliation ok\n`,
   );
 } finally {
   await Promise.all([...activeHosts].map((host) => host.kill().catch(() => undefined)));

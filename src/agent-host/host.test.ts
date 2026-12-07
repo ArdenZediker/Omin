@@ -102,6 +102,43 @@ describe("AgentHost schedule restore", () => {
 });
 
 describe("AgentHost", () => {
+  it("returns only durable tool result receipts matching the requested call identity", async () => {
+    const store = new InMemorySessionEventStore();
+    const engine = new AgentRuntime({ store, model: oneTurnModel(), tools: new AgentToolRegistry() });
+    const host = new AgentHost(engine);
+    const sessionId = await engine.createSession({ cwd: "/workspace" });
+    await store.append(sessionId, {
+      type: "tool/result",
+      payload: {
+        turn: 2,
+        step: 3,
+        callId: "call-1",
+        name: "todo_write",
+        isError: false,
+        message: { id: "result-1", role: "tool", createdAt: 1, content: [{ type: "text", text: "saved" }] },
+      },
+    });
+
+    const response = await host.handle(request("receipts", {
+      command: "session.tool-receipts",
+      params: {
+        sessionId,
+        calls: [
+          { turn: 2, step: 3, callId: "call-1", name: "todo_write" },
+          { turn: 2, step: 4, callId: "call-1", name: "todo_write" },
+        ],
+      },
+    }));
+
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        receipts: [{ turn: 2, step: 3, callId: "call-1", name: "todo_write", isError: false }],
+      },
+    });
+    expect(await engine.isRunning(sessionId)).toBe(false);
+  });
+
   it("keeps a run active between turn completion and durable settlement", async () => {
     let releaseSettlement!: () => void;
     const settlementGate = new Promise<void>((resolve) => { releaseSettlement = resolve; });

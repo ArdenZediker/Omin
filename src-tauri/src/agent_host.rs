@@ -263,9 +263,109 @@ fn pending_client_tool_deliveries(
         .map_err(|error| error.to_string())
 }
 
-fn settle_stale_client_tool_deliveries(connection: &rusqlite::Connection) -> Result<(), String> {
+fn unsettled_client_tool_calls(
+    connection: &rusqlite::Connection,
+) -> Result<std::collections::BTreeMap<String, Vec<Value>>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT session_id, turn, step, model_call_id, tool FROM agent_client_tool_deliveries
+             WHERE status IN ('dispatching', 'received', 'result-sent', 'receipt-unverified') AND model_call_id IS NOT NULL",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                json!({
+                    "turn": row.get::<_, i64>(1)?, "step": row.get::<_, i64>(2)?,
+                    "callId": row.get::<_, String>(3)?, "name": row.get::<_, String>(4)?,
+                }),
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut sessions = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    for row in rows {
+        let (session, call) = row.map_err(|error| error.to_string())?;
+        sessions.entry(session).or_default().push(call);
+    }
+    Ok(sessions)
+}
+
+fn apply_cold_tool_receipts(
+    connection: &mut rusqlite::Connection,
+    session_id: &str,
+    requested: &[Value],
+    receipts: Option<&[Value]>,
+) -> Result<(), String> {
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let missing_status = if receipts.is_some() {
+        "outcome-unknown"
+    } else {
+        "receipt-unverified"
+    };
+    for call in requested {
+        // Scope even the absence of a receipt to this exact request. An
+        // unavailable response must not permanently discard a durable receipt.
+        let matches_call = |receipt: &&Value| {
+            ["turn", "step", "callId", "name"]
+                .iter()
+                .all(|key| receipt.get(key) == call.get(key))
+                && receipt["isError"].is_boolean()
+        };
+        if let Some(receipt) = receipts.and_then(|rows| rows.iter().find(matches_call)) {
+            record_host_tool_result_payload(&transaction, Some(session_id), receipt)?;
+        } else {
+            transaction.execute(
+                "UPDATE agent_client_tool_deliveries SET status = ?6, arguments = NULL, claim_token = NULL, updated_at = ?7
+                 WHERE session_id = ?1 AND turn = ?2 AND step = ?3 AND model_call_id = ?4 AND tool = ?5
+                 AND status IN ('dispatching', 'received', 'result-sent', 'receipt-unverified')",
+                rusqlite::params![session_id, call["turn"].as_i64(), call["step"].as_i64(),
+                    call["callId"].as_str(), call["name"].as_str(), missing_status, crate::current_timestamp_ms()],
+            ).map_err(|error| error.to_string())?;
+        }
+    }
+    transaction.commit().map_err(|error| error.to_string())
+}
+
+fn reconcile_stale_client_tool_deliveries(
+    app: &AppHandle,
+    inner: &AgentHostInner,
+) -> Result<(), String> {
+    let sessions = {
+        let (_operation, connection) = delivery_connection(app)?;
+        unsettled_client_tool_calls(&connection)?
+    };
+    for (session_id, calls) in sessions {
+        for batch in calls.chunks(256) {
+            let request_id = format!("delivery-reconcile-{}", uuid::Uuid::new_v4());
+            let response = inner.request(
+                &request_id,
+                "session.tool-receipts",
+                Some(json!({ "sessionId": session_id, "calls": batch })),
+            );
+            let (_operation, mut connection) = delivery_connection(app)?;
+            apply_cold_tool_receipts(
+                &mut connection,
+                &session_id,
+                batch,
+                response
+                    .as_ref()
+                    .ok()
+                    .and_then(|value| value["receipts"].as_array())
+                    .map(Vec::as_slice),
+            )?;
+            if let Err(error) = response {
+                eprintln!("[Omni] 旧工具回执待核对：{error}");
+                break;
+            }
+        }
+    }
+    let (_operation, connection) = delivery_connection(app)?;
     connection.execute(
-        "UPDATE agent_client_tool_deliveries SET status = 'outcome-unknown', arguments = NULL, claim_token = NULL, updated_at = ?1 WHERE status IN ('dispatching', 'received', 'result-sent')",
+        "UPDATE agent_client_tool_deliveries SET status = CASE WHEN model_call_id IS NULL THEN 'outcome-unknown' ELSE 'receipt-unverified' END,
+         arguments = NULL, claim_token = NULL, updated_at = ?1 WHERE status IN ('dispatching', 'received', 'result-sent')",
         [crate::current_timestamp_ms()],
     ).map_err(|error| error.to_string())?;
     Ok(())
@@ -355,9 +455,16 @@ fn record_delivery_status(app: &AppHandle, id: &str, status: &str) {
 }
 
 fn record_host_tool_result(connection: &rusqlite::Connection, event: &Value) -> Result<(), String> {
-    let payload = &event["payload"];
+    record_host_tool_result_payload(connection, event["sessionId"].as_str(), &event["payload"])
+}
+
+fn record_host_tool_result_payload(
+    connection: &rusqlite::Connection,
+    session_id: Option<&str>,
+    payload: &Value,
+) -> Result<(), String> {
     let (Some(session_id), Some(turn), Some(step), Some(call_id), Some(tool), Some(is_error)) = (
-        event["sessionId"].as_str(),
+        session_id,
         payload["turn"].as_i64(),
         payload["step"].as_i64(),
         payload["callId"].as_str(),
@@ -374,7 +481,7 @@ fn record_host_tool_result(connection: &rusqlite::Connection, event: &Value) -> 
     };
     connection
         .execute(
-            "UPDATE agent_client_tool_deliveries SET status = ?6, arguments = NULL, claim_token = NULL, updated_at = ?7 WHERE session_id = ?1 AND turn = ?2 AND step = ?3 AND model_call_id = ?4 AND tool = ?5 AND status IN ('dispatching', 'received', 'result-sent')",
+            "UPDATE agent_client_tool_deliveries SET status = ?6, arguments = NULL, claim_token = NULL, updated_at = ?7 WHERE session_id = ?1 AND turn = ?2 AND step = ?3 AND model_call_id = ?4 AND tool = ?5 AND status IN ('dispatching', 'received', 'result-sent', 'receipt-unverified')",
             rusqlite::params![session_id, turn, step, call_id, tool, status, crate::current_timestamp_ms()],
         )
         .map_err(|error| error.to_string())?;
@@ -572,7 +679,7 @@ impl AgentHostInner {
                 if receipt == Some("not-dispatched") {
                     "not-dispatched"
                 } else {
-                    "outcome-unknown"
+                    "receipt-unverified"
                 },
             );
             return false;
@@ -626,7 +733,8 @@ impl AgentHostInner {
             if let Some(event) = call.request_cancel(&id, reason) {
                 let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
             }
-            record_delivery_status(app, &id, "outcome-unknown");
+            // Keep the row eligible for startup reconciliation. Host may have
+            // committed its receipt before the transport went away.
         }
         self.running.store(false, Ordering::SeqCst);
     }
@@ -657,13 +765,6 @@ impl AgentHostInner {
         }
 
         if !self.running.load(Ordering::SeqCst) {
-            // Anything left in the client bridge from an older Host process
-            // has an ambiguous side-effect boundary. Keep its audit row, but
-            // never replay it into a new WebView.
-            {
-                let (_operation, connection) = delivery_connection(app)?;
-                settle_stale_client_tool_deliveries(&connection)?;
-            }
             let binary = resolve_sidecar_path()?;
             let data_dir = app
                 .path()
@@ -737,6 +838,10 @@ impl AgentHostInner {
         // Restore credentials before schedules are armed. A due wake must never
         // race ahead of the provider registry restoration on a cold Host start.
         self.rehydrate_persisted_providers(app)?;
+
+        // Reconcile durable receipts before arming schedules. This lookup
+        // neither wakes sessions nor replays tools.
+        reconcile_stale_client_tool_deliveries(app, self)?;
 
         let schedule_id = format!("schedule-restore-{}", uuid::Uuid::new_v4());
         self.request(&schedule_id, "schedule.restore", None)?;
@@ -1924,6 +2029,87 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "completed");
+    }
+
+    #[test]
+    fn startup_stale_settlement_preserves_host_reconciled_terminal_rows() {
+        let mut connection = delivery_test_database();
+        claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .expect("claim");
+        settle_client_tool_delivery(&connection, "delivery-1", "result-sent").unwrap();
+        connection.execute(
+            "INSERT INTO agent_client_tool_deliveries
+             (id, tool, arguments_sha256, session_id, turn, step, model_call_id, status, created_at, updated_at)
+             VALUES ('still-running', 'execute_command', 'hash', 'session-2', 2, 1, 'missing-call', 'received', 2, 2)",
+            [],
+        ).unwrap();
+
+        apply_cold_tool_receipts(
+            &mut connection,
+            "session-1",
+            &[json!({ "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write" })],
+            Some(&[json!({ "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write", "isError": false })]),
+        ).unwrap();
+        apply_cold_tool_receipts(
+            &mut connection,
+            "session-2",
+            &[json!({ "turn": 2, "step": 1, "callId": "missing-call", "name": "execute_command" })],
+            Some(&[]),
+        )
+        .unwrap();
+
+        let status = |id: &str| {
+            connection
+                .query_row(
+                    "SELECT status FROM agent_client_tool_deliveries WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(status("delivery-1"), "completed");
+        assert_eq!(status("still-running"), "outcome-unknown");
+    }
+
+    #[test]
+    fn unavailable_cold_receipt_query_remains_retryable() {
+        let mut connection = delivery_test_database();
+        let token = claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .expect("claim");
+        let call = json!({ "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write" });
+        apply_cold_tool_receipts(
+            &mut connection,
+            "session-1",
+            std::slice::from_ref(&call),
+            None,
+        )
+        .unwrap();
+        let calls = unsettled_client_tool_calls(&connection).unwrap();
+        assert_eq!(calls.get("session-1"), Some(&vec![call.clone()]));
+        let row = connection.query_row(
+            "SELECT status, arguments, claim_token FROM agent_client_tool_deliveries WHERE id = 'delivery-1'", [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
+        ).unwrap();
+        assert_eq!(row, ("receipt-unverified".into(), None, None));
+        assert!(!client_tool_delivery_was_claimed(&connection, "delivery-1", &token).unwrap());
+        assert!(claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .is_none());
+
+        let mut receipt = call.clone();
+        receipt["isError"] = json!(false);
+        apply_cold_tool_receipts(&mut connection, "session-1", &[call], Some(&[receipt])).unwrap();
+        assert!(unsettled_client_tool_calls(&connection).unwrap().is_empty());
+        let final_status = connection
+            .query_row(
+                "SELECT status FROM agent_client_tool_deliveries WHERE id = 'delivery-1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        assert_eq!(final_status, "completed");
     }
 
     #[test]

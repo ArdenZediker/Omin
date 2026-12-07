@@ -15,6 +15,18 @@ import type { NativeToolDescriptor } from "./native-bridge";
 import type { ScheduledTaskRecord } from "../chat/types";
 import type { AgentRunOutcome, AgentRunSelector } from "../agent-core/run-projection";
 
+export interface HostToolResultKey {
+  turn: number;
+  step: number;
+  callId: string;
+  name: string;
+}
+
+export interface HostToolResultReceipt extends HostToolResultKey {
+  isError: boolean;
+  recovery?: "unknown-outcome" | "not-dispatched";
+}
+
 export type HostRequest =
   | {
       kind: "request";
@@ -166,6 +178,12 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.tool-receipts";
+      params: { sessionId: AgentSessionId; calls: HostToolResultKey[] };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "tools.list";
       params?: { sessionId?: AgentSessionId };
     }
@@ -205,6 +223,7 @@ export type HostResult =
   | { events: AgentEvent[] }
   | { events: AgentEvent[]; running: boolean }
   | { outcome: AgentRunOutcome | null }
+  | { receipts: HostToolResultReceipt[] }
   | { tools: AgentToolSchema[] }
   | AgentProviderStatus
   | { providers: AgentProviderStatus[] }

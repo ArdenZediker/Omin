@@ -9,12 +9,18 @@ import type {
   HostRequest,
   HostResponse,
   HostResult,
+  HostToolResultKey,
+  HostToolResultReceipt,
 } from "./protocol";
 import type { AgentProviderRegistry } from "./provider-settings";
 import type { NativeToolDescriptor } from "./native-bridge";
 import type { ScheduledTaskHostController, ScheduledTaskWake } from "./schedule-controller";
 
 export type HostNotificationListener = (message: HostNotification) => void;
+
+function toolReceiptKey({ turn, step, callId, name }: HostToolResultKey): string {
+  return JSON.stringify([turn, step, callId, name]);
+}
 
 export interface HostToolConfigurator {
   configureTools(tools: NativeToolDescriptor[]): AgentToolSchema[];
@@ -240,6 +246,22 @@ export class AgentHost {
         });
       case "run.outcome":
         return { outcome: await this.runtime.readRunOutcome(request.params.sessionId, request.params) };
+      case "session.tool-receipts": {
+        const { sessionId, calls } = request.params;
+        if (!Array.isArray(calls) || calls.length > 256) throw new Error("Invalid tool receipt batch");
+        const requested = new Set(calls.map(toolReceiptKey));
+        const receipts: HostToolResultReceipt[] = [];
+        if (requested.size === 0) return { receipts };
+        // Inspect only persisted events; do not activate or repair a session.
+        const { events } = await this.runtime.inspectEvents(sessionId);
+        for (const event of events) {
+          if (event.type !== "tool/result" || !requested.delete(toolReceiptKey(event.payload))) continue;
+          const { turn, step, callId, name, isError, recovery } = event.payload;
+          receipts.push({ turn, step, callId, name, isError, ...(recovery ? { recovery } : {}) });
+          if (requested.size === 0) break;
+        }
+        return { receipts };
+      }
       case "session.events": {
         this.trackSession(request.params.sessionId);
         const events = await this.runtime.readEvents(request.params.sessionId, {
