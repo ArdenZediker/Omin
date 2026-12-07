@@ -593,6 +593,65 @@ describe("runSubAgent", () => {
     expect(result.outputText).toContain("更新团队任务失败：任务已被其他成员认领");
   });
 
+  it("reassign-task 操作转发新负责人和原因", async () => {
+    const manageBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["manageBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.action).toBe("reassign-task");
+      expect(options.runId).toBe("team-run-1");
+      expect(options.taskId).toBe("task-3");
+      expect(options.ownerMemberId).toBe("reviewer");
+      expect(options.reason).toBe("原负责人需要优先处理阻塞任务。");
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      return "团队任务 task-3 | pending | 负责人 reviewer";
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "reassign-task",
+        runId: " team-run-1 ",
+        taskId: " task-3 ",
+        ownerMemberId: " reviewer ",
+        reason: " 原负责人需要优先处理阻塞任务。 ",
+      }),
+      context: makeContext({ manageBackgroundSubAgent, signal: new AbortController().signal }),
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("task-3 | pending");
+    expect(manageBackgroundSubAgent).toHaveBeenCalledOnce();
+  });
+
+  it("reassign-task 缺少必要字段时拒绝且不透传", async () => {
+    const manageBackgroundSubAgent = vi.fn();
+    const result = await runSubAgent({
+      args: JSON.stringify({ action: "reassign-task", runId: "team-run-1", taskId: "task-3" }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("reassign-task 需要 runId、taskId 和新负责人 ownerMemberId");
+    expect(manageBackgroundSubAgent).not.toHaveBeenCalled();
+  });
+
+  it("reassign-task 上层校验失败时降级为失败结果", async () => {
+    const manageBackgroundSubAgent = vi.fn(async () => {
+      throw new Error("重派负责人不属于当前团队：reviewer");
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "reassign-task",
+        runId: "team-run-1",
+        taskId: "task-3",
+        ownerMemberId: "reviewer",
+        reason: "负责人不可用",
+      }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.outputText).toContain("重派团队任务失败：重派负责人不属于当前团队");
+  });
+
   it("后台团队派遣把动态任务说明注入对应成员任务", async () => {
     const team = {
       id: "team-task-context",

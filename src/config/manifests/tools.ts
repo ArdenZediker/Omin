@@ -671,15 +671,16 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
       "For an active durable expert-team run, you may append a bounded task with {action:'create-task', runId, title, description, ownerMemberId, blockedBy?}; only current team members and existing run tasks are allowed, and validation rejects dependency cycles. " +
       "Update an assigned task with {action:'update-task', runId, taskId, taskStatus, ownerMemberId, taskReport?}; claim with in_progress, then finish with completed or blocked plus a concise report. Only the assigned member may update a task, and finished tasks cannot be reopened. " +
+      "The team lead may move an unfinished task with {action:'reassign-task', runId, taskId, ownerMemberId, reason?}; the registry resets it to pending and rejects terminal or invalid owners. " +
       "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "status", "wait", "message", "interrupt", "create-task", "update-task"],
+          enum: ["list", "status", "wait", "message", "interrupt", "create-task", "update-task", "reassign-task"],
           description:
-            "Background task control operation. create-task appends one bounded task; update-task claims or finishes an assigned task on an active durable expert-team run; list/status/wait/message/interrupt manage child-agent runs.",
+            "Background task control operation. create-task appends one bounded task; update-task claims or finishes an assigned task on an active durable expert-team run; reassign-task moves an unfinished task to a different team member; list/status/wait/message/interrupt manage child-agent runs.",
         },
         runId: {
           type: "string",
@@ -687,7 +688,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         },
         taskId: {
           type: "string",
-          description: "Existing task-board task id for action=update-task.",
+          description: "Existing task-board task id for action=update-task or action=reassign-task.",
         },
         taskStatus: {
           type: "string",
@@ -716,7 +717,11 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         },
         ownerMemberId: {
           type: "string",
-          description: "Team member id that owns action=create-task; must belong to the selected team.",
+          description: "Team member id that owns action=create-task or receives action=reassign-task; must belong to the active team.",
+        },
+        reason: {
+          type: "string",
+          description: "Optional concise handoff reason for action=reassign-task.",
         },
         blockedBy: {
           type: "array",

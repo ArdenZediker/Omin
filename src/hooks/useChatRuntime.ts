@@ -814,6 +814,32 @@ export function useChatRuntime({
             : "受阻";
         return `团队任务 ${task.id} | ${task.status} | ${suffix}`;
       }
+      if (request.action === "reassign-task") {
+        const teamRun = expertTeamRegistry.listRunsForParentSession(parentSessionId)
+          .find((entry) => entry.id === request.runId);
+        if (!teamRun) throw new Error("找不到当前会话拥有的团队运行 runId");
+        const task = expertTeamRegistry.reassignTask(teamRun.id, request.taskId ?? "", {
+          ownerMemberId: request.ownerMemberId ?? "",
+          ...(request.reason?.trim() ? { reason: request.reason.trim() } : {}),
+        });
+        const memberRecord = listBackgroundSubAgents(parentSessionId).find((record) =>
+          record.parentSessionId === parentSessionId
+          && record.teamMemberId === task.ownerMemberId
+          && isBackgroundSubAgentActive(record.status)
+        );
+        if (!memberRecord) {
+          return `团队任务 ${task.id} | ${task.status} | 负责人 ${task.ownerMemberId}；该成员没有活跃后台会话，将在下次派遣时消费。`;
+        }
+        await steerAgentHostTurn({
+          omniSessionId: memberRecord.childSessionId,
+          content:
+            `任务板有重派更新：请检查任务 ${task.id}「${task.title}」，你是新负责人 ${task.ownerMemberId}。`
+            + "先检查任务板上下文，再使用 agent 工具 update-task 将该任务改为 in_progress。",
+          modelId: memberRecord.model,
+          startupTimeoutMs: 2_000,
+        });
+        return `团队任务 ${task.id} | ${task.status} | 负责人 ${task.ownerMemberId}；已通知其活跃后台会话接手。`;
+      }
       const record = request.runId ? readBackgroundSubAgent(request.runId) : null;
       if (!record || record.parentSessionId !== parentSessionId) {
         throw new Error("找不到当前会话拥有的后台子 Agent runId");

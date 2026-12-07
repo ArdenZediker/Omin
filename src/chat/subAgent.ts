@@ -303,7 +303,7 @@ export type SubAgentRunContext = {
     onComplete: (result: { status: "completed" | "failed" | "interrupted"; report?: string; error?: string }) => void;
   }) => Promise<void>;
   manageBackgroundSubAgent?: (options: {
-    action: "list" | "status" | "wait" | "message" | "interrupt" | "create-task" | "update-task";
+    action: "list" | "status" | "wait" | "message" | "interrupt" | "create-task" | "update-task" | "reassign-task";
     runId?: string;
     taskId?: string;
     taskStatus?: "in_progress" | "completed" | "blocked";
@@ -311,6 +311,7 @@ export type SubAgentRunContext = {
     title?: string;
     description?: string;
     ownerMemberId?: string;
+    reason?: string;
     blockedBy?: string[];
     message?: string;
     timeoutMs?: number;
@@ -567,8 +568,31 @@ export async function runSubAgent(options: {
           return { status: "failed", outputText: `更新团队任务失败：${error instanceof Error ? error.message : String(error)}` };
         }
       }
+      if (action === "reassign-task") {
+        if (!context.manageBackgroundSubAgent) {
+          return { status: "rejected", outputText: "后台子 Agent 控制服务尚未就绪。" };
+        }
+        const taskId = typeof value.taskId === "string" ? value.taskId.trim() : "";
+        const ownerMemberId = typeof value.ownerMemberId === "string" ? value.ownerMemberId.trim() : "";
+        const reason = typeof value.reason === "string" ? value.reason.trim() : "";
+        if (!runId || !taskId || !ownerMemberId) {
+          return { status: "rejected", outputText: "reassign-task 需要 runId、taskId 和新负责人 ownerMemberId。" };
+        }
+        try {
+          return { status: "completed", outputText: await context.manageBackgroundSubAgent({
+            action: "reassign-task",
+            runId,
+            taskId,
+            ownerMemberId,
+            ...(reason ? { reason } : {}),
+            ...(context.signal ? { signal: context.signal } : {}),
+          }) };
+        } catch (error) {
+          return { status: "failed", outputText: `重派团队任务失败：${error instanceof Error ? error.message : String(error)}` };
+        }
+      }
       if (!["list", "status", "wait", "message", "interrupt"].includes(action)) {
-        return { status: "rejected", outputText: "后台任务操作仅支持 list、status、wait、message、interrupt、create-task、update-task。" };
+        return { status: "rejected", outputText: "后台任务操作仅支持 list、status、wait、message、interrupt、create-task、update-task、reassign-task。" };
       }
       if (!context.manageBackgroundSubAgent) {
         return { status: "rejected", outputText: "后台子 Agent 控制服务尚未就绪。" };
