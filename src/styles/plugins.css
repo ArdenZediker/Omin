@@ -2522,6 +2522,72 @@
   color: var(--omni-app-muted);
 }
 
+.expert-team-manager__task-form {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--omni-border);
+  background: var(--omni-soft-bg);
+}
+
+.expert-team-manager__task-form input,
+.expert-team-manager__task-form select,
+.expert-team-manager__task-form textarea {
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--omni-border);
+  background: var(--omni-bg);
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.expert-team-manager__task-form textarea {
+  min-height: 56px;
+  resize: vertical;
+}
+
+.expert-team-manager__task-dependencies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--omni-app-muted);
+  font-size: 11px;
+}
+
+.expert-team-manager__task-dependencies label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.expert-team-manager__task-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.expert-team-manager__task-form-actions button {
+  padding: 4px 9px;
+  border: 1px solid var(--omni-border);
+  background: transparent;
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.expert-team-manager__task-form-actions button[type="submit"] {
+  border-color: color-mix(in srgb, var(--omni-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--omni-accent) 12%, transparent);
+  color: var(--omni-accent);
+}
+
+.expert-team-manager__task-form-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .expert-team-manager__stop {
   margin-left: 10px;
   padding: 3px 7px;

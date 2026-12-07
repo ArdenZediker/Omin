@@ -65,6 +65,11 @@ export default function ExpertTeamManager({
   const [memberExpertId, setMemberExpertId] = useState("");
   const [memberRole, setMemberRole] = useState("");
   const [error, setError] = useState("");
+  const [taskFormRunId, setTaskFormRunId] = useState("");
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskOwnerMemberId, setTaskOwnerMemberId] = useState("");
+  const [taskBlockedBy, setTaskBlockedBy] = useState<string[]>([]);
   const teamRuns = useMemo(
     () => draft ? expertTeamRegistry.listRuns(draft.id).sort((left, right) => right.updatedAt - left.updatedAt) : [],
     [draft?.id, runVersion],
@@ -133,6 +138,36 @@ export default function ExpertTeamManager({
       }
       if (draft?.id === team.id) setDraft(null);
       setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+  const openTaskForm = (runId: string) => {
+    setTaskFormRunId(runId);
+    setTaskTitle("");
+    setTaskDescription("");
+    setTaskOwnerMemberId(draft?.members[0]?.id ?? "");
+    setTaskBlockedBy([]);
+    setError("");
+  };
+  const closeTaskForm = () => {
+    setTaskFormRunId("");
+    setTaskTitle("");
+    setTaskDescription("");
+    setTaskOwnerMemberId("");
+    setTaskBlockedBy([]);
+  };
+  const createTask = (runId: string) => {
+    if (!draft) return;
+    try {
+      const task = expertTeamRegistry.createTask(runId, {
+        title: taskTitle,
+        description: taskDescription,
+        ownerMemberId: taskOwnerMemberId,
+        ...(taskBlockedBy.length ? { blockedBy: taskBlockedBy } : {}),
+      });
+      closeTaskForm();
+      setError(`已追加团队任务 ${task.id}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -283,6 +318,64 @@ export default function ExpertTeamManager({
                           <div className="expert-team-manager__run-content">
                             <div className="expert-team-manager__run-group">
                               <div className="expert-team-manager__run-label"><ListTodo size={13} /> 任务板</div>
+                              {run.status === "running" && taskFormRunId !== run.id && (
+                                <button type="button" className="expert-team-manager__inline-action" onClick={() => openTaskForm(run.id)}>
+                                  <Plus size={12} /> 追加任务
+                                </button>
+                              )}
+                              {run.status === "running" && taskFormRunId === run.id && (
+                                <form
+                                  className="expert-team-manager__task-form"
+                                  aria-label="追加团队任务"
+                                  onSubmit={(event) => {
+                                    event.preventDefault();
+                                    createTask(run.id);
+                                  }}
+                                >
+                                  <input
+                                    aria-label="动态任务标题"
+                                    value={taskTitle}
+                                    onChange={(event) => setTaskTitle(event.target.value)}
+                                    placeholder="任务标题"
+                                  />
+                                  <textarea
+                                    aria-label="动态任务说明"
+                                    value={taskDescription}
+                                    onChange={(event) => setTaskDescription(event.target.value)}
+                                    placeholder="任务说明、期望交付和核对标准"
+                                  />
+                                  <select
+                                    aria-label="动态任务负责人"
+                                    value={taskOwnerMemberId}
+                                    onChange={(event) => setTaskOwnerMemberId(event.target.value)}
+                                  >
+                                    <option value="">选择负责人</option>
+                                    {draft.members.map((member) => (
+                                      <option key={member.id} value={member.id}>{member.name || member.id}</option>
+                                    ))}
+                                  </select>
+                                  {tasks.length > 0 && (
+                                    <div className="expert-team-manager__task-dependencies" aria-label="动态任务依赖">
+                                      {tasks.map((task) => (
+                                        <label key={task.id}>
+                                          <input
+                                            type="checkbox"
+                                            checked={taskBlockedBy.includes(task.id)}
+                                            onChange={(event) => setTaskBlockedBy(event.target.checked
+                                              ? [...taskBlockedBy, task.id]
+                                              : taskBlockedBy.filter((id) => id !== task.id))}
+                                          />
+                                          {task.title}
+                                        </label>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <div className="expert-team-manager__task-form-actions">
+                                    <button type="button" onClick={closeTaskForm}>取消</button>
+                                    <button type="submit" disabled={!taskTitle.trim() || !taskDescription.trim() || !taskOwnerMemberId}>追加</button>
+                                  </div>
+                                </form>
+                              )}
                               {tasks.length > 0 ? tasks.map((task) => (
                                 <div className="expert-team-manager__run-task" key={task.id}>
                                   <span>{task.title}</span>
