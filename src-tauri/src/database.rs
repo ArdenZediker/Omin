@@ -35,7 +35,8 @@ use crate::knowledge_schema::{
 };
 use crate::storage::{
     has_structured_chat_storage, read_kv, read_structured_app_value, save_structured_chat_storage,
-    write_structured_app_value, KNOWLEDGE_MULTIMODAL_CONFIG_KEY,
+    write_structured_app_value, SessionWorkspaceRecovery, AGENT_HOST_SESSION_MAP_KEY,
+    KNOWLEDGE_MULTIMODAL_CONFIG_KEY,
 };
 
 /// 判断表/视图是否存在（表名来自代码常量，非用户输入，直接拼接安全）。
@@ -377,12 +378,14 @@ fn migrate_legacy_chat_kv_to_structured(
         return Ok(());
     }
 
+    let recovery =
+        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(app).ok(), None);
     save_structured_chat_storage(
         connection,
-        app,
         projects_json.as_deref().unwrap_or("[]"),
         sessions_json.as_deref().unwrap_or("[]"),
         &crate::storage_paths::chat_sessions_root(app)?,
+        &recovery,
     )
 }
 
@@ -400,6 +403,7 @@ fn migrate_legacy_app_kv_to_structured(connection: &Connection) -> Result<(), St
         "omni_character_scale",
         "omni_character_model",
         "omni_installed_plugins",
+        AGENT_HOST_SESSION_MAP_KEY,
         "omni_expert_drafts_v1",
         "omni_expert_library_v1",
         "omni_workbuddy_expert_catalog_v1",

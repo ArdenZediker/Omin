@@ -42,8 +42,8 @@ export const DEFAULT_PROJECT_ID = "project-basic-chat";
  *
  * 仿 codex 的 `~/.codex`：未显式绑定工作空间的会话/项目，文件操作统一落到这里，
  * 保证「不指定空间也能对话、也能执行文件工具」。Rust 侧 `fallback_workspace_root`
- * 是权威来源（落盘时补全），TS 侧仅在已知数据根时提供该路径用于展示与写串行化键；
- * 未知时返回空串，由 Rust 在文件操作/落盘时补全，行为一致。
+ * 是权威来源（加载会话及文件操作时按需创建），TS 侧在已知数据根时提供同一个候选路径；
+ * 旧会话的空目录可以在运行时回退，不代表其历史工作目录已经固化。
  */
 let cachedDataRootPath = "";
 

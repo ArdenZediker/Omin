@@ -1,17 +1,18 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
+use sha2::Digest;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs;
 use std::fs::OpenOptions;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::current_timestamp_ms;
-use crate::storage_paths::fallback_workspace_root;
-use tauri::AppHandle;
 
 pub(crate) const KNOWLEDGE_EMBEDDING_CONFIG_KEY: &str = "omni_knowledge_embedding_profile";
 pub(crate) const KNOWLEDGE_MULTIMODAL_CONFIG_KEY: &str = "omni_knowledge_multimodal_profile";
@@ -117,8 +118,8 @@ struct DbChatSession {
     created_at: i64,
     updated_at: i64,
     usage: DbChatUsageStats,
-    /// 会话固化的工作目录（effective workspace）。空字符串 = 未绑定，落盘时由
-    /// `fallback_workspace_root` 补全为兜底目录，保证「永远有 cwd」（仿 codex）。
+    /// 会话固化的工作目录（effective workspace）。空字符串表示旧数据尚未能可靠恢复；
+    /// 前端运行时仍可使用项目/全局兜底目录，但不能把该兜底值写回成会话的固化目录。
     #[serde(default)]
     workspace_path: String,
     /// 会话绑定的专家快照。前端首次召唤专家时写入，后续消息沿用同一版本配置。
@@ -1210,6 +1211,7 @@ pub(crate) fn has_structured_chat_storage(connection: &Connection) -> Result<boo
 pub(crate) fn load_structured_chat_storage(
     connection: &Connection,
     sessions_root: &Path,
+    recovery: &SessionWorkspaceRecovery,
 ) -> Result<ChatStoragePayload, String> {
     let mut project_stmt = connection
         .prepare(
@@ -1300,6 +1302,7 @@ pub(crate) fn load_structured_chat_storage(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| err.to_string())?;
 
+    drop(session_stmt);
     let sessions: Vec<DbChatSession> = raw_sessions
         .into_iter()
         .map(
@@ -1346,6 +1349,7 @@ pub(crate) fn load_structured_chat_storage(
                     serde_json::from_str::<serde_json::Value>(&expert_binding_json)
                         .ok()
                         .filter(|value| !value.is_null());
+                let workspace_path = recovery.restore_existing(connection, &id, workspace_path)?;
                 Ok(DbChatSession {
                     id,
                     project_id,
@@ -1369,16 +1373,176 @@ pub(crate) fn load_structured_chat_storage(
     })
 }
 
+pub(crate) const AGENT_HOST_SESSION_MAP_KEY: &str = "omni_agent_host_sessions_v1";
+// session/created can contain imported history. Limit the first record without reading the full transcript.
+const MAX_AGENT_HOST_SESSION_CREATED_EVENT_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct AgentHostSessionCreatedEvent {
+    seq: u64,
+    #[serde(rename = "sessionId")]
+    session_id: String,
+    #[serde(rename = "type")]
+    event_type: String,
+    payload: AgentHostSessionCreatedPayload,
+}
+
+#[derive(Deserialize)]
+struct AgentHostSessionCreatedPayload {
+    cwd: String,
+}
+
+/// 从只读 Agent Host 首事件恢复旧 Omni 会话的工作目录。
+/// 映射值兼容旧版字符串和当前 `{hostSessionId}` 对象格式。
+fn read_host_session_workspace(mapped: &JsonValue, agent_host_root: &Path) -> Option<String> {
+    let host_session_id = match mapped {
+        JsonValue::String(value) => value,
+        JsonValue::Object(_) => mapped.get("hostSessionId")?.as_str()?,
+        _ => return None,
+    };
+    if host_session_id.trim().is_empty() {
+        return None;
+    }
+
+    let digest = sha2::Sha256::digest(host_session_id.as_bytes());
+    let path = agent_host_root.join(format!("{digest:x}.jsonl"));
+    if !path.is_file() {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut first_line = Vec::new();
+    let read = std::io::BufReader::new(file)
+        .take(MAX_AGENT_HOST_SESSION_CREATED_EVENT_BYTES + 1)
+        .read_until(b'\n', &mut first_line)
+        .ok()?;
+    if read == 0
+        || read as u64 > MAX_AGENT_HOST_SESSION_CREATED_EVENT_BYTES
+        || first_line.last() != Some(&b'\n')
+    {
+        return None;
+    }
+
+    let event: AgentHostSessionCreatedEvent = serde_json::from_slice(&first_line).ok()?;
+    if event.seq != 1
+        || event.session_id != host_session_id
+        || event.event_type != "session/created"
+    {
+        return None;
+    }
+    let cwd = event.payload.cwd.trim();
+    let path = Path::new(cwd);
+    if cwd.contains('\0') || !path.is_absolute() {
+        return None;
+    }
+    Some(cwd.to_string())
+}
+
+/// 只回填空目录字段；已固化的用户路径（包括旧版兜底目录）不会被覆盖。
+pub(crate) struct SessionWorkspaceRecovery<'a> {
+    agent_host_root: Option<PathBuf>,
+    legacy_session_map_json: Option<&'a str>,
+    session_map: OnceCell<JsonMap<String, JsonValue>>,
+}
+
+impl<'a> SessionWorkspaceRecovery<'a> {
+    pub(crate) fn new(
+        agent_host_root: Option<PathBuf>,
+        legacy_session_map_json: Option<&'a str>,
+    ) -> Self {
+        Self {
+            agent_host_root,
+            legacy_session_map_json,
+            session_map: OnceCell::new(),
+        }
+    }
+
+    fn historical_path(&self, connection: &Connection, id: &str) -> Result<Option<String>, String> {
+        let Some(root) = self.agent_host_root.as_deref() else {
+            return Ok(None);
+        };
+        if self.session_map.get().is_none() {
+            let persisted = match read_structured_app_value(connection, AGENT_HOST_SESSION_MAP_KEY)?
+            {
+                Some(value) => Some(value),
+                None => read_kv(connection, AGENT_HOST_SESSION_MAP_KEY)?,
+            };
+            let parsed = persisted
+                .as_deref()
+                .or(self.legacy_session_map_json)
+                .and_then(|value| serde_json::from_str(value).ok())
+                .unwrap_or_default();
+            self.session_map.get_or_init(|| parsed);
+        }
+        Ok(self
+            .session_map
+            .get()
+            .and_then(|map| map.get(id))
+            .and_then(|mapped| read_host_session_workspace(mapped, root)))
+    }
+
+    fn stored_path(connection: &Connection, id: &str) -> Result<Option<String>, String> {
+        connection
+            .query_row(
+                "SELECT workspace_path FROM chat_sessions WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|error| error.to_string())
+    }
+
+    fn restore_existing(
+        &self,
+        connection: &Connection,
+        id: &str,
+        observed: String,
+    ) -> Result<String, String> {
+        if !observed.trim().is_empty() {
+            return Ok(observed);
+        }
+        let Some(path) = self.historical_path(connection, id)? else {
+            return Ok(observed);
+        };
+        let updated = connection.execute(
+            "UPDATE chat_sessions SET workspace_path = ?1 WHERE id = ?2 AND COALESCE(workspace_path, '') = ?3",
+            params![path, id, observed],
+        ).map_err(|error| error.to_string())?;
+        if updated == 0 {
+            return Ok(Self::stored_path(connection, id)?.unwrap_or(observed));
+        }
+        Ok(path)
+    }
+
+    fn path_for_write(
+        &self,
+        connection: &Connection,
+        session: &DbChatSession,
+    ) -> Result<String, String> {
+        if !session.workspace_path.trim().is_empty() {
+            return Ok(session.workspace_path.clone());
+        }
+        if let Some(stored) =
+            Self::stored_path(connection, &session.id)?.filter(|path| !path.trim().is_empty())
+        {
+            return Ok(stored);
+        }
+        Ok(self
+            .historical_path(connection, &session.id)?
+            .unwrap_or_default())
+    }
+}
+
 pub(crate) fn save_structured_chat_storage(
     connection: &Connection,
-    app: &AppHandle,
     projects_json: &str,
     sessions_json: &str,
     sessions_root: &Path,
+    recovery: &SessionWorkspaceRecovery,
 ) -> Result<(), String> {
     let projects: Vec<DbProject> =
         serde_json::from_str(projects_json).map_err(|err| err.to_string())?;
-    let mut sessions: Vec<DbChatSession> =
+    let sessions: Vec<DbChatSession> =
         serde_json::from_str(sessions_json).map_err(|err| err.to_string())?;
 
     // 项目 id → 会话目录分桶名。写会话文件与清理幽灵目录都要用它定位所在桶。
@@ -1443,15 +1607,8 @@ pub(crate) fn save_structured_chat_storage(
             )
             .map_err(|err| err.to_string())?;
 
-        for session in sessions.iter_mut() {
-            // 固化 effective workspace：未绑定则回退到兜底目录（仿 codex 永远有 cwd）。
-            // 解析后写回 session，使返回的 sessions_json 也携带固化值，前端重载后保持一致。
-            let resolved = if session.workspace_path.trim().is_empty() {
-                fallback_workspace_root(app)?.to_string_lossy().into_owned()
-            } else {
-                session.workspace_path.clone()
-            };
-            session.workspace_path = resolved;
+        for session in &sessions {
+            let workspace_path = recovery.path_for_write(&tx, session)?;
             stmt.execute(params![
                 session.id,
                 session.project_id,
@@ -1471,7 +1628,7 @@ pub(crate) fn save_structured_chat_storage(
                 session.created_at,
                 session.updated_at,
                 serde_json::to_string(&session.usage).map_err(|err| err.to_string())?,
-                &session.workspace_path,
+                workspace_path,
                 serde_json::to_string(&session.expert_binding).map_err(|err| err.to_string())?,
             ])
             .map_err(|err| err.to_string())?;
@@ -1530,18 +1687,17 @@ pub(crate) fn save_structured_chat_storage(
 /// （幽灵复活 / 幽灵清理），所以它只能写自己确实拥有的会话。
 pub(crate) fn upsert_chat_sessions(
     connection: &Connection,
-    app: &AppHandle,
     sessions_json: &str,
     sessions_root: &Path,
+    recovery: &SessionWorkspaceRecovery,
 ) -> Result<(), String> {
-    let mut sessions: Vec<DbChatSession> =
+    let sessions: Vec<DbChatSession> =
         serde_json::from_str(sessions_json).map_err(|err| err.to_string())?;
     if sessions.is_empty() {
         return Ok(());
     }
 
-    let tx = connection
-        .unchecked_transaction()
+    let tx = rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
         .map_err(|err| err.to_string())?;
 
     {
@@ -1555,14 +1711,8 @@ pub(crate) fn upsert_chat_sessions(
             )
             .map_err(|err| err.to_string())?;
 
-        for session in sessions.iter_mut() {
-            // 与整快照写一致：未绑定工作空间则回退到兜底目录（保证永远有 cwd）。
-            let resolved = if session.workspace_path.trim().is_empty() {
-                fallback_workspace_root(app)?.to_string_lossy().into_owned()
-            } else {
-                session.workspace_path.clone()
-            };
-            session.workspace_path = resolved;
+        for session in &sessions {
+            let workspace_path = recovery.path_for_write(&tx, session)?;
             stmt.execute(params![
                 session.id,
                 session.project_id,
@@ -1582,7 +1732,7 @@ pub(crate) fn upsert_chat_sessions(
                 session.created_at,
                 session.updated_at,
                 serde_json::to_string(&session.usage).map_err(|err| err.to_string())?,
-                &session.workspace_path,
+                workspace_path,
                 serde_json::to_string(&session.expert_binding).map_err(|err| err.to_string())?,
             ])
             .map_err(|err| err.to_string())?;
@@ -1787,6 +1937,7 @@ mod session_file_tests {
     use super::*;
     use std::fs;
     use std::io::Write;
+    use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1798,6 +1949,246 @@ mod session_file_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("创建临时目录");
         dir
+    }
+
+    fn write_host_created_event(root: &Path, host_session_id: &str, cwd: &str, suffix: &str) {
+        fs::create_dir_all(root).expect("创建 Host 临时目录");
+        let digest = sha2::Sha256::digest(host_session_id.as_bytes());
+        let path = root.join(format!("{digest:x}.jsonl"));
+        let event = serde_json::json!({
+            "seq": 1,
+            "sessionId": host_session_id,
+            "type": "session/created",
+            "at": 100,
+            "payload": { "cwd": cwd, "history": [{"content": "ignored"}] }
+        });
+        fs::write(path, format!("{event}{suffix}")).expect("写入 Host 首事件");
+    }
+
+    #[test]
+    fn host_workspace_recovery_supports_legacy_and_current_session_maps() {
+        let root = temp_root();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        write_host_created_event(&root, "host-session", &cwd, "\n{\"later\":true}\n");
+
+        for map in [
+            serde_json::json!({ "omni-session": "host-session" }),
+            serde_json::json!({ "omni-session": { "hostSessionId": "host-session" } }),
+        ] {
+            assert_eq!(
+                read_host_session_workspace(&map["omni-session"], &root).as_deref(),
+                Some(cwd.as_str()),
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn host_workspace_recovery_rejects_unverified_or_incomplete_events() {
+        let root = temp_root();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        write_host_created_event(&root, "host-session", &cwd, "\n");
+        let map = serde_json::json!({ "hostSessionId": "host-session" });
+        let mismatch_root = temp_root();
+        write_host_created_event(&mismatch_root, "different-host-session", &cwd, "\n");
+        let mapped_digest = sha2::Sha256::digest(b"host-session");
+        let wrong_digest = sha2::Sha256::digest(b"different-host-session");
+        fs::copy(
+            mismatch_root.join(format!("{wrong_digest:x}.jsonl")),
+            root.join(format!("{mapped_digest:x}.jsonl")),
+        )
+        .expect("覆盖为身份不符的首事件");
+        assert_eq!(read_host_session_workspace(&map, &root), None);
+
+        write_host_created_event(&root, "host-session", &cwd, "");
+        assert_eq!(read_host_session_workspace(&map, &root), None);
+
+        let relative_root = temp_root();
+        write_host_created_event(&relative_root, "host-session", "relative/project", "\n");
+        assert_eq!(read_host_session_workspace(&map, &relative_root), None);
+
+        let event_path = root.join(format!("{mapped_digest:x}.jsonl"));
+        for event in [
+            serde_json::json!({"seq":2,"sessionId":"host-session","type":"session/created","payload":{"cwd":cwd}}),
+            serde_json::json!({"seq":1,"sessionId":"host-session","type":"tool/result","payload":{"cwd":cwd}}),
+            serde_json::json!({"seq":1,"sessionId":"host-session","type":"session/created","payload":{"cwd":12}}),
+        ] {
+            fs::write(&event_path, format!("{event}\n")).unwrap();
+            assert_eq!(read_host_session_workspace(&map, &root), None);
+        }
+        fs::write(&event_path, b"{broken-json}\n").unwrap();
+        assert_eq!(read_host_session_workspace(&map, &root), None);
+        assert_eq!(
+            read_host_session_workspace(&serde_json::json!({"hostSessionId":true}), &root),
+            None
+        );
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&mismatch_root);
+        let _ = fs::remove_dir_all(&relative_root);
+    }
+
+    #[test]
+    fn host_workspace_recovery_bounds_first_record_and_ignores_later_records() {
+        let root = temp_root();
+        let cwd = root.to_string_lossy().into_owned();
+        let digest = sha2::Sha256::digest(b"host-session");
+        let path = root.join(format!("{digest:x}.jsonl"));
+        let map = serde_json::json!("host-session");
+        // Even valid JSON is not accepted once the bounded first record has been exceeded.
+        let event = serde_json::json!({"seq":1,"sessionId":"host-session","type":"session/created","payload":{"cwd":cwd,"history":"x".repeat(MAX_AGENT_HOST_SESSION_CREATED_EVENT_BYTES as usize)}});
+        fs::write(&path, format!("{event}\n")).unwrap();
+        assert_eq!(read_host_session_workspace(&map, &root), None);
+        write_host_created_event(&root, "host-session", &cwd, "\n{damaged-tail");
+        assert_eq!(read_host_session_workspace(&map, &root), Some(cwd));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workspace_recovery_uses_durable_mapping_before_browser_mirror() {
+        let root = temp_root();
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);"
+        ).unwrap();
+        let correct_cwd = root.join("correct").to_string_lossy().into_owned();
+        let stale_cwd = root.join("stale").to_string_lossy().into_owned();
+        write_host_created_event(&root, "correct-host", &correct_cwd, "\n");
+        write_host_created_event(&root, "stale-host", &stale_cwd, "\n");
+        let browser = r#"{"omni":"stale-host"}"#;
+        let correct = r#"{"omni":{"hostSessionId":"correct-host"}}"#;
+        write_kv(&connection, AGENT_HOST_SESSION_MAP_KEY, correct).unwrap();
+        let recovery = SessionWorkspaceRecovery::new(Some(root.clone()), Some(browser));
+        assert_eq!(
+            recovery.historical_path(&connection, "omni").unwrap(),
+            Some(correct_cwd.clone())
+        );
+        write_structured_app_value(&connection, AGENT_HOST_SESSION_MAP_KEY, correct).unwrap();
+        write_kv(&connection, AGENT_HOST_SESSION_MAP_KEY, browser).unwrap();
+        let recovery = SessionWorkspaceRecovery::new(Some(root.clone()), Some(browser));
+        assert_eq!(
+            recovery.historical_path(&connection, "omni").unwrap(),
+            Some(correct_cwd)
+        );
+        // An explicitly cleared map must not fall through to stale browser state.
+        write_structured_app_value(&connection, AGENT_HOST_SESSION_MAP_KEY, "{}").unwrap();
+        let recovery = SessionWorkspaceRecovery::new(Some(root.clone()), Some(browser));
+        assert_eq!(recovery.historical_path(&connection, "omni").unwrap(), None);
+        for invalid in ["not-json", "[]", "null"] {
+            write_structured_app_value(&connection, AGENT_HOST_SESSION_MAP_KEY, invalid).unwrap();
+            let recovery = SessionWorkspaceRecovery::new(Some(root.clone()), Some(browser));
+            assert_eq!(recovery.historical_path(&connection, "omni").unwrap(), None);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restoring_empty_session_workspace_preserves_user_paths_and_updates_only_empty_rows() {
+        let root = temp_root();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        write_host_created_event(&root, "host-session", &cwd, "\n");
+        let connection = Connection::open_in_memory().expect("打开测试数据库");
+        connection
+            .execute_batch(
+                "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);\
+                 CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);\
+                 CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL);\
+                 INSERT INTO chat_sessions (id, workspace_path) VALUES ('empty-session', ''), ('user-session', 'C:/chosen');",
+            )
+            .expect("创建测试表");
+        let map = serde_json::json!({
+            "empty-session": { "hostSessionId": "host-session" },
+            "user-session": "host-session",
+        });
+        let map_json = map.to_string();
+        let recovery = SessionWorkspaceRecovery::new(Some(root.clone()), Some(&map_json));
+
+        assert_eq!(
+            recovery
+                .restore_existing(&connection, "empty-session", String::new())
+                .expect("回填空目录"),
+            cwd,
+        );
+        assert_eq!(
+            recovery
+                .restore_existing(&connection, "user-session", String::new())
+                .expect("保留用户目录"),
+            "C:/chosen",
+        );
+        let stored: String = connection
+            .query_row(
+                "SELECT workspace_path FROM chat_sessions WHERE id = 'empty-session'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读取回填目录");
+        assert_eq!(stored, cwd);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_import_and_narrow_writes_keep_workspace_recoverable() {
+        let root = temp_root();
+        let host_root = root.join("agent-host");
+        let sessions_root = root.join("chat-sessions");
+        fs::create_dir_all(&sessions_root).unwrap();
+        let cwd = root.join("历史项目").to_string_lossy().into_owned();
+        let explicit = root.join("用户指定").to_string_lossy().into_owned();
+        write_host_created_event(&host_root, "initial-host", &cwd, "\n");
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE projects (id TEXT PRIMARY KEY, kind TEXT, source_preset_id TEXT, title TEXT, description TEXT, workspace_path TEXT, system_prompt TEXT, default_model_id TEXT, allowed_tool_ids_json TEXT, allowed_skill_ids_json TEXT, created_at INTEGER, updated_at INTEGER);
+             CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, messages_json TEXT NOT NULL, pinned INTEGER NOT NULL, favorite INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, usage_json TEXT NOT NULL, workspace_path TEXT NOT NULL, expert_binding_json TEXT NOT NULL);",
+        ).unwrap();
+        let snapshot = |id: &str| {
+            serde_json::json!({
+                "id": id, "projectId": "project", "title": "title", "messages": [{ "role": "user", "content": "unchanged" }],
+                "createdAt": 1, "updatedAt": 1,
+                "usage": { "requestCount": 0, "promptTokens": 0, "completionTokens": 0, "totalTokens": 0, "totalCostUsd": 0, "hasEstimatedUsage": false }
+            })
+        };
+        let mut user = snapshot("explicit");
+        user["workspacePath"] = JsonValue::String(explicit.clone());
+        write_kv(&connection, AGENT_HOST_SESSION_MAP_KEY,
+            r#"{"initial":"initial-host","late":{"hostSessionId":"late-host"},"explicit":"initial-host"}"#,
+        ).unwrap();
+        let recovery = SessionWorkspaceRecovery::new(Some(host_root.clone()), None);
+        let input = serde_json::json!([snapshot("initial"), snapshot("late"), user]).to_string();
+
+        save_structured_chat_storage(&connection, "[]", &input, &sessions_root, &recovery).unwrap();
+        let stored = |id| {
+            SessionWorkspaceRecovery::stored_path(&connection, id)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(stored("initial"), cwd);
+        assert_eq!(stored("explicit"), explicit);
+        assert_eq!(stored("late"), "");
+
+        let late_log = host_root.join(format!("{:x}.jsonl", sha2::Sha256::digest(b"late-host")));
+        write_host_created_event(&host_root, "late-host", &cwd, "\n");
+        let original_log = fs::read(&late_log).unwrap();
+        let loaded = load_structured_chat_storage(&connection, &sessions_root, &recovery).unwrap();
+        let rows: Vec<DbChatSession> =
+            serde_json::from_str(&loaded.sessions_json.unwrap()).unwrap();
+        let late = rows.iter().find(|row| row.id == "late").unwrap();
+        assert_eq!(late.workspace_path, cwd);
+        assert_eq!(late.messages[0]["content"], "unchanged");
+        assert_eq!(stored("late"), cwd);
+        assert_eq!(fs::read(&late_log).unwrap(), original_log);
+
+        // Simulate reloading an old window's snapshot after the row has been restored.
+        let stale = serde_json::json!([snapshot("late"), snapshot("explicit")]).to_string();
+        let without_host = SessionWorkspaceRecovery::new(None, None);
+        upsert_chat_sessions(&connection, &stale, &sessions_root, &without_host).unwrap();
+        assert_eq!(stored("late"), cwd);
+        assert_eq!(stored("explicit"), explicit);
+        save_structured_chat_storage(&connection, "[]", &input, &sessions_root, &without_host)
+            .unwrap();
+        assert_eq!(stored("late"), cwd);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// 测试统一使用的会话分桶名。

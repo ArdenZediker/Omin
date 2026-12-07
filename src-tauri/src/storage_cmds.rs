@@ -1,6 +1,8 @@
 use rusqlite::params;
 use std::collections::HashMap;
 
+use crate::storage::SessionWorkspaceRecovery;
+
 use crate::{
     backup, delete_chat_session_by_id, delete_project_by_id, has_structured_chat_storage,
     load_automation_storage, load_manifest_storage, load_memory_storage,
@@ -16,14 +18,20 @@ pub(crate) fn load_chat_storage(
     app: tauri::AppHandle,
     legacy_projects_json: Option<String>,
     legacy_sessions_json: Option<String>,
+    legacy_session_map_json: Option<String>,
 ) -> Result<ChatStoragePayload, String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
     let sessions_root = storage_paths::chat_sessions_root(&app)?;
+    // Keep the runtime fallback available without claiming it was an old session's cwd.
+    storage_paths::fallback_workspace_root(&app)?;
+    let recovery = SessionWorkspaceRecovery::new(
+        crate::agent_host::session_log_root(&app).ok(),
+        legacy_session_map_json.as_deref(),
+    );
 
-    let has_structured = has_structured_chat_storage(&connection)?;
-    if has_structured {
-        return load_structured_chat_storage(&connection, &sessions_root);
+    if has_structured_chat_storage(&connection)? {
+        return load_structured_chat_storage(&connection, &sessions_root, &recovery);
     }
 
     let payload = ChatStoragePayload {
@@ -34,12 +42,12 @@ pub(crate) fn load_chat_storage(
     if payload.projects_json.is_some() || payload.sessions_json.is_some() {
         save_structured_chat_storage(
             &connection,
-            &app,
             payload.projects_json.as_deref().unwrap_or("[]"),
             payload.sessions_json.as_deref().unwrap_or("[]"),
             &sessions_root,
+            &recovery,
         )?;
-        return load_structured_chat_storage(&connection, &sessions_root);
+        return load_structured_chat_storage(&connection, &sessions_root, &recovery);
     }
 
     Ok(payload)
@@ -53,12 +61,14 @@ pub(crate) fn save_chat_storage(
 ) -> Result<(), String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
+    let recovery =
+        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(&app).ok(), None);
     save_structured_chat_storage(
         &connection,
-        &app,
         &projects_json,
         &sessions_json,
         &storage_paths::chat_sessions_root(&app)?,
+        &recovery,
     )?;
     Ok(())
 }
@@ -73,11 +83,13 @@ pub(crate) fn save_chat_sessions(
 ) -> Result<(), String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
+    let recovery =
+        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(&app).ok(), None);
     upsert_chat_sessions(
         &connection,
-        &app,
         &sessions_json,
         &storage_paths::chat_sessions_root(&app)?,
+        &recovery,
     )
 }
 

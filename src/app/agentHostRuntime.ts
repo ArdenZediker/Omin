@@ -50,6 +50,7 @@ export type { AgentHostTurnOutlineEntry };
 
 /** Host 事件中的持久技能证据；轮次号用于跨轮聚合。 */
 export type AgentHostSkillUsageEvidence = SkillUsageRecord & { turn?: number };
+import { AGENT_HOST_SESSION_MAP_KEY } from "./constants";
 import { readSqliteBackedJson, saveSqliteBackedValue } from "./sqliteStorage";
 import {
   agentSessionStatus,
@@ -78,8 +79,6 @@ import {
   subscribeAgentHostEvents,
   waitAgentSessionIdle,
 } from "./agentHostClient";
-
-export const AGENT_HOST_SESSION_MAP_KEY = "omni_agent_host_sessions_v1";
 
 export async function inspectAgentHostRun(omniSessionId: string): Promise<{ hostSessionId: string; events: AgentEvent[]; running: boolean }> {
   const sessionId = readSessionMap()[omniSessionId]?.hostSessionId;

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { AGENT_HOST_SESSION_MAP_KEY } from "../app/constants";
 import { loadAutomationStorage, loadMemoryStorage, saveAutomationStorage, saveMemoryStorage, persistStorageOperation } from "../app/sqliteStorage";
 import type {
   ProjectMemoryRecord,
@@ -93,6 +94,7 @@ export async function loadPersistedChatState(): Promise<PersistedChatState> {
       payload = await invoke<ChatStoragePayload>("load_chat_storage", {
         legacyProjectsJson: getLegacyProjectsJson(),
         legacySessionsJson: getLegacySessionsJson(),
+        legacySessionMapJson: localStorage.getItem(AGENT_HOST_SESSION_MAP_KEY),
       });
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -120,7 +122,7 @@ export async function loadPersistedChatState(): Promise<PersistedChatState> {
   if (loadErrors.length) throw new Error(`本地数据读取失败，已暂停写入以保护现有数据。${loadErrors.join("；")}`);
 
   // 缓存数据根路径，供 TS 侧解析兜底工作目录（与 Rust fallback_workspace_root 对应）。
-  // 即便此处失败也不影响加载——Rust 侧会在文件操作/落盘时补全兜底目录。
+  // 即便此处失败也不影响加载——Rust 文件操作仍可解析兜底目录。
   if (canUseTauriStorage()) {
     try {
       const info = await getDataRootInfo();

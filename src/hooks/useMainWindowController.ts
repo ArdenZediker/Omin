@@ -6,6 +6,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { loadProviderConfigs, modelRegistry } from "../adapters/registry";
 import {
+  AGENT_HOST_SESSION_MAP_KEY,
   BASIC_SETTINGS_STORAGE_KEY,
   COMPACT_WINDOW_LABEL,
   CURRENT_MODEL_STORAGE_KEY,
@@ -57,7 +58,7 @@ const BOOTSTRAP_STORAGE_KEYS = [
   CHARACTER_SCALE_STORAGE_KEY,
   COMPACT_PET_HIDDEN_STORAGE_KEY,
   "omni_provider_configs",
-  "omni_agent_host_sessions_v1",
+  AGENT_HOST_SESSION_MAP_KEY,
   "omni_installed_plugins",
   "omni_expert_drafts_v1",
   "omni_expert_library_v1",

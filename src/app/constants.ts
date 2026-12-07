@@ -13,6 +13,7 @@ export const COMPACT_POSITION_STORAGE_KEY = "omni_compact_position";
 export const MAIN_POSITION_STORAGE_KEY = "omni_main_position";
 export const MAIN_VIEW_STORAGE_KEY = "omni_main_view";
 export const CURRENT_MODEL_STORAGE_KEY = "omni_current_model";
+export const AGENT_HOST_SESSION_MAP_KEY = "omni_agent_host_sessions_v1";
 export const THEME_MODE_STORAGE_KEY = "omni_theme_mode";
 export const THEME_CONFIG_STORAGE_KEY = "omni_theme_config_v1";
 export const CHARACTER_SCALE_BASELINE = 1.4;

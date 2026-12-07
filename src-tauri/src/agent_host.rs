@@ -31,6 +31,13 @@ pub(crate) const SCHEDULE_DUE_EVENT_NAME: &str = "omni-agent-schedule-due";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const WORKSPACE_CANCEL_GRACE: Duration = Duration::from_millis(700);
 
+pub(crate) fn session_log_root(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("agent-host"))
+        .map_err(|error| format!("读取应用数据目录失败：{error}"))
+}
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -735,11 +742,7 @@ impl AgentHostInner {
 
         if !self.running.load(Ordering::SeqCst) {
             let binary = resolve_sidecar_path()?;
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| format!("读取应用数据目录失败：{error}"))?
-                .join("agent-host");
+            let data_dir = session_log_root(app)?;
             std::fs::create_dir_all(&data_dir)
                 .map_err(|error| format!("创建 Agent Host 数据目录失败：{error}"))?;
 
