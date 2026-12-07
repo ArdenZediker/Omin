@@ -233,6 +233,74 @@ describe("AgentRuntime", () => {
     expect(events.some((event) => event.type === "turn/started" || event.type === "run/started")).toBe(false);
   });
 
+  it("freezes catalog-visible skill evidence in the turn request header", async () => {
+    const store = new InMemorySessionEventStore();
+    const runtime = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+
+    await runtime.prompt(sessionId, "hello", {
+      model: MODEL,
+      catalogSkills: [{
+        skillId: "catalog-skill",
+        state: "catalog-visible",
+        version: "v1",
+        contentHash: "catalog-hash",
+      }],
+    });
+    await runtime.whenIdle(sessionId);
+
+    const header = (await store.read(sessionId)).find((event) => event.type === "request/header");
+    expect(header).toMatchObject({
+      payload: {
+        catalogSkills: [{
+          skillId: "catalog-skill",
+          state: "catalog-visible",
+          version: "v1",
+          contentHash: "catalog-hash",
+        }],
+      },
+    });
+  });
+
+  it("merges catalog-visible skill evidence when resuming an exact queued run", async () => {
+    const store = new InMemorySessionEventStore();
+    const first = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    const sessionId = await first.createSession({ cwd: "/workspace" });
+    await first.configureTools(sessionId, new AgentToolRegistry());
+    const inbox = await AgentInbox.load(sessionId, store);
+    await inbox.append("next-turn", {
+      id: "queued-catalog-prompt",
+      content: "resume catalog evidence",
+      config: MODEL,
+      toolSchemaFingerprint: fingerprintAgentToolSchemas([]),
+      run: { runId: "queued-catalog-run", source: "scheduled" },
+    });
+    await inbox.claim("next-turn");
+
+    const resumed = new AgentRuntime({ store, model: scriptedModel([]), tools: new AgentToolRegistry() });
+    await resumed.readEvents(sessionId);
+    await resumed.configureTools(sessionId, new AgentToolRegistry());
+    await resumed.resumeQueuedRun(sessionId, "queued-catalog-prompt", "queued-catalog-run", {
+      catalogSkills: [{
+        skillId: "recovered-skill",
+        state: "catalog-visible",
+        contentHash: "recovered-hash",
+      }],
+    });
+    await resumed.whenIdle(sessionId);
+
+    const header = (await store.read(sessionId)).find((event) => event.type === "request/header");
+    expect(header).toMatchObject({
+      payload: {
+        catalogSkills: [{
+          skillId: "recovered-skill",
+          state: "catalog-visible",
+          contentHash: "recovered-hash",
+        }],
+      },
+    });
+  });
+
   it("passes the unattended run marker to client tool execution", async () => {
     const store = new InMemorySessionEventStore();
     const observedContexts: Array<{ unattended?: boolean }> = [];

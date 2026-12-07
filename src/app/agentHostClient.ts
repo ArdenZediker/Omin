@@ -309,11 +309,13 @@ export async function forkAgentSession(
 export async function configureAgentSessionTools(
   sessionId: AgentSessionId,
   tools: ChatToolParam[],
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[],
 ): Promise<AgentToolSchema[]> {
   const result = await requestAgentHost<{ tools: AgentToolSchema[] }>(
     "session.configure-tools",
     {
       sessionId,
+      ...(catalogSkills?.length ? { catalogSkills } : {}),
       tools: tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? "",
@@ -332,11 +334,13 @@ export async function resumeQueuedAgentRun(
   promptId: string,
   runId: string,
   tools: ChatToolParam[],
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[],
 ): Promise<void> {
   await requestAgentHost("session.resume-queued-run", {
     sessionId,
     promptId,
     runId,
+    ...(catalogSkills?.length ? { catalogSkills } : {}),
     tools: tools.map((tool) => ({
       name: tool.name,
       description: tool.description ?? "",
@@ -364,10 +368,12 @@ export async function promptAgentSession(
   system?: string,
   images?: AgentImage[],
   run?: AgentRunIdentity,
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[],
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.prompt", {
     sessionId,
     content,
+    ...(catalogSkills?.length ? { catalogSkills } : {}),
     ...(images?.length ? { images } : {}),
     model,
     ...(system ? { system } : {}),
@@ -382,6 +388,7 @@ export async function followupAgentSession(
   model: AgentModelConfig,
   system?: string,
   images?: AgentImage[],
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[],
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.followup", {
     sessionId,
@@ -389,6 +396,7 @@ export async function followupAgentSession(
     ...(images?.length ? { images } : {}),
     model,
     ...(system ? { system } : {}),
+    ...(catalogSkills?.length ? { catalogSkills } : {}),
   });
   return result.promptId;
 }
@@ -400,6 +408,7 @@ export async function steerAgentSession(
   system?: string,
   images?: AgentImage[],
   expectedTurn?: number,
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[],
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.steer", {
     sessionId,
@@ -408,6 +417,7 @@ export async function steerAgentSession(
     ...(images?.length ? { images } : {}),
     model,
     ...(system ? { system } : {}),
+    ...(catalogSkills?.length ? { catalogSkills } : {}),
   });
   return result.promptId;
 }

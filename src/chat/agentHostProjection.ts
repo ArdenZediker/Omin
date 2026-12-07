@@ -37,6 +37,7 @@ interface PendingTurn {
   compactionTraces: import("./compactionTrace").CompactionTrace[];
   usage: ReturnType<typeof emptyAgentUsage>;
   sawUsage: boolean;
+  catalogSkills: import("../adapters/types").SkillUsageRecord[];
   completedSeq: number;
   reason?: Extract<AgentEvent, { type: "turn/completed" }>["payload"]["reason"];
 }
@@ -110,6 +111,14 @@ function createRecoveredMessage(
   const skillUsage = turn.toolResults
     .map((result) => result.skillUsage)
     .filter((record): record is NonNullable<typeof record> => Boolean(record));
+  const mergedSkillUsage = new Map<string, import("../adapters/types").SkillUsageRecord>();
+  for (const record of [...turn.catalogSkills, ...skillUsage]) {
+    mergedSkillUsage.set(
+      `${record.state}:${record.skillId}:${record.contentHash}:${record.failureReason ?? ""}`,
+      record,
+    );
+  }
+  const projectedSkillUsage = [...mergedSkillUsage.values()];
   const compactionTraces = turn.compactionTraces.slice(-20);
 
   return {
@@ -118,7 +127,7 @@ function createRecoveredMessage(
     ...(reasoning ? { reasoning } : {}),
     ...(turn.toolResults.length ? { toolCallResults: turn.toolResults } : {}),
     ...(turn.steps.length ? { steps: turn.steps } : {}),
-    ...(skillUsage.length ? { skillUsage } : {}),
+    ...(projectedSkillUsage.length ? { skillUsage: projectedSkillUsage } : {}),
     ...(compactionTraces.length ? { compactionTraces } : {}),
     ...((hasUsage || turn.toolResults.length > 0)
       ? {
@@ -166,6 +175,7 @@ export function projectAgentHostTurns(
       compactionTraces: [],
       usage: emptyAgentUsage(),
       sawUsage: false,
+      catalogSkills: [],
       completedSeq: 0,
     };
     turns.set(turnNumber, created);
@@ -191,6 +201,7 @@ export function projectAgentHostTurns(
       case "request/header": {
         const turn = ensureTurn(event.payload.turn);
         turn.model = event.payload.config.model;
+        turn.catalogSkills.push(...event.payload.catalogSkills ?? []);
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }

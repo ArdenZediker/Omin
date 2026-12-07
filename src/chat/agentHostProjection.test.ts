@@ -210,6 +210,68 @@ describe("Agent Host transcript projection", () => {
     });
   });
 
+  it("recovers catalog-visible header evidence without copying skill bodies", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      event({
+        type: "request/header",
+        payload: {
+          turn: 1,
+          config: { provider: "mock", model: "mock-model" },
+          catalogSkills: [{
+            skillId: "catalog-skill",
+            state: "catalog-visible",
+            version: "v1",
+            contentHash: "catalog-hash",
+          }],
+          tools: [],
+        },
+      }, 2),
+      event({
+        type: "tool/result",
+        payload: {
+          turn: 1,
+          step: 1,
+          callId: "skill-1",
+          name: "use_skill",
+          isError: false,
+          skillUsage: {
+            skillId: "catalog-skill",
+            state: "loaded-by-model",
+            version: "v1",
+            contentHash: "catalog-hash",
+          },
+          message: {
+            id: "skill-result",
+            role: "tool",
+            createdAt: 3,
+            content: [{ type: "text", text: "技能正文" }],
+          },
+        },
+      }, 3),
+      event({
+        type: "turn/completed",
+        payload: { turn: 1, reason: { kind: "completed" } },
+      }, 4),
+    ], "host-1");
+
+    expect(turns[0].message.skillUsage).toEqual([
+      {
+        skillId: "catalog-skill",
+        state: "catalog-visible",
+        version: "v1",
+        contentHash: "catalog-hash",
+      },
+      {
+        skillId: "catalog-skill",
+        state: "loaded-by-model",
+        version: "v1",
+        contentHash: "catalog-hash",
+      },
+    ]);
+    expect(turns[0].message.skillUsage?.every((record) => !("content" in record))).toBe(true);
+  });
+
   it("recovers content-free artifact metadata directly from tool results", () => {
     const turns = projectAgentHostTurns([
       event({ type: "turn/started", payload: { turn: 1 } }, 1),

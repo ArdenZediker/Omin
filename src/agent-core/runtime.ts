@@ -84,6 +84,8 @@ export interface PromptOptions {
   model: AgentModelConfig;
   system?: string;
   images?: AgentImage[];
+  /** Content-free catalog-visible skills to freeze with the accepted turn. */
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[];
   run?: Omit<AgentRunIdentity, "runId"> & { runId?: string };
 }
 
@@ -462,6 +464,7 @@ export class AgentRuntime {
     sessionId: AgentSessionId,
     promptId: string,
     runId: string,
+    options: { catalogSkills?: import("../adapters/types").SkillUsageRecord[] } = {},
   ): Promise<void> {
     const state = await this.requireState(sessionId);
     if (state.running) {
@@ -499,6 +502,9 @@ export class AgentRuntime {
     });
     const attempt = events.filter((event) => event.type === "run/recovered"
       && event.payload.runId === runId && event.payload.promptId === promptId).length + 1;
+    if (options.catalogSkills?.length) {
+      prompt.catalogSkills = [...prompt.catalogSkills ?? [], ...options.catalogSkills];
+    }
     await this.appendEvent(sessionId, {
       type: "run/recovered",
       payload: {
@@ -628,6 +634,9 @@ export class AgentRuntime {
       ...(options.images?.length ? { images: options.images } : {}),
       config: options.model,
       ...(options.system ? { system: options.system } : {}),
+      ...(options.catalogSkills?.length
+        ? { catalogSkills: options.catalogSkills }
+        : {}),
       ...(startsRun ? { toolSchemaFingerprint: fingerprintAgentToolSchemas(tools.schemas()) } : {}),
       ...(startsRun ? { run: {
         runId: options.run?.runId ?? id,
@@ -709,6 +718,7 @@ export class AgentRuntime {
     let target: AgentInboxTarget = "next-turn";
     let turnConfig: AgentModelConfig | undefined;
     let turnSystem: string | undefined;
+    let promptCatalogSkills: import("../adapters/types").SkillUsageRecord[] = [];
     let turnUnattended = false;
     let hasUnknownToolOutcome = false;
     let forceFinalResponse = false;
@@ -731,6 +741,7 @@ export class AgentRuntime {
         if (stepPrompts.length > 0) {
           turnConfig ??= stepPrompts[0].config;
           turnSystem ??= stepPrompts[0].system;
+          promptCatalogSkills = stepPrompts.flatMap((prompt) => prompt.catalogSkills ?? []);
         }
         const stepTools = forceFinalResponse ? noTools : tools;
         if (!turnConfig) {
@@ -742,6 +753,7 @@ export class AgentRuntime {
             turn,
             config: turnConfig,
             ...(turnSystem ? { system: turnSystem } : {}),
+            ...(promptCatalogSkills.length ? { catalogSkills: promptCatalogSkills } : {}),
             tools: stepTools.schemas().map((tool) => tool.name),
           },
         });

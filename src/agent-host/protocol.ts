@@ -70,13 +70,23 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "session.configure-tools";
-      params: { sessionId: AgentSessionId; tools: NativeToolDescriptor[] };
+      params: {
+        sessionId: AgentSessionId;
+        tools: NativeToolDescriptor[];
+        catalogSkills?: import("../adapters/types").SkillUsageRecord[];
+      };
     }
   | {
       kind: "request";
       id: string;
       command: "session.resume-queued-run";
-      params: { sessionId: AgentSessionId; promptId: string; runId: string; tools: NativeToolDescriptor[] };
+      params: {
+        sessionId: AgentSessionId;
+        promptId: string;
+        runId: string;
+        tools: NativeToolDescriptor[];
+        catalogSkills?: import("../adapters/types").SkillUsageRecord[];
+      };
     }
   | {
       kind: "request";
@@ -99,6 +109,7 @@ export type HostRequest =
         images?: AgentImage[];
         model: AgentModelConfig;
         system?: string;
+        catalogSkills?: import("../adapters/types").SkillUsageRecord[];
         run?: AgentRunIdentity;
       };
     }
@@ -113,7 +124,14 @@ export type HostRequest =
         images?: AgentImage[];
         model: AgentModelConfig;
         system?: string;
+        catalogSkills?: import("../adapters/types").SkillUsageRecord[];
       };
+    }
+  | {
+      kind: "request";
+      id: string;
+      command: "session.catalog-skills";
+      params: { sessionId: AgentSessionId; catalogSkills?: import("../adapters/types").SkillUsageRecord[] };
     }
   | {
       kind: "request";
@@ -225,6 +243,7 @@ export type HostResult =
   | { outcome: AgentRunOutcome | null }
   | { receipts: HostToolResultReceipt[] }
   | { tools: AgentToolSchema[] }
+  | { count: number }
   | AgentProviderStatus
   | { providers: AgentProviderStatus[] }
   | Record<string, never>;

@@ -728,6 +728,7 @@ describe("runAgentHostTurn", () => {
     expect(mocks.configureAgentSessionTools).toHaveBeenCalledWith(
       "host-new",
       [expect.objectContaining({ name: "todo_write" })],
+      undefined,
     );
     expect(clientCall).toHaveBeenCalledWith({
       id: "client-call-1",
@@ -925,7 +926,7 @@ describe("runAgentHostTurn", () => {
 
     expect(mocks.resumeQueuedAgentRun).toHaveBeenCalledWith("host-existing", "prompt-1", "run-1", [
       expect.objectContaining({ name: "read_file" }),
-    ]);
+    ], undefined);
     expect(mocks.promptAgentSession).not.toHaveBeenCalled();
     expect(result.content).toBe("resumed answer");
     expect(clientToolListener).toBeTypeOf("function");
@@ -1026,6 +1027,7 @@ describe("runAgentHostTurn", () => {
         undefined,
         undefined,
         { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
+        undefined,
       );
     });
 
@@ -1183,6 +1185,8 @@ describe("steerAgentHostTurn", () => {
       { provider: "mock", model: "mock-model" },
       undefined,
       [{ src: "data:image/png;base64,AAAA", name: "shot.png" }],
+      undefined,
+      undefined,
     );
   });
 
@@ -1230,6 +1234,31 @@ describe("steerAgentHostTurn", () => {
 
     expect(mocks.agentSessionStatus).toHaveBeenCalledTimes(2);
     expect(mocks.steerAgentSession).toHaveBeenCalledOnce();
+  });
+
+  it("passes catalog-visible skill evidence when steering an active turn", async () => {
+    const skillUsage = [{
+      skillId: "catalog-skill",
+      state: "catalog-visible" as const,
+      contentHash: "catalog-hash",
+    }];
+
+    await expect(steerAgentHostTurn({
+      omniSessionId: "omni-1",
+      content: "补充上下文",
+      modelId: "mock-model",
+      skillUsage,
+    })).resolves.toBe("steer-1");
+
+    expect(mocks.steerAgentSession).toHaveBeenCalledWith(
+      "host-1",
+      "补充上下文",
+      { provider: "mock", model: "mock-model" },
+      undefined,
+      undefined,
+      undefined,
+      skillUsage,
+    );
   });
 });
 

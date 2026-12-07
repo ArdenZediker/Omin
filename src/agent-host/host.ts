@@ -27,6 +27,38 @@ export interface HostToolConfigurator {
   createTools(tools: NativeToolDescriptor[]): AgentToolRegistry;
 }
 
+const SKILL_USAGE_STATES = new Set([
+  "catalog-visible",
+  "loaded-by-model",
+  "explicit-user-invoked",
+  "load-failed",
+]);
+
+function parseSkillRecords(
+  records: unknown,
+): import("../adapters/types").SkillUsageRecord[] | undefined {
+  if (!Array.isArray(records)) return undefined;
+  const parsed = records.flatMap((record) => {
+    if (typeof record !== "object" || record === null) return [];
+    const value = record as Record<string, unknown>;
+    if (typeof value.skillId !== "string" || value.skillId.trim().length === 0) return [];
+    if (typeof value.contentHash !== "string" || value.contentHash.trim().length === 0) return [];
+    if (typeof value.state !== "string" || !SKILL_USAGE_STATES.has(value.state)) return [];
+    return [{
+      skillId: value.skillId,
+      state: value.state as import("../adapters/types").SkillUsageState,
+      ...(typeof value.version === "string" && value.version.trim().length > 0
+        ? { version: value.version }
+        : {}),
+      contentHash: value.contentHash,
+      ...(typeof value.failureReason === "string" && value.failureReason.trim().length > 0
+        ? { failureReason: value.failureReason }
+        : {}),
+    } satisfies import("../adapters/types").SkillUsageRecord];
+  });
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 /**
  * Transport-neutral Agent Host.
  *
@@ -37,6 +69,10 @@ export interface HostToolConfigurator {
 export class AgentHost {
   private readonly listeners = new Set<HostNotificationListener>();
   private readonly subscribedSessions = new Map<string, () => void>();
+  private readonly catalogSkillsBySession = new Map<
+    string,
+    import("../adapters/types").SkillUsageRecord[]
+  >();
 
   constructor(
     private readonly runtime: AgentRuntime,
@@ -132,6 +168,10 @@ export class AgentHost {
         if (!this.toolConfigurator) {
           throw new Error("tool configurator is not available in this Host");
         }
+        this.catalogSkillsBySession.set(
+          request.params.sessionId,
+          parseSkillRecords(request.params.catalogSkills) ?? [],
+        );
         const tools = await this.runtime.configureTools(
           request.params.sessionId,
           this.toolConfigurator.createTools(request.params.tools),
@@ -145,6 +185,7 @@ export class AgentHost {
         this.trackSession(request.params.sessionId);
         const events = await this.runtime.readEvents(request.params.sessionId);
         const persistedTools = [...events].reverse().find((event) => event.type === "session/tools-configured");
+        const catalogSkills = this.catalogSkillsBySession.get(request.params.sessionId) ?? [];
         const requestedTools = this.toolConfigurator.createTools(request.params.tools);
         if (!persistedTools
           || JSON.stringify(persistedTools.payload.tools) !== JSON.stringify(requestedTools.schemas())) {
@@ -155,6 +196,7 @@ export class AgentHost {
           request.params.sessionId,
           request.params.promptId,
           request.params.runId,
+          { catalogSkills },
         );
         return {};
       }
@@ -172,12 +214,14 @@ export class AgentHost {
       case "session.prompt":
       case "session.followup": {
         this.trackSession(request.params.sessionId);
+        const catalogSkills = this.catalogSkillsBySession.get(request.params.sessionId) ?? [];
         const queued = await this.runtime.enqueueFollowup(
           request.params.sessionId,
           request.params.content,
           {
             model: request.params.model,
             ...(request.params.system ? { system: request.params.system } : {}),
+            ...(catalogSkills.length ? { catalogSkills } : {}),
             ...(request.params.images?.length ? { images: request.params.images } : {}),
             ...(request.params.run ? { run: request.params.run } : {}),
           },
@@ -195,6 +239,9 @@ export class AgentHost {
           model: request.params.model,
           ...(request.params.system ? { system: request.params.system } : {}),
           ...(request.params.images?.length ? { images: request.params.images } : {}),
+          ...(request.params.catalogSkills?.length
+            ? { catalogSkills: parseSkillRecords(request.params.catalogSkills) ?? [] }
+            : {}),
         };
         const promptId = request.command === "session.steer"
           ? await this.runtime.steer(
@@ -219,6 +266,12 @@ export class AgentHost {
           ...(request.params.reason ? { reason: request.params.reason } : {}),
         });
         return {};
+      case "session.catalog-skills": {
+        this.trackSession(request.params.sessionId);
+        const records = parseSkillRecords(request.params.catalogSkills) ?? [];
+        this.catalogSkillsBySession.set(request.params.sessionId, records);
+        return { count: records.length };
+      }
       case "session.delete": {
         const removed = await this.runtime.deleteSession(request.params.sessionId);
         this.untrackSession(request.params.sessionId);

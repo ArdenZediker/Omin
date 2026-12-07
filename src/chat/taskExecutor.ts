@@ -225,6 +225,7 @@ export async function executeTask(options: {
                 images: latestUser?.images,
                 modelId: model,
                 system: hostContext.system,
+                skillUsage: hostContext.skillUsage,
                 knowledgeContext: hostContext.knowledgeContext,
                 tools: options.tools,
                 executeClientToolCall: (call, context) => options.executeToolCall!(call, context.signal),

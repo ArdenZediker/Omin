@@ -92,9 +92,10 @@ export async function inspectAgentHostRun(omniSessionId: string): Promise<{ host
 
 /**
  * Reads durable skill evidence from the Host transcript for a chat session.
- * Catalog-visible evidence is injected before each turn and is not persisted;
- * loaded/failed evidence in `tool/result` is authoritative. Records are
- * deduplicated by state + skill + content hash and keep the latest turn.
+ * Loaded/failed evidence in `tool/result` is authoritative; catalog-visible
+ * evidence frozen into `request/header` survives restarts without copying
+ * skill bodies. Records are deduplicated by state + skill + content hash and
+ * keep the latest turn.
  */
 export async function readAgentHostSkillUsage(
   omniSessionId: string,
@@ -108,12 +109,22 @@ export async function readAgentHostSkillUsage(
 
   const byKey = new Map<string, AgentHostSkillUsageEvidence>();
   for (const event of events) {
-    if (event.type !== "tool/result" || !event.payload.skillUsage) continue;
-    const record = event.payload.skillUsage;
-    const key = `${record.state}:${record.skillId}:${record.contentHash}`;
-    const existing = byKey.get(key);
-    if (!existing || event.payload.turn >= (existing.turn ?? -1)) {
-      byKey.set(key, { ...record, turn: event.payload.turn });
+    const records = event.type === "tool/result"
+      ? (event.payload.skillUsage ? [event.payload.skillUsage] : [])
+      : event.type === "request/header"
+        ? (event.payload.catalogSkills ?? [])
+        : [];
+    for (const record of records) {
+      const key = `${record.state}:${record.skillId}:${record.contentHash}`;
+      const existing = byKey.get(key);
+      const turn = event.type === "tool/result"
+        ? event.payload.turn
+        : event.type === "request/header"
+          ? event.payload.turn
+          : -1;
+      if (!existing || turn >= (existing.turn ?? -1)) {
+        byKey.set(key, { ...record, turn });
+      }
     }
   }
   return [...byKey.values()];
@@ -421,6 +432,7 @@ export interface AgentHostSteerOptions {
   images?: AgentImage[];
   modelId: string;
   system?: string;
+  skillUsage?: SkillUsageRecord[];
   /** Upper bound for waiting until the current Host turn enters running state. */
   startupTimeoutMs?: number;
   expected?: { sessionId: string; turn: number };
@@ -438,6 +450,8 @@ export interface AgentHostFollowUpOptions {
   images?: AgentImage[];
   modelId: string;
   system?: string;
+  /** Content-free catalog-visible skills for the queued next turn. */
+  skillUsage?: SkillUsageRecord[];
 }
 
 function readSessionMap(): SessionMap {
@@ -606,7 +620,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
     project: options.project,
   });
   if (options.tools !== undefined && !options.resumeQueuedRun) {
-    await configureAgentSessionTools(hostSessionId, options.tools);
+    await configureAgentSessionTools(hostSessionId, options.tools, options.skillUsage);
   }
   options.signal?.throwIfAborted();
 
@@ -1046,11 +1060,18 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               ...(options.unattended ? { unattended: true } : {}),
             }
           : undefined,
+        options.skillUsage,
       );
     recoverClientToolDeliveries?.();
     if (options.resumeQueuedRun) {
       if (!options.tools) throw new Error("queued-run recovery requires the original tool catalog");
-      await resumeQueuedAgentRun(hostSessionId, promptId, options.resumeQueuedRun.runId, options.tools);
+      await resumeQueuedAgentRun(
+        hostSessionId,
+        promptId,
+        options.resumeQueuedRun.runId,
+        options.tools,
+        options.skillUsage,
+      );
     }
     if (!closed) options.onPromptQueued?.(hostSessionId, promptId);
   } catch (error: unknown) {
@@ -1100,6 +1121,8 @@ export async function steerAgentHostTurn(
     createAgentModelConfig(options.modelId),
     options.system,
     options.images,
+    undefined,
+    options.skillUsage,
   );
 }
 
@@ -1118,6 +1141,7 @@ export async function queueAgentHostFollowUp(
     createAgentModelConfig(options.modelId),
     options.system,
     options.images,
+    options.skillUsage,
   );
 }
 

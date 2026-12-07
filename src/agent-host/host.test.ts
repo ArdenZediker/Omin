@@ -7,6 +7,7 @@ import {
   type AgentEventDraft,
   type AgentEventType,
   type ModelProvider,
+  type ModelStreamEvent,
 } from "../agent-core";
 import { AgentInbox } from "../agent-core/inbox";
 import { AgentHost } from "./host";
@@ -45,6 +46,17 @@ function runtime(model = oneTurnModel()): AgentRuntime {
     model,
     tools: new AgentToolRegistry(),
   });
+}
+
+function scriptedModel(scripts: ModelStreamEvent[][]): ModelProvider {
+  const queue = [...scripts];
+  return {
+    async *stream() {
+      const script = queue.shift();
+      if (!script) throw new Error("No scripted model response");
+      for (const event of script) yield event;
+    },
+  };
 }
 
 function request(
@@ -630,6 +642,50 @@ describe("AgentHost", () => {
     expect(events.find((event) => event.type === "run/settled")).toMatchObject({
       payload: { runId: "queued-run", status: "completed" },
     });
+  });
+
+  it("freezes and restores catalog-visible skill evidence for session prompts", async () => {
+    const store = new InMemorySessionEventStore();
+    const host = new AgentHost(new AgentRuntime({
+      store,
+      model: scriptedModel([[{ type: "text-delta", text: "done" }, { type: "finish", reason: { kind: "stop" } }]]),
+      tools: new AgentToolRegistry(),
+    }));
+    const created = await host.handle(request("create-skills", {
+      command: "session.create",
+      params: { cwd: "/workspace" },
+    }));
+    if (!created.ok || !("sessionId" in created.result)) {
+      throw new Error("session.create failed");
+    }
+    const sessionId = created.result.sessionId;
+    const catalogSkills = [{
+      skillId: "catalog-skill",
+      state: "catalog-visible" as const,
+      contentHash: "catalog-hash",
+    }];
+
+    const configured = await host.handle(request("configure-skills", {
+      command: "session.catalog-skills",
+      params: { sessionId, catalogSkills },
+    }));
+    if (!configured.ok) throw new Error(`session.catalog-skills failed: ${configured.error?.message}`);
+    const prompted = await host.handle(request("prompt-skills", {
+      command: "session.prompt",
+      params: {
+        sessionId,
+        content: "hello",
+        model: { provider: "test", model: "test-model" },
+      },
+    }));
+    if (!prompted.ok) throw new Error(`session.prompt failed: ${prompted.error?.message}`);
+    await host.handle(request("idle-skills", {
+      command: "session.when-idle",
+      params: { sessionId },
+    }));
+
+    expect((await store.read(sessionId)).find((event) => event.type === "request/header"))
+      .toMatchObject({ payload: { catalogSkills } });
   });
 
   it("persists UI-side precheck compaction as durable session evidence", async () => {

@@ -64,6 +64,11 @@ export interface AgentPrompt {
   images?: AgentImage[];
   config: AgentModelConfig;
   system?: string;
+  /**
+   * Catalog-visible skill evidence frozen with this turn. It records only
+   * identity/version/hash metadata and never implies that the body was loaded.
+   */
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[];
   /** Steering is valid only for this turn, including after recovery. */
   steerTurn?: number;
   /** Tool catalog bound to the accepted run; absent on legacy or steer inputs. */

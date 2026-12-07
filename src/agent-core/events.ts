@@ -114,6 +114,8 @@ export type AgentEvent =
       turn: number;
       config: AgentModelConfig;
       system?: string;
+      /** Content-free catalog-visible skill evidence for this turn. */
+      catalogSkills?: import("../adapters/types").SkillUsageRecord[];
       tools: string[];
     }>
   | AgentEventBase<"model/retry", { turn: number; step: number } & import("./model").ModelRetry>

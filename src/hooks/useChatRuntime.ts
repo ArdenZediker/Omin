@@ -1291,7 +1291,9 @@ export function useChatRuntime({
 
   const finishTaskResult = useCallback(
     (taskResult: TaskExecutionResult, sessionId: string | null | undefined, fallbackMessages: Message[],
-      projectedHostMessages?: Message[]) => {
+      projectedHostMessages?: Message[],
+      commitContext?: boolean,
+    ) => {
       const sessionTask = { ...taskResult, sessionId: taskResult.sessionId ?? sessionId ?? null };
       setTaskRuntimeState((current) => ({
         activeTask: sessionTask,
@@ -1356,7 +1358,9 @@ export function useChatRuntime({
         ]);
         if (sessionId) {
           applyUsageToSession(sessionId, taskResult.finalResult, conversationMessages);
-          commitConversationContext(sessionId, conversationMessages, taskResult.finalResult);
+          if (commitContext !== false) {
+            commitConversationContext(sessionId, conversationMessages, taskResult.finalResult);
+          }
         }
         return;
       }
@@ -2237,7 +2241,13 @@ export function useChatRuntime({
           );
         }
         dismissPetThoughtWhenSessionVisible(session.id, petThoughtId);
-        finishTaskResult(applyProjectReplyToTaskResult(taskResult, projectReply), session.id, conversationMessages);
+        finishTaskResult(
+          applyProjectReplyToTaskResult(taskResult, projectReply),
+          session.id,
+          conversationMessages,
+          undefined,
+          false,
+        );
         return projectReply;
       } catch (replyError) {
         if (options?.scheduledTaskRun && replyError instanceof ScheduledTaskSetupError) {
