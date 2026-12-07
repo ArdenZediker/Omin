@@ -356,6 +356,7 @@ export function backgroundSubAgentCardProjection(record: {
   task: string;
   report?: string;
   error?: string;
+  expertName?: string;
   expertTeamId?: string;
   expertTeamName?: string;
 }): {
@@ -379,7 +380,7 @@ export function backgroundSubAgentCardProjection(record: {
           : "后台子 Agent 已中断";
   return {
     label,
-    title: "Sub Agent",
+    title: record.expertName?.trim() || "Sub Agent",
     detail: record.report
       ? `${record.task.slice(0, 64)} · ${record.report.length} 字符`
       : `${record.task.slice(0, 80)} · ${record.error ?? record.status}`,

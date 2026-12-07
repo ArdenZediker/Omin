@@ -9,6 +9,7 @@ import {
   resolveEnabledToolNames,
   stripStructuredOutputBlocks,
   resolveRunReply,
+  backgroundSubAgentCardProjection,
 } from "./chatRuntimeHelpers";
 import { BUILTIN_TOOL_IDS, DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from "../config/manifests/tools";
 import type { Project } from "../chat/types";
@@ -184,6 +185,29 @@ describe("resolveRunReply", () => {
       .toBe("回答");
     expect(resolveRunReply({ finalResult: {}, toolOutput: "工具结果" }, "").reply)
       .toBe("工具结果");
+  });
+});
+
+describe("backgroundSubAgentCardProjection", () => {
+  it("preserves expert display names when reconciling durable cards", () => {
+    const card = backgroundSubAgentCardProjection({
+      runId: "run-1",
+      status: "completed",
+      task: "检查回归风险",
+      expertName: "写作专家",
+    });
+    expect(card.title).toBe("写作专家");
+    expect(card.dispatchId).toBe("run-1");
+  });
+
+  it("keeps the generic title for non-expert runs", () => {
+    const card = backgroundSubAgentCardProjection({
+      runId: "run-2",
+      status: "failed",
+      task: "整理证据",
+    });
+    expect(card.title).toBe("Sub Agent");
+    expect(card.status).toBe("interrupted");
   });
 });
 
