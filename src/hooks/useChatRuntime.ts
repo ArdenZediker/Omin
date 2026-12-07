@@ -19,6 +19,7 @@ import type { ToolCallOutcome } from "../chat/engine";
 import { resolveCurrentModelId, resolveExecutionModelId, resolveScheduledTaskModelId } from "../chat/modelSelection";
 import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
+import { notifyBackgroundSubAgentOutcome } from "../chat/backgroundSubAgentNotifications";
 import { notifyExpertTeamTaskAssignment } from "../chat/expertTeamNotifications";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
@@ -723,6 +724,13 @@ export function useChatRuntime({
           ...(report ? { report } : {}),
           ...(!report ? { error: "子 Agent 未返回有效报告" } : {}),
         });
+        void notifyBackgroundSubAgentOutcome({
+          status: completed ? "completed" : "failed",
+          task: task.task,
+          ...(report ? { report } : {}),
+          ...(!report ? { error: "子 Agent 未返回有效报告" } : {}),
+          ...(task.expertName ? { expertName: task.expertName } : {}),
+        });
         task.onComplete({
           status: completed ? "completed" : "failed",
           ...(report ? { report } : {}),
@@ -748,6 +756,12 @@ export function useChatRuntime({
         updateChildStreamPreview(true);
         updateChildReasoningPreview(true);
         transitionBackgroundSubAgent(task.runId, aborted ? "interrupted" : "failed", { error: message });
+        void notifyBackgroundSubAgentOutcome({
+          status: aborted ? "interrupted" : "failed",
+          task: task.task,
+          error: message,
+          ...(task.expertName ? { expertName: task.expertName } : {}),
+        });
         task.onComplete({ status: aborted ? "interrupted" : "failed", error: message });
         persistBackgroundSubAgentOutcome(
           childSession.id,
