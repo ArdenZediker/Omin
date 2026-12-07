@@ -13,6 +13,7 @@ export interface NativeToolExecutionContext {
   sessionId: string;
   turn: number;
   step: number;
+  modelCallId?: string;
   signal: AbortSignal;
   /** Marks calls that cannot wait for a disconnected interactive client. */
   unattended?: boolean;
@@ -37,6 +38,7 @@ export type NativeBridgeRequest =
       sessionId: string;
       turn: number;
       step: number;
+      modelCallId?: string;
       unattended?: boolean;
     }
   | {
@@ -145,6 +147,7 @@ export class NativeStdioBridge implements NativeToolBridge {
         sessionId: context.sessionId,
         turn: context.turn,
         step: context.step,
+        ...(context.modelCallId ? { modelCallId: context.modelCallId } : {}),
       })).catch(failWrite);
     } catch (error: unknown) {
       failWrite(error);
@@ -285,6 +288,7 @@ export class NativeToolController {
             sessionId: context.sessionId,
             turn: context.turn,
             step: context.step,
+            modelCallId: context.call.id,
             signal: context.signal,
             ...(context.unattended ? { unattended: true } : {}),
           },

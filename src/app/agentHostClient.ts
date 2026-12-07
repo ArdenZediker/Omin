@@ -43,6 +43,7 @@ export interface AgentHostClientToolCall {
   sessionId: AgentSessionId;
   turn: number;
   step: number;
+  modelCallId?: string | null;
 }
 
 export interface AgentHostClientToolCancel {
@@ -164,11 +165,13 @@ export async function subscribeAgentHostClientToolCalls(
 
 export async function respondAgentHostClientToolCall(
   id: string,
+  claimToken: string,
   result: AgentHostClientToolResult,
 ): Promise<void> {
   await invoke("agent_host_client_tool_result", {
     input: {
       id,
+      claimToken,
       ok: true,
       result,
     },
@@ -180,8 +183,8 @@ export async function respondAgentHostClientToolCall(
  * A reconnect can inspect the durable row, but only one live WebView may own
  * the side effect.
  */
-export async function acknowledgeAgentHostClientToolCall(id: string): Promise<boolean> {
-  return invoke<boolean>("agent_host_client_tool_ack", { id });
+export async function acknowledgeAgentHostClientToolCall(id: string): Promise<string | null> {
+  return invoke<string | null>("agent_host_client_tool_ack", { id });
 }
 
 export async function readAgentHostClientToolDeliveries(
@@ -194,12 +197,14 @@ export async function readAgentHostClientToolDeliveries(
 
 export async function failAgentHostClientToolCall(
   id: string,
+  claimToken: string,
   message: string,
   receipt?: "not-dispatched" | "unknown-outcome",
 ): Promise<void> {
   await invoke("agent_host_client_tool_result", {
     input: {
       id,
+      claimToken,
       ok: false,
       error: { message, code: "CLIENT_TOOL_ERROR" },
       ...(receipt ? { receipt } : {}),

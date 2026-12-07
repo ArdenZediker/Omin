@@ -808,13 +808,26 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         }
         if (seenClientCalls.has(call.id)) return;
         seenClientCalls.add(call.id);
-        if (typeof acknowledgeAgentHostClientToolCall === "function"
-          && !await acknowledgeAgentHostClientToolCall(call.id).catch(() => false)) return;
         const controller = new AbortController();
         if (earlyClientCancels.delete(call.id) || options.signal?.aborted) controller.abort();
         clientToolControllers.set(call.id, controller);
+        let claimToken: string | null;
+        try {
+          claimToken = await acknowledgeAgentHostClientToolCall(call.id);
+        } catch {
+          // A transient IPC failure may leave the delivery unclaimed. Let a
+          // later recovery query try again; SQLite still decides ownership.
+          clientToolControllers.delete(call.id);
+          seenClientCalls.delete(call.id);
+          return;
+        }
+        if (!claimToken) {
+          clientToolControllers.delete(call.id);
+          return;
+        }
         void (async () => {
           try {
+            if (closed) controller.abort();
             checkToolDispatch(controller.signal);
             const outcome = await executeClientToolCall(
               {
@@ -828,7 +841,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               throw new Error(`客户端工具 ${call.tool} 没有执行器`);
             }
             if (typeof outcome === "object") {
-              clientToolMetadata.set(call.id, {
+              clientToolMetadata.set(toolKey(call.turn, call.step, call.modelCallId || call.id), {
                 ...(outcome.artifact ? { artifact: outcome.artifact } : {}),
                 ...(outcome.path ? { path: outcome.path } : {}),
                 ...(outcome.fileDiff ? { fileDiff: outcome.fileDiff } : {}),
@@ -836,19 +849,23 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
               });
             }
             if (!closed) {
-              await respondAgentHostClientToolCall(call.id, {
+              await respondAgentHostClientToolCall(call.id, claimToken, {
                 content: typeof outcome === "string"
                   ? outcome
                   : outcome.outputText,
                 ...(typeof outcome !== "string" && outcome.skillUsage
                   ? { skillUsage: outcome.skillUsage }
                   : {}),
+              }).catch(() => {
+                // A failed receipt submission doesn't mean the tool failed.
+                // Do not race a real result with a fabricated failure receipt.
               });
             }
           } catch (error: unknown) {
             if (!closed) {
               await failAgentHostClientToolCall(
                 call.id,
+                claimToken,
                 error instanceof Error ? error.message : String(error),
                 error instanceof ToolNotDispatchedError ? "not-dispatched"
                   : error instanceof ToolOutcomeUnknownError ? "unknown-outcome"
@@ -864,7 +881,6 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
         void handleClientToolCall(call);
       });
       recoverClientToolDeliveries = () => {
-        if (typeof readAgentHostClientToolDeliveries !== "function") return;
         void readAgentHostClientToolDeliveries(hostSessionId)
           .then((calls) => Promise.all(calls.map((call) => handleClientToolCall(call))))
           .catch(() => undefined);
@@ -917,7 +933,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
           const call = pendingCalls.get(callKey);
           pendingCalls.delete(callKey);
           const text = eventMessageText(event);
-          const clientMetadata = event.payload.recovery ? undefined : clientToolMetadata.get(event.payload.callId);
+          const clientMetadata = event.payload.recovery ? undefined : clientToolMetadata.get(callKey);
           if (event.payload.name === "use_skill" && clientMetadata?.skillUsage) {
             const record = clientMetadata.skillUsage;
             skillUsageMap.set(
@@ -977,7 +993,7 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
             options.onToolStep?.(artifactStep);
           }
           toolStepsByTurn.set(turn, turnSteps);
-          clientToolMetadata.delete(event.payload.callId);
+          clientToolMetadata.delete(callKey);
           break;
         }
         case "turn/completed":

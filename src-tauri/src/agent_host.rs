@@ -80,6 +80,11 @@ enum NativeCall {
     },
 }
 
+enum DeliveryResultRoute<'a> {
+    Native,
+    Client(&'a str),
+}
+
 impl NativeCall {
     fn request_cancel(&mut self, id: &str, reason: &str) -> Option<Value> {
         match self {
@@ -132,6 +137,7 @@ pub(crate) struct AgentHostRequestInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentHostClientToolResultInput {
     id: String,
+    claim_token: String,
     ok: bool,
     #[serde(default)]
     result: Option<Value>,
@@ -157,11 +163,13 @@ pub(crate) struct AgentHostClientToolDelivery {
     session_id: String,
     turn: u32,
     step: u32,
+    model_call_id: Option<String>,
 }
 
 fn persist_client_tool_delivery(
     connection: &rusqlite::Connection,
     message: &Value,
+    client: bool,
 ) -> Result<(), String> {
     let id = message
         .get("id")
@@ -187,6 +195,7 @@ fn persist_client_tool_delivery(
         .get("step")
         .and_then(Value::as_u64)
         .unwrap_or_default();
+    let model_call_id = message.get("modelCallId").and_then(Value::as_str);
     if id.is_empty() || tool.is_empty() || session_id.is_empty() {
         return Err("客户端工具投递缺少调用身份".into());
     }
@@ -195,30 +204,21 @@ fn persist_client_tool_delivery(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    connection.execute(
+    let inserted = connection.execute(
         r#"INSERT INTO agent_client_tool_deliveries
-           (id, tool, arguments, arguments_sha256, session_id, turn, step, status, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'dispatching', ?8, ?8)
+           (id, tool, arguments, arguments_sha256, session_id, turn, step, model_call_id, status, created_at, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatching', ?9, ?9)
            ON CONFLICT(id) DO NOTHING"#,
         rusqlite::params![
-            id, tool, arguments, arguments_sha256, session_id, turn as i64, step as i64,
+            id, tool, client.then_some(arguments), arguments_sha256, session_id, turn as i64, step as i64, model_call_id,
             crate::current_timestamp_ms(),
         ],
     ).map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-fn update_client_tool_delivery(
-    connection: &rusqlite::Connection,
-    id: &str,
-    status: &str,
-    clear_arguments: bool,
-) -> Result<(), String> {
-    connection.execute(
-        "UPDATE agent_client_tool_deliveries SET status = ?2, arguments = CASE WHEN ?3 THEN NULL ELSE arguments END, updated_at = ?4 WHERE id = ?1",
-        rusqlite::params![id, status, clear_arguments, crate::current_timestamp_ms()],
-    ).map_err(|error| error.to_string())?;
-    Ok(())
+    if inserted == 1 {
+        Ok(())
+    } else {
+        Err("工具投递身份已存在".into())
+    }
 }
 
 fn pending_client_tool_deliveries(
@@ -231,13 +231,13 @@ fn pending_client_tool_deliveries(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
-        .filter_map(|(id, call)| matches!(call, NativeCall::Client { session_id: active_session, .. } if active_session == session_id).then_some(id.clone()))
+        .filter_map(|(id, call)| matches!(call, NativeCall::Client { session_id: active_session, cancelling: false } if active_session == session_id).then_some(id.clone()))
         .collect::<std::collections::HashSet<_>>();
     if active_ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut statement = connection.prepare(
-        "SELECT id, tool, arguments, session_id, turn, step FROM agent_client_tool_deliveries WHERE session_id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL ORDER BY created_at, id",
+        "SELECT id, tool, arguments, session_id, turn, step, model_call_id FROM agent_client_tool_deliveries WHERE session_id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL ORDER BY created_at, id",
     ).map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([session_id], |row| {
@@ -249,6 +249,7 @@ fn pending_client_tool_deliveries(
                 session_id: row.get(3)?,
                 turn: row.get(4)?,
                 step: row.get(5)?,
+                model_call_id: row.get(6)?,
             })
         })
         .map_err(|error| error.to_string())?;
@@ -264,32 +265,44 @@ fn pending_client_tool_deliveries(
 
 fn settle_stale_client_tool_deliveries(connection: &rusqlite::Connection) -> Result<(), String> {
     connection.execute(
-        "UPDATE agent_client_tool_deliveries SET status = 'outcome-unknown', arguments = NULL, updated_at = ?1 WHERE status IN ('dispatching', 'received')",
+        "UPDATE agent_client_tool_deliveries SET status = 'outcome-unknown', arguments = NULL, claim_token = NULL, updated_at = ?1 WHERE status IN ('dispatching', 'received', 'result-sent')",
         [crate::current_timestamp_ms()],
     ).map_err(|error| error.to_string())?;
     Ok(())
 }
 
-fn claim_client_tool_delivery(connection: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+fn claim_client_tool_delivery(
+    connection: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let token = uuid::Uuid::new_v4().to_string();
     connection.execute(
-        "UPDATE agent_client_tool_deliveries SET status = 'received', updated_at = ?2 WHERE id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL",
-        rusqlite::params![id, crate::current_timestamp_ms()],
-    ).map(|updated| updated == 1).map_err(|error| error.to_string())
+        "UPDATE agent_client_tool_deliveries SET status = 'received', claim_token = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'dispatching' AND arguments IS NOT NULL",
+        rusqlite::params![id, token, crate::current_timestamp_ms()],
+    ).map_err(|error| error.to_string())?;
+    let claimed = connection.changes() == 1;
+    Ok(claimed.then_some(token))
 }
 
 fn acknowledge_client_tool_delivery(
     app: &AppHandle,
     inner: &AgentHostInner,
     id: &str,
-) -> Result<bool, String> {
+) -> Result<Option<String>, String> {
+    let (_operation, connection) = delivery_connection(app)?;
     let calls = inner
         .native_calls
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if !matches!(calls.get(id), Some(NativeCall::Client { .. })) {
-        return Ok(false);
+    if !matches!(
+        calls.get(id),
+        Some(NativeCall::Client {
+            cancelling: false,
+            ..
+        })
+    ) {
+        return Ok(None);
     }
-    let connection = crate::open_sqlite_connection(app)?;
     claim_client_tool_delivery(&connection, id)
 }
 
@@ -299,7 +312,8 @@ fn settle_client_tool_delivery(
     status: &str,
 ) -> Result<(), String> {
     connection.execute(
-        "UPDATE agent_client_tool_deliveries SET status = ?2, arguments = NULL, updated_at = ?3 WHERE id = ?1 AND status IN ('dispatching', 'received')",
+        "UPDATE agent_client_tool_deliveries SET status = ?2, arguments = NULL, claim_token = NULL, updated_at = ?3
+         WHERE id = ?1 AND (status IN ('dispatching', 'received') OR (status = 'result-sent' AND ?2 <> 'result-sent'))",
         rusqlite::params![id, status, crate::current_timestamp_ms()],
     ).map_err(|error| error.to_string())?;
     Ok(())
@@ -308,48 +322,68 @@ fn settle_client_tool_delivery(
 fn client_tool_delivery_was_claimed(
     connection: &rusqlite::Connection,
     id: &str,
+    claim_token: &str,
 ) -> Result<bool, String> {
     connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_client_tool_deliveries WHERE id = ?1 AND status = 'received')",
-            [id],
+            "SELECT EXISTS(SELECT 1 FROM agent_client_tool_deliveries WHERE id = ?1 AND claim_token = ?2 AND status = 'received')",
+            rusqlite::params![id, claim_token],
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())
 }
 
-fn emit_client_tool_call(app: &AppHandle, message: &Value) -> Result<(), String> {
-    let connection = crate::open_sqlite_connection(app)?;
-    persist_client_tool_delivery(&connection, message)?;
-    if let Err(error) = app.emit(CLIENT_TOOL_EVENT_NAME, message) {
-        if let Some(id) = message.get("id").and_then(Value::as_str) {
-            let _ = settle_client_tool_delivery(&connection, id, "not-dispatched");
-        }
-        return Err(format!("发送客户端工具调用失败：{error}"));
+fn delivery_connection(
+    app: &AppHandle,
+) -> Result<
+    (
+        crate::database::maintenance::OperationGuard,
+        rusqlite::Connection,
+    ),
+    String,
+> {
+    let operation = crate::database::maintenance::operation()?;
+    Ok((operation, crate::open_sqlite_connection(app)?))
+}
+
+fn record_delivery_status(app: &AppHandle, id: &str, status: &str) {
+    let updated = delivery_connection(app)
+        .and_then(|(_operation, connection)| settle_client_tool_delivery(&connection, id, status));
+    if let Err(error) = updated {
+        eprintln!("[Omni] 无法记录工具投递状态：{error}");
     }
+}
+
+fn record_host_tool_result(connection: &rusqlite::Connection, event: &Value) -> Result<(), String> {
+    let payload = &event["payload"];
+    let (Some(session_id), Some(turn), Some(step), Some(call_id), Some(tool), Some(is_error)) = (
+        event["sessionId"].as_str(),
+        payload["turn"].as_i64(),
+        payload["step"].as_i64(),
+        payload["callId"].as_str(),
+        payload["name"].as_str(),
+        payload["isError"].as_bool(),
+    ) else {
+        return Ok(());
+    };
+    let status = match payload["recovery"].as_str() {
+        Some("unknown-outcome") => "outcome-unknown",
+        Some("not-dispatched") => "not-dispatched",
+        _ if is_error => "failed",
+        _ => "completed",
+    };
+    connection
+        .execute(
+            "UPDATE agent_client_tool_deliveries SET status = ?6, arguments = NULL, claim_token = NULL, updated_at = ?7 WHERE session_id = ?1 AND turn = ?2 AND step = ?3 AND model_call_id = ?4 AND tool = ?5 AND status IN ('dispatching', 'received', 'result-sent')",
+            rusqlite::params![session_id, turn, step, call_id, tool, status, crate::current_timestamp_ms()],
+        )
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
-fn persist_native_result_receipt(
-    app: &AppHandle,
-    id: &str,
-    result: &Result<Value, String>,
-    receipt: Option<&str>,
-) {
-    let status = if result.is_ok() {
-        "completed"
-    } else {
-        match receipt {
-            Some("not-dispatched") => "not-dispatched",
-            Some("unknown-outcome") => "outcome-unknown",
-            _ => "failed",
-        }
-    };
-    if let Ok(connection) = crate::open_sqlite_connection(app) {
-        if let Err(error) = update_client_tool_delivery(&connection, id, status, true) {
-            eprintln!("[Omni] 无法记录原生工具调用状态：{error}");
-        }
-    }
+fn emit_client_tool_call(app: &AppHandle, message: &Value) -> Result<(), String> {
+    app.emit(CLIENT_TOOL_EVENT_NAME, message)
+        .map_err(|error| format!("发送客户端工具调用失败：{error}"))
 }
 
 impl AgentHostInner {
@@ -466,11 +500,22 @@ impl AgentHostInner {
 
     fn send_native_result(
         &self,
+        app: &AppHandle,
         id: &str,
         result: Result<Value, String>,
-        client: bool,
+        route: DeliveryResultRoute<'_>,
         receipt: Option<&str>,
     ) -> bool {
+        // Never hold native_calls while acquiring the database maintenance
+        // gate. The MCP plan-gate path acquires them in the opposite order.
+        let client_claimed = match route {
+            DeliveryResultRoute::Client(token) => delivery_connection(app)
+                .and_then(|(_operation, connection)| {
+                    client_tool_delivery_was_claimed(&connection, id, token)
+                })
+                .unwrap_or(false),
+            DeliveryResultRoute::Native => false,
+        };
         let accepted = {
             let mut calls = self
                 .native_calls
@@ -480,8 +525,10 @@ impl AgentHostInner {
                 // UI-initiated stop can unblock its local approval before the
                 // Host cancel frame reaches Rust. The call's route, not frame
                 // arrival order, determines who can submit its final result.
-                Some(NativeCall::Client { .. }) => client,
-                Some(NativeCall::Workspace(_) | NativeCall::Mcp { .. }) => !client,
+                Some(NativeCall::Client { .. }) => client_claimed,
+                Some(NativeCall::Workspace(_) | NativeCall::Mcp { .. }) => {
+                    matches!(route, DeliveryResultRoute::Native)
+                }
                 None => false,
             };
             if matches_route {
@@ -493,6 +540,13 @@ impl AgentHostInner {
         if !accepted {
             return false;
         }
+        // A receipt about an unconfirmed outcome wins even when the executor
+        // later returned a successful result outside the cancellation window.
+        let result = if receipt == Some("unknown-outcome") && result.is_ok() {
+            Err("工具执行结果在取消宽限期内未获确认".into())
+        } else {
+            result
+        };
         let mut message = match result {
             Ok(result) => json!({
                 "kind": "native-tool-result",
@@ -512,8 +566,20 @@ impl AgentHostInner {
         }
         if let Err(error) = self.write(&message) {
             eprintln!("[Omni] 回传原生工具结果失败：{error}");
+            record_delivery_status(
+                app,
+                id,
+                if receipt == Some("not-dispatched") {
+                    "not-dispatched"
+                } else {
+                    "outcome-unknown"
+                },
+            );
             return false;
         }
+        // The pipe write is only a handoff. A durable Host tool/result event is
+        // the trusted receipt that moves result-sent to a terminal status.
+        record_delivery_status(app, id, "result-sent");
         true
     }
 
@@ -531,17 +597,11 @@ impl AgentHostInner {
             }
             event
         };
-        if abandon {
-            if let Ok(connection) = crate::open_sqlite_connection(app) {
-                if let Err(error) =
-                    update_client_tool_delivery(&connection, id, "outcome-unknown", true)
-                {
-                    eprintln!("[Omni] 无法持久化客户端工具未知结果：{error}");
-                }
-            }
-        }
         if let Some(event) = notify {
             let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
+        }
+        if abandon {
+            record_delivery_status(app, id, "outcome-unknown");
         }
     }
 
@@ -563,16 +623,10 @@ impl AgentHostInner {
                 .unwrap_or_else(|error| error.into_inner()),
         );
         for (id, mut call) in native_calls {
-            if let Ok(connection) = crate::open_sqlite_connection(app) {
-                if let Err(error) =
-                    update_client_tool_delivery(&connection, &id, "outcome-unknown", true)
-                {
-                    eprintln!("[Omni] 无法持久化客户端工具退出状态：{error}");
-                }
-            }
             if let Some(event) = call.request_cancel(&id, reason) {
                 let _ = app.emit(CLIENT_TOOL_EVENT_NAME, event);
             }
+            record_delivery_status(app, &id, "outcome-unknown");
         }
         self.running.store(false, Ordering::SeqCst);
     }
@@ -607,7 +661,7 @@ impl AgentHostInner {
             // has an ambiguous side-effect boundary. Keep its audit row, but
             // never replay it into a new WebView.
             {
-                let connection = crate::open_sqlite_connection(app)?;
+                let (_operation, connection) = delivery_connection(app)?;
                 settle_stale_client_tool_deliveries(&connection)?;
             }
             let binary = resolve_sidecar_path()?;
@@ -869,6 +923,14 @@ fn handle_host_message(app: &AppHandle, inner: &Arc<AgentHostInner>, mut message
             }
         }
         Some("event") => {
+            if message.pointer("/event/type").and_then(Value::as_str) == Some("tool/result") {
+                let result = delivery_connection(app).and_then(|(_operation, connection)| {
+                    record_host_tool_result(&connection, &message["event"])
+                });
+                if let Err(error) = result {
+                    eprintln!("[Omni] 无法按 Host 工具结果核对投递台账：{error}");
+                }
+            }
             let _ = app.emit(EVENT_NAME, message);
         }
         Some("schedule.due") => {
@@ -1015,6 +1077,27 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         calls.insert(id.clone(), call);
     }
 
+    // Every route shares the same delivery ledger. Without this insert a
+    // native workspace/MCP result would update zero rows and appear settled
+    // only in the Host event log.
+    let persisted = delivery_connection(&app).and_then(|(_operation, connection)| {
+        persist_client_tool_delivery(&connection, &message, !workspace_tool && mcp_tool.is_none())
+    });
+    if let Err(error) = persisted {
+        eprintln!("[Omni] 工具投递台账写入失败：{error}");
+        inner
+            .native_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+        let _ = inner.write(&json!({
+            "kind": "native-tool-result", "id": id, "ok": false,
+            "receipt": "not-dispatched",
+            "error": { "message": "工具投递台账不可用", "code": "DELIVERY_LEDGER_UNAVAILABLE" },
+        }));
+        return;
+    }
+
     if let Some((connector_id, tool_name)) = mcp_tool {
         tauri::async_runtime::spawn(async move {
             let authorization = {
@@ -1032,15 +1115,10 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                 Ok(Ok(McpAuthorization::NativeReuse)) => {}
                 Ok(Ok(McpAuthorization::NativeNotConnected)) => {
                     inner.send_native_result(
-                        &id,
-                        Err("MCP 服务器未连接，请先在连接器设置中连接。".into()),
-                        false,
-                        Some("not-dispatched"),
-                    );
-                    persist_native_result_receipt(
                         &app,
                         &id,
-                        &Err("MCP 服务器未连接".into()),
+                        Err("MCP 服务器未连接，请先在连接器设置中连接。".into()),
+                        DeliveryResultRoute::Native,
                         Some("not-dispatched"),
                     );
                     return;
@@ -1048,7 +1126,8 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                 Ok(Ok(McpAuthorization::ClientPlanGate)) => {
                     // The run's versioned approval state lives in the client.
                     // Keep this call on that executor until Host owns the gate.
-                    let delegated = {
+                    let delegated = (|| -> Result<bool, String> {
+                        let (_operation, connection) = delivery_connection(&app)?;
                         let mut calls = inner
                             .native_calls
                             .lock()
@@ -1057,70 +1136,55 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                             Some(call @ NativeCall::Mcp { .. })
                                 if !cancelled.load(Ordering::SeqCst) =>
                             {
+                                let updated = connection.execute(
+                                    "UPDATE agent_client_tool_deliveries SET arguments = ?2 WHERE id = ?1 AND status = 'dispatching' AND arguments IS NULL",
+                                    rusqlite::params![id, arguments],
+                                ).map_err(|error| error.to_string())?;
+                                if updated != 1 {
+                                    return Ok(false);
+                                }
                                 *call = NativeCall::Client {
                                     session_id,
                                     cancelling: false,
                                 };
-                                true
+                                Ok(true)
                             }
-                            _ => false,
+                            _ => Ok(false),
                         }
-                    };
-                    if delegated {
+                    })();
+                    if matches!(delegated, Ok(true)) {
                         if let Err(error) = emit_client_tool_call(&app, &message) {
-                            eprintln!("[Omni] 客户端计划审批调用未能投递：{error}");
-                            inner.send_native_result(
-                                &id,
-                                Err("客户端工具调用未能投递".into()),
-                                false,
-                                Some("not-dispatched"),
-                            );
-                            persist_native_result_receipt(
-                                &app,
-                                &id,
-                                &Err("客户端工具调用未能投递".into()),
-                                Some("not-dispatched"),
-                            );
+                            // An emit error does not prove that no listener received it.
+                            // Keep the existing claim boundary and let Host timeout settle it.
+                            eprintln!("[Omni] 客户端计划审批通知失败，仍可查询投递：{error}");
                         }
                     } else {
                         inner.send_native_result(
-                            &id,
-                            Err("MCP 调用尚未派发".into()),
-                            false,
-                            Some("not-dispatched"),
-                        );
-                        persist_native_result_receipt(
                             &app,
                             &id,
-                            &Err("MCP 调用尚未派发".into()),
+                            Err("MCP 调用尚未派发".into()),
+                            DeliveryResultRoute::Native,
                             Some("not-dispatched"),
                         );
                     }
                     return;
                 }
                 Ok(Err(error)) => {
-                    let receipt =
-                        crate::mcp::native_tool_error_receipt(&error).unwrap_or("not-dispatched");
-                    inner.send_native_result(&id, Err(error), false, Some("not-dispatched"));
-                    persist_native_result_receipt(
+                    inner.send_native_result(
                         &app,
                         &id,
-                        &Err("MCP 授权失败".into()),
-                        Some(receipt),
+                        Err(error),
+                        DeliveryResultRoute::Native,
+                        Some("not-dispatched"),
                     );
                     return;
                 }
                 Err(_) => {
                     inner.send_native_result(
-                        &id,
-                        Err("MCP 授权核验失败".into()),
-                        false,
-                        Some("not-dispatched"),
-                    );
-                    persist_native_result_receipt(
                         &app,
                         &id,
-                        &Err("MCP 授权核验失败".into()),
+                        Err("MCP 授权核验失败".into()),
+                        DeliveryResultRoute::Native,
                         Some("not-dispatched"),
                     );
                     return;
@@ -1128,15 +1192,10 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             }
             if cancelled.load(Ordering::SeqCst) {
                 inner.send_native_result(
-                    &id,
-                    Err("MCP 调用尚未派发".to_string()),
-                    false,
-                    Some("not-dispatched"),
-                );
-                persist_native_result_receipt(
                     &app,
                     &id,
-                    &Err("MCP 调用尚未派发".into()),
+                    Err("MCP 调用尚未派发".into()),
+                    DeliveryResultRoute::Native,
                     Some("not-dispatched"),
                 );
                 return;
@@ -1145,9 +1204,10 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
                 Ok(arguments) => arguments,
                 Err(error) => {
                     inner.send_native_result(
+                        &app,
                         &id,
                         Err(format!("MCP 工具参数不是有效 JSON：{error}")),
-                        false,
+                        DeliveryResultRoute::Native,
                         None,
                     );
                     return;
@@ -1164,18 +1224,25 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             match result {
                 Ok(result) => {
                     inner.send_native_result(
+                        &app,
                         &id,
                         Ok(json!({
                             "content": result.text,
                             "isError": !result.ok,
                         })),
-                        false,
+                        DeliveryResultRoute::Native,
                         None,
                     );
                 }
                 Err(error) => {
                     let receipt = crate::mcp::native_tool_error_receipt(&error);
-                    inner.send_native_result(&id, Err(error), false, receipt);
+                    inner.send_native_result(
+                        &app,
+                        &id,
+                        Err(error),
+                        DeliveryResultRoute::Native,
+                        receipt,
+                    );
                 }
             }
         });
@@ -1184,13 +1251,7 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
 
     if !workspace_tool {
         if let Err(error) = emit_client_tool_call(&app, &message) {
-            eprintln!("[Omni] 客户端工具调用未能投递：{error}");
-            inner.send_native_result(
-                &id,
-                Err("客户端工具调用未能投递".into()),
-                false,
-                Some("not-dispatched"),
-            );
+            eprintln!("[Omni] 客户端工具通知失败，仍可查询投递：{error}");
         }
         return;
     }
@@ -1200,15 +1261,10 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             Ok(args) => args,
             Err(error) => {
                 inner.send_native_result(
-                    &id,
-                    Err(format!("原生工具参数不是有效 JSON：{error}")),
-                    false,
-                    None,
-                );
-                persist_native_result_receipt(
                     &app,
                     &id,
-                    &Err("原生工具参数不是有效 JSON".into()),
+                    Err(format!("原生工具参数不是有效 JSON：{error}")),
+                    DeliveryResultRoute::Native,
                     None,
                 );
                 return;
@@ -1217,15 +1273,10 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
         let session_cwd = inner.session_cwd(&session_id);
         if cancelled.load(Ordering::SeqCst) {
             inner.send_native_result(
-                &id,
-                Err("原生工具尚未派发".to_string()),
-                false,
-                Some("not-dispatched"),
-            );
-            persist_native_result_receipt(
                 &app,
                 &id,
-                &Err("原生工具尚未派发".into()),
+                Err("原生工具尚未派发".into()),
+                DeliveryResultRoute::Native,
                 Some("not-dispatched"),
             );
             return;
@@ -1236,21 +1287,7 @@ fn dispatch_native_call(app: AppHandle, inner: Arc<AgentHostInner>, message: Val
             .map(|value| native_tool_result(&tool, value));
         let receipt =
             workspace_cancel_receipt(cancelled.load(Ordering::SeqCst), started_at.elapsed());
-        let status = if result.is_ok() {
-            "completed"
-        } else {
-            match receipt {
-                Some("not-dispatched") => "not-dispatched",
-                Some("unknown-outcome") => "outcome-unknown",
-                _ => "failed",
-            }
-        };
-        inner.send_native_result(&id, result, false, receipt);
-        if let Ok(connection) = crate::open_sqlite_connection(&app) {
-            if let Err(error) = update_client_tool_delivery(&connection, &id, status, true) {
-                eprintln!("[Omni] 无法记录原生工具调用状态：{error}");
-            }
-        }
+        inner.send_native_result(&app, &id, result, DeliveryResultRoute::Native, receipt);
     });
 }
 
@@ -1718,69 +1755,32 @@ pub(crate) fn agent_host_client_tool_result(
     state: State<'_, AgentHostState>,
     input: AgentHostClientToolResultInput,
 ) -> Result<(), String> {
-    let status = if input.ok {
-        "completed"
-    } else if input.receipt.as_deref() == Some("not-dispatched") {
-        "not-dispatched"
-    } else if input.receipt.as_deref() == Some("unknown-outcome") {
-        "outcome-unknown"
-    } else {
-        "failed"
-    };
-    let connection = crate::open_sqlite_connection(&app)?;
-    if !matches!(
-        state
-            .inner
-            .native_calls
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&input.id),
-        Some(NativeCall::Client { .. })
-    ) {
-        return Err("客户端工具调用已结束或未认领".into());
-    }
-    if !client_tool_delivery_was_claimed(&connection, &input.id)? {
-        return Err("客户端工具调用尚未被 WebView 认领".into());
-    }
-    if input.ok {
-        let result = input
+    let result = if input.ok {
+        Ok(input
             .result
-            .ok_or_else(|| "客户端工具成功结果缺少 result".to_string())?;
-        let submitted = state
-            .inner
-            .send_native_result(&input.id, Ok(result), true, None);
-        if let Err(error) = settle_client_tool_delivery(
-            &connection,
-            &input.id,
-            if submitted { status } else { "outcome-unknown" },
-        ) {
-            eprintln!("[Omni] 无法记录客户端工具结果状态：{error}");
-        }
-        return Ok(());
-    }
-
-    let message = input
-        .error
-        .as_ref()
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("客户端工具执行失败")
-        .to_string();
+            .filter(|value| value["content"].is_string())
+            .ok_or_else(|| "客户端工具成功结果缺少 content".to_string())?)
+    } else {
+        Err(input
+            .error
+            .as_ref()
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("客户端工具执行失败")
+            .to_string())
+    };
     let submitted = state.inner.send_native_result(
+        &app,
         &input.id,
-        Err(message),
-        true,
+        result,
+        DeliveryResultRoute::Client(&input.claim_token),
         input
             .receipt
             .as_deref()
-            .filter(|value| matches!(*value, "not-dispatched" | "unknown-outcome")),
+            .filter(|value| !input.ok && matches!(*value, "not-dispatched" | "unknown-outcome")),
     );
-    if let Err(error) = settle_client_tool_delivery(
-        &connection,
-        &input.id,
-        if submitted { status } else { "outcome-unknown" },
-    ) {
-        eprintln!("[Omni] 无法记录客户端工具结果状态：{error}");
+    if !submitted {
+        return Err("客户端工具回执未接受：认领无效、调用已结束或 Host 不可用".into());
     }
     Ok(())
 }
@@ -1790,7 +1790,7 @@ pub(crate) fn agent_host_client_tool_ack(
     app: AppHandle,
     state: State<'_, AgentHostState>,
     id: String,
-) -> Result<bool, String> {
+) -> Result<Option<String>, String> {
     acknowledge_client_tool_delivery(&app, &state.inner, &id)
 }
 
@@ -1800,7 +1800,7 @@ pub(crate) fn agent_host_client_tool_deliveries(
     state: State<'_, AgentHostState>,
     input: AgentHostClientToolSessionInput,
 ) -> Result<Vec<AgentHostClientToolDelivery>, String> {
-    let connection = crate::open_sqlite_connection(&app)?;
+    let (_operation, connection) = delivery_connection(&app)?;
     pending_client_tool_deliveries(&connection, &state.inner, &input.session_id)
 }
 
@@ -1813,6 +1813,158 @@ pub(crate) fn shutdown(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn delivery_test_database() -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE agent_client_tool_deliveries (
+                  id TEXT PRIMARY KEY,
+                  tool TEXT NOT NULL,
+                  arguments TEXT,
+                  arguments_sha256 TEXT NOT NULL,
+                  session_id TEXT NOT NULL,
+                  turn INTEGER NOT NULL,
+                  step INTEGER NOT NULL,
+                  claim_token TEXT,
+                  model_call_id TEXT,
+                  status TEXT NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                INSERT INTO agent_client_tool_deliveries
+                  (id, tool, arguments, arguments_sha256, session_id, turn, step, model_call_id, status, created_at, updated_at)
+                VALUES ('delivery-1', 'todo_write', '{}', 'hash', 'session-1', 1, 1, 'model-call-1', 'dispatching', 1, 1);
+                "#,
+            )
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    fn client_delivery_has_a_single_claim_owner_and_rejects_wrong_tokens() {
+        let connection = delivery_test_database();
+        let owner = claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .expect("first claimant owns the delivery");
+        assert!(claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .is_none());
+        assert!(
+            !client_tool_delivery_was_claimed(&connection, "delivery-1", "other-window").unwrap()
+        );
+        assert!(client_tool_delivery_was_claimed(&connection, "delivery-1", &owner).unwrap());
+
+        settle_client_tool_delivery(&connection, "delivery-1", "result-sent").unwrap();
+        record_host_tool_result(
+            &connection,
+            &json!({
+                "sessionId": "session-1",
+                "payload": { "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write", "isError": false }
+            }),
+        )
+        .unwrap();
+        let status = connection
+            .query_row(
+                "SELECT status FROM agent_client_tool_deliveries WHERE id = 'delivery-1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        assert_eq!(status, "completed");
+    }
+
+    #[test]
+    fn unknown_outcome_is_not_overwritten_by_a_late_host_result() {
+        let connection = delivery_test_database();
+        claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .expect("claim");
+        settle_client_tool_delivery(&connection, "delivery-1", "outcome-unknown").unwrap();
+        record_host_tool_result(
+            &connection,
+            &json!({
+                "sessionId": "session-1",
+                "payload": { "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write", "isError": false }
+            }),
+        )
+        .unwrap();
+
+        let status = connection
+            .query_row(
+                "SELECT status FROM agent_client_tool_deliveries WHERE id = 'delivery-1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        assert_eq!(status, "outcome-unknown");
+    }
+
+    #[test]
+    fn durable_host_result_is_not_overwritten_by_late_pipe_write_receipt() {
+        let connection = delivery_test_database();
+        claim_client_tool_delivery(&connection, "delivery-1")
+            .unwrap()
+            .expect("claim");
+        record_host_tool_result(
+            &connection,
+            &json!({
+                "sessionId": "session-1",
+                "payload": { "turn": 1, "step": 1, "callId": "model-call-1", "name": "todo_write", "isError": false }
+            }),
+        ).unwrap();
+        settle_client_tool_delivery(&connection, "delivery-1", "result-sent").unwrap();
+
+        let status = connection
+            .query_row(
+                "SELECT status FROM agent_client_tool_deliveries WHERE id = 'delivery-1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        assert_eq!(status, "completed");
+    }
+
+    #[test]
+    fn host_tool_result_classifies_errors_and_recovery_receipts() {
+        for (error, recovery, expected) in [
+            (true, None, "failed"),
+            (true, Some("not-dispatched"), "not-dispatched"),
+            (true, Some("unknown-outcome"), "outcome-unknown"),
+            (false, None, "completed"),
+        ] {
+            let connection = delivery_test_database();
+            persist_client_tool_delivery(
+                &connection,
+                &json!({ "id": "native-call", "sessionId": "session-2", "turn": 1, "step": 2,
+                    "modelCallId": "model-call-1", "tool": "read_file", "arguments": "{}" }),
+                false,
+            )
+            .unwrap();
+            assert!(claim_client_tool_delivery(&connection, "native-call")
+                .unwrap()
+                .is_none());
+            record_host_tool_result(
+                &connection,
+                &json!({ "sessionId": "session-2",
+                    "payload": { "turn": 1, "step": 2, "callId": "model-call-1", "name": "read_file", "isError": error, "recovery": recovery } }),
+            ).unwrap();
+            // Host can publish the durable event before the writer records the handoff.
+            settle_client_tool_delivery(&connection, "native-call", "result-sent").unwrap();
+            let status = |id: &str| {
+                connection
+                    .query_row(
+                        "SELECT status FROM agent_client_tool_deliveries WHERE id = ?1",
+                        [id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap()
+            };
+            assert_eq!(status("native-call"), expected);
+            assert_eq!(status("delivery-1"), "dispatching");
+        }
+    }
 
     #[test]
     fn provider_config_requests_restore_only_transient_host_settings() {

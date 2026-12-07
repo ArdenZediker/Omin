@@ -18,7 +18,9 @@ describe("NativeStdioBridge", () => {
       written.push(message);
     });
 
-    const result = bridge.call("read_file", "{\"path\":\"README.md\"}", context());
+    const result = bridge.call("read_file", "{\"path\":\"README.md\"}", {
+      ...context(), modelCallId: "model-call-1",
+    });
     expect(written[0]).toMatchObject({
       kind: "native-tool-call",
       tool: "read_file",
@@ -26,6 +28,7 @@ describe("NativeStdioBridge", () => {
       sessionId: "session-1",
       turn: 1,
       step: 2,
+      modelCallId: "model-call-1",
     });
 
     const response: NativeBridgeResult = {

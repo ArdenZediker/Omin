@@ -217,6 +217,8 @@ fn init_schema_once(connection: &Connection, app: &tauri::AppHandle) -> Result<(
           session_id TEXT NOT NULL,
           turn INTEGER NOT NULL,
           step INTEGER NOT NULL,
+          claim_token TEXT,
+          model_call_id TEXT,
           status TEXT NOT NULL,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
@@ -422,9 +424,36 @@ fn ensure_storage_migrations(
     app: &tauri::AppHandle,
 ) -> Result<(), String> {
     ensure_provider_config_columns(connection)?;
+    ensure_agent_delivery_columns(connection)?;
     migrate_legacy_chat_kv_to_structured(connection, app)?;
     migrate_legacy_app_kv_to_structured(connection)?;
     Ok(())
+}
+
+fn ensure_agent_delivery_columns(connection: &Connection) -> Result<(), String> {
+    for (column, sql) in [
+        (
+            "claim_token",
+            "ALTER TABLE agent_client_tool_deliveries ADD COLUMN claim_token TEXT",
+        ),
+        (
+            "model_call_id",
+            "ALTER TABLE agent_client_tool_deliveries ADD COLUMN model_call_id TEXT",
+        ),
+    ] {
+        if !table_has_column(connection, "agent_client_tool_deliveries", column)? {
+            connection
+                .execute(sql, [])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    connection
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_agent_tool_delivery_model_call
+             ON agent_client_tool_deliveries(session_id, turn, step, model_call_id, tool)
+             WHERE model_call_id IS NOT NULL;",
+        )
+        .map_err(|error| error.to_string())
 }
 
 fn ensure_provider_config_columns(connection: &Connection) -> Result<(), String> {
@@ -519,6 +548,50 @@ mod provider_config_migration_tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn legacy_agent_delivery_schema_gains_claim_and_model_call_columns_idempotently() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE agent_client_tool_deliveries (
+                  id TEXT PRIMARY KEY,
+                  tool TEXT NOT NULL,
+                  arguments TEXT,
+                  arguments_sha256 TEXT NOT NULL,
+                  session_id TEXT NOT NULL,
+                  turn INTEGER NOT NULL,
+                  step INTEGER NOT NULL,
+                  status TEXT NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                INSERT INTO agent_client_tool_deliveries
+                  (id, tool, arguments, arguments_sha256, session_id, turn, step, status, created_at, updated_at)
+                VALUES ('legacy-delivery', 'todo_write', '{}', 'hash', 'session', 1, 1, 'dispatching', 1, 1);
+                "#,
+            )
+            .unwrap();
+
+        ensure_agent_delivery_columns(&connection).unwrap();
+        ensure_agent_delivery_columns(&connection).unwrap();
+
+        assert!(
+            table_has_column(&connection, "agent_client_tool_deliveries", "claim_token").unwrap()
+        );
+        assert!(
+            table_has_column(&connection, "agent_client_tool_deliveries", "model_call_id").unwrap()
+        );
+        let row = connection
+            .query_row(
+                "SELECT id, status FROM agent_client_tool_deliveries",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("legacy-delivery".into(), "dispatching".into()));
     }
 
     #[test]

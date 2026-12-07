@@ -597,7 +597,7 @@ describe("runAgentHostTurn", () => {
     expect(executionSignal?.aborted).toBe(true);
     rejectExecution(new ToolNotDispatchedError());
     await vi.waitFor(() => expect(mocks.failAgentHostClientToolCall).toHaveBeenCalledWith(
-      "client-call-cancel", expect.any(String), "not-dispatched",
+      "client-call-cancel", "claim-token", expect.any(String), "not-dispatched",
     ));
 
     turnController.abort();
@@ -624,6 +624,7 @@ describe("runAgentHostTurn", () => {
       queueMicrotask(() => clientToolListener?.({
         kind: "native-tool-call",
         id: "client-call-1",
+        modelCallId: "model-call-1",
         tool: "todo_write",
         arguments: "{\"todos\":[]}",
         sessionId: "host-new",
@@ -643,7 +644,7 @@ describe("runAgentHostTurn", () => {
             turn: 1,
             step: 1,
             call: {
-              id: "client-call-1",
+              id: "model-call-1",
               name: "todo_write",
               arguments: "{\"todos\":[]}",
             },
@@ -657,7 +658,7 @@ describe("runAgentHostTurn", () => {
           payload: {
             turn: 1,
             step: 1,
-            callId: "client-call-1",
+            callId: "model-call-1",
             name: "todo_write",
             isError: false,
             message: {
@@ -735,6 +736,7 @@ describe("runAgentHostTurn", () => {
     }, { signal: expect.any(AbortSignal) });
     expect(mocks.respondAgentHostClientToolCall).toHaveBeenCalledWith(
       "client-call-1",
+      "claim-token",
       {
         content: "todos updated",
         skillUsage: {
@@ -751,7 +753,7 @@ describe("runAgentHostTurn", () => {
     expect(result).toMatchObject({
       content: "done",
       toolCallResults: [{
-        id: "client-call-1",
+        id: "model-call-1",
         path: "D:/workspace/TODO.md",
       }],
       steps: [
