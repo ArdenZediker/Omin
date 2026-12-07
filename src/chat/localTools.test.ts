@@ -784,6 +784,181 @@ describe("/bash 危险命令黑名单（Windows/PowerShell 高危补充）", () 
   });
 });
 
+describe("/bash 后台任务控制面", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("background=true 即使是只读命令也必须确认，批准后只启动不等待", async () => {
+    const { requestConfirmation } = await import("./confirmationGate");
+    const runtime = createRuntime({ activeProject: createProject({ workspacePath: "D:/repo" }) });
+    mockedInvoke.mockResolvedValueOnce({ jobId: "job-123", status: "running" });
+
+    const result = await executeLocalTool(runtime, {
+      command: "/bash",
+      args: JSON.stringify({ command: "pnpm build", background: true }),
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(result?.outputText).toContain("[job job-123] 已启动");
+      expect(result?.outputText).toContain('"job":"output"');
+    expect(requestConfirmation).toHaveBeenCalledTimes(1);
+    expect(requestConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "bash",
+        title: "启动后台 shell 任务？",
+        confirmLabel: "启动后台任务",
+        details: expect.arrayContaining([
+          { label: "命令", value: "pnpm build" },
+          { label: "工作目录", value: "D:/repo" },
+        ]),
+      }),
+      undefined,
+    );
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+    expect(mockedInvoke).toHaveBeenCalledWith("shell_job_start", {
+      command: "pnpm build",
+      sessionId: "session-1",
+      cwd: "D:/repo",
+      shellPath: null,
+      sandboxMode: "danger-full-access",
+    });
+  });
+
+  it("拒绝后不启动任务", async () => {
+    const { requestConfirmation } = await import("./confirmationGate");
+    vi.mocked(requestConfirmation).mockResolvedValueOnce(false);
+
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: "pnpm build", background: true }),
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain("未确认启动后台 shell 任务");
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["output", "stop"] as const)("job=%s 缺少 jobId 时直接拒绝", async (op) => {
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: `read ${op} job`, job: op }),
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toBe(`job=${op} 需要提供 jobId`);
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it("job=stop 不弹确认并按会话隔离转发", async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      jobId: "job-stop",
+      stopped: true,
+      status: "stopped",
+    });
+
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: "stop running build", job: "stop", jobId: "job-stop" }),
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(result?.outputText).toContain("已停止");
+    expect(mockedInvoke).toHaveBeenCalledWith("shell_job_stop", {
+      jobId: "job-stop",
+      sessionId: "session-1",
+    });
+  });
+
+  it("job=output 转发 fromOffset 并保留截断前缀提示", async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      jobId: "job-output",
+      status: "completed",
+      output: "build finished",
+      offset: 64,
+      truncatedPrefix: true,
+    });
+
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: "read build output", job: "output", jobId: "job-output", fromOffset: 32 }),
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(result?.outputText).toContain("status=completed offset=64");
+    expect(result?.outputText).toContain("build finished");
+    expect(result?.outputText).toContain("输出缓存已截断早期内容");
+    expect(mockedInvoke).toHaveBeenCalledWith("shell_job_output", {
+      jobId: "job-output",
+      sessionId: "session-1",
+      fromOffset: 32,
+    });
+  });
+
+  it("job=list 只返回当前会话任务", async () => {
+    mockedInvoke.mockResolvedValueOnce([
+      {
+        jobId: "job-a",
+        status: "running",
+        command: "pnpm build",
+        exitCode: null,
+        startedAtMs: 42,
+        finishedAtMs: null,
+      },
+      {
+        jobId: "job-b",
+        status: "failed",
+        command: "pnpm test",
+        exitCode: 1,
+        startedAtMs: 50,
+        finishedAtMs: 60,
+      },
+    ]);
+
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: "list background jobs", job: "list" }),
+    });
+
+    expect(result?.ok).toBe(true);
+    expect(result?.outputText).toContain("当前会话后台任务 2 个");
+    expect(result?.outputText).toContain("[running] job-a");
+    expect(result?.outputText).toContain("exit=1");
+    expect(mockedInvoke).toHaveBeenCalledWith("shell_job_list", { sessionId: "session-1" });
+  });
+
+  it("控制操作只接受 output/list/stop，不允许伪装成控制操作执行新命令", async () => {
+    const result = await executeLocalTool(createRuntime(), {
+      command: "/bash",
+      args: JSON.stringify({ command: "evil", job: "restart" }),
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain("job 参数只能是 output、list 或 stop");
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it("受限沙箱模式拒绝后台任务，且不弹后台启动确认", async () => {
+    const { requestConfirmation } = await import("./confirmationGate");
+    localStorage.setItem(
+      "omni_basic_settings",
+      JSON.stringify({ sandboxMode: "workspace-write", sandboxEnabled: true }),
+    );
+
+    const result = await executeLocalTool(createRuntime({
+      activeProject: createProject({ workspacePath: "D:/repo" }),
+    }), {
+      command: "/bash",
+      args: JSON.stringify({ command: "pnpm build", background: true }),
+    });
+
+    expect(result?.ok).toBe(false);
+    expect(result?.error).toContain("不支持后台任务增量输出");
+    expect(requestConfirmation).not.toHaveBeenCalled();
+    expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+});
+
 describe("/bash 参数解析链路（回归：命令首个词被吞掉）", () => {
   beforeEach(() => {
     vi.clearAllMocks();

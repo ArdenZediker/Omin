@@ -34,6 +34,7 @@ mod mcp;
 mod office_export;
 mod persona;
 mod sandbox;
+mod shell_jobs;
 mod shell_session;
 mod shellcmd;
 mod skillhub;
@@ -650,6 +651,10 @@ pub fn run() {
             read_mcp_stderr,
             execute_command,
             shellcmd::cancel_execute_command,
+            shell_jobs::shell_job_start,
+            shell_jobs::shell_job_output,
+            shell_jobs::shell_job_list,
+            shell_jobs::shell_job_stop,
             detect_shell,
             get_shell_status,
             shell_session_exec,

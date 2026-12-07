@@ -788,7 +788,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     command: "/bash",
     title: "运行 Shell 命令",
     description:
-      "执行 shell 命令。完全访问模式使用持久 PTY；只读和工作区写入模式使用系统文件沙箱的一次性执行。只读命令自动执行，修改类命令需用户确认，危险命令会被拦截。",
+      "执行 shell 命令，或显式管理后台 shell 任务。完全访问模式使用持久 PTY；只读和工作区写入模式使用系统文件沙箱的一次性执行。只读命令自动执行，修改类命令需用户确认，危险命令会被拦截。后台任务只可在用户批准后启动。",
     promptContribution:
       "Call /bash to run a shell command on the user's local machine. " +
       "FILE SANDBOX: the session has a standing file policy: read-only, workspace-write, or danger-full-access. " +
@@ -803,6 +803,10 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "export once, later calls see it). Pass reset=true to wipe state and start a fresh session. " +
       "On timeout the session survives and partial output is returned — long tasks can end with \" &\" to background, " +
       "then poll later with `jobs` / `wait`. " +
+      "BACKGROUND JOB: for long builds/tests, prefer `background=true` after user approval. It returns a job id and does not wait for completion. " +
+      "Use `job=output` to read incremental output, `job=list` to list jobs, and `job=stop` to stop a job; these control calls do not restart or rerun a command. " +
+      "Background jobs are process-local: they are not resumed after Omni exits/restarts. Stopping kills the direct shell process only; descendants and external effects still need verification. " +
+      "Do not use background jobs to bypass approval, the file sandbox, or output limits. " +
       "PLATFORM SHELL: the persistent session runs Git Bash / MSYS2 bash on Windows (POSIX syntax available: grep, ls, head, $(), pipes); " +
       "on macOS/Linux it runs system bash. If the persistent session is unavailable it falls back to a one-shot shell " +
       "(Windows cmd /C semantics apply there). " +
@@ -832,6 +836,23 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
         reset: {
           type: "boolean",
           description: "true = 先重置持久会话再执行（丢弃已保留的 cwd/环境变量，回到全新 shell）。默认 false。",
+        },
+        background: {
+          type: "boolean",
+          description: "true = 显式启动后台 shell 任务并返回 job id；默认 false，保持前台执行。",
+        },
+        job: {
+          type: "string",
+          enum: ["output", "list", "stop"],
+          description: "后台任务控制操作。output/list/stop 不执行新命令；启动任务必须使用 background=true。",
+        },
+        jobId: {
+          type: "string",
+          description: "后台任务 ID。job=output 或 job=stop 必填；job=list 忽略。",
+        },
+        fromOffset: {
+          type: "integer",
+          description: "job=output 的增量读取起点（字符偏移，可选）。",
         },
         sandbox_permissions: {
           type: "string",

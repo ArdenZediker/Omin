@@ -39,7 +39,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 /// 与工具结果通用 spill 管道的默认上限保持一致（见 `tool_output_spill`）。
 pub(crate) const MAX_OUTPUT_CHARS: usize = crate::tool_output_spill::DEFAULT_TOOL_RESULT_CHARS;
 
-fn resolve_sandbox_mode(
+pub(crate) fn resolve_sandbox_mode(
     sandbox_mode: Option<SandboxMode>,
     legacy_sandbox: Option<bool>,
 ) -> SandboxMode {
@@ -421,7 +421,10 @@ pub(crate) fn get_shell_status(shell_path: Option<String>) -> ShellStatus {
 /// 典型根因）。原样传递等价于手敲 `cmd /C <命令>`。
 /// Unix 平台优先使用环境中配置且存在的用户默认 Shell，保证登录环境中的 PATH 可用。
 #[cfg(windows)]
-fn build_shell_command(command: &str, shell_path: Option<&str>) -> Result<Command, String> {
+pub(crate) fn build_shell_command(
+    command: &str,
+    shell_path: Option<&str>,
+) -> Result<Command, String> {
     if let Some((path, stem)) = resolve_custom_shell(shell_path)? {
         let mut c = Command::new(path);
         apply_shell_args(&mut c, &stem, command);
@@ -525,7 +528,7 @@ pub(crate) fn is_env_allowed(key: &str) -> bool {
 /// 子进程不再继承父进程全部环境变量——密钥类变量（apiKey/token 等）不会随 /bash 泄漏到
 /// 命令输出或第三方 CLI。白名单只保留系统/基础设施必需项，保证 shell、PATH 解析、
 /// 用户目录、临时目录等正常工作。Git-Bash 需 MSYSTEM/EXEPATH 才能正确初始化。
-fn scrub_environment(cmd: &mut Command) {
+pub(crate) fn scrub_environment(cmd: &mut Command) {
     cmd.env_clear();
     for (key, value) in std::env::vars_os() {
         if is_env_allowed(&key.to_string_lossy()) {

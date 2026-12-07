@@ -83,6 +83,34 @@ type SandboxResolution =
   | { ok: true; mode: SandboxMode; escalated: boolean }
   | { ok: false; error: string };
 
+type ShellJobStartResult = {
+  jobId: string;
+  status: string;
+};
+
+type ShellJobOutputResult = {
+  jobId: string;
+  status: string;
+  output: string;
+  offset: number;
+  truncatedPrefix: boolean;
+};
+
+type ShellJobStopResult = {
+  jobId: string;
+  stopped: boolean;
+  status: string;
+};
+
+type ShellJobSummary = {
+  jobId: string;
+  status: string;
+  command: string;
+  exitCode: number | null;
+  startedAtMs: number;
+  finishedAtMs: number | null;
+};
+
 /**
  * Resolve a per-call sandbox policy using WorkDSH's escalation contract:
  * arguments travel together, targets must be strictly wider, and a wider mode
@@ -535,16 +563,19 @@ function strArg(
 
 function numArg(
   record: Record<string, unknown> | null,
-  key: string,
+  ...keys: string[]
 ): number | undefined {
-  const value = record?.[key];
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (
-    typeof value === "string" &&
-    value.trim() &&
-    Number.isFinite(Number(value))
-  ) {
-    return Number(value);
+  if (!record) return undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (
+      typeof value === "string" &&
+      value.trim() &&
+      Number.isFinite(Number(value))
+    ) {
+      return Number(value);
+    }
   }
   return undefined;
 }
@@ -2626,6 +2657,136 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       const effectiveSandboxMode = sandboxResolution.mode;
       const sandboxEnabled = effectiveSandboxMode !== "danger-full-access";
       const signal = runtime.confirmationScope?.signal;
+
+      // 后台 shell 任务使用独立控制面：启动必须显式确认；output/list/stop 只读或
+      // 停止既有任务，不重启命令，因此免确认。控制面按会话隔离。
+      const background = boolArg(json, "background") === true;
+      const jobOp = strArg(json, "job");
+      if (jobOp && jobOp !== "output" && jobOp !== "list" && jobOp !== "stop") {
+        return {
+          ok: false,
+          error: "job 参数只能是 output、list 或 stop；启动后台任务请改用 background=true",
+        };
+      }
+      if (jobOp) {
+        const jobId = strArg(json, "jobId", "job_id");
+        if ((jobOp === "output" || jobOp === "stop") && !jobId) {
+          return {
+            ok: false,
+            error: `job=${jobOp} 需要提供 jobId`,
+          };
+        }
+        const sessionId = runtime.activeChatId ?? "default";
+        const fromOffset = numArg(json, "fromOffset", "from_offset");
+        const jobList = jobOp === "list"
+          ? await invoke<ShellJobSummary[]>("shell_job_list", { sessionId })
+          : null;
+        const jobOutput = jobOp === "output"
+          ? await invoke<ShellJobOutputResult>("shell_job_output", {
+              jobId,
+              sessionId,
+              fromOffset,
+            })
+          : null;
+        const jobStop = jobOp === "stop"
+          ? await invoke<ShellJobStopResult>("shell_job_stop", {
+              jobId,
+              sessionId,
+            })
+          : null;
+        if (jobOp === "list") {
+          const lines = (jobList ?? []).map((job, index) => {
+            const finishedAt = job.finishedAtMs ? `，结束 ${job.finishedAtMs}` : "";
+            const exitCode = job.exitCode == null ? "" : `，exit=${job.exitCode}`;
+            return `${index + 1}. [${job.status}] ${job.jobId} — ${job.command}（启动 ${job.startedAtMs}${exitCode}${finishedAt}）`;
+          });
+          return {
+            ok: true,
+            outputText: lines.length > 0
+              ? `当前会话后台任务 ${lines.length} 个：\n${lines.join("\n")}`
+              : "当前会话没有后台任务",
+            data: { jobs: jobList ?? [] },
+          };
+        }
+        if (jobOp === "output") {
+          const offsetNote = jobOutput?.truncatedPrefix
+            ? "（输出缓存已截断早期内容）"
+            : "";
+          return {
+            ok: true,
+            outputText:
+              `[job ${jobOutput?.jobId}] status=${jobOutput?.status} offset=${jobOutput?.offset}${offsetNote}\n` +
+              (jobOutput?.output || "（无新增输出）"),
+            data: jobOutput,
+          };
+        }
+        return {
+          ok: true,
+          outputText: jobStop?.stopped
+            ? `[job ${jobStop?.jobId}] 已停止，status=${jobStop?.status}`
+            : `[job ${jobStop?.jobId}] 未等待到进程退出，当前 status=${jobStop?.status}；请用 job=output 继续核对`,
+          data: jobStop,
+        };
+      }
+
+      if (background) {
+        if (effectiveSandboxMode !== "danger-full-access") {
+          return {
+            ok: false,
+            error:
+              `当前沙箱模式 ${effectiveSandboxMode} 不支持后台任务增量输出；请使用前台执行，` +
+              "或在用户明确批准后显式申请 sandbox_permissions=\"danger-full-access\"",
+          };
+        }
+        const backgroundApproved = await requestConfirmation({
+          source: "bash",
+          title: "启动后台 shell 任务？",
+          summary: "该命令会在本机作为后台 shell 任务运行，立即返回 job id，不等待完成。",
+          riskLevel: writeScan.destructive ? "destructive" : "write",
+          details: [
+            { label: "命令", value: command },
+            ...(writeScan.targets.length > 0
+              ? [
+                  {
+                    label: "写目标（静态扫描）",
+                    value: writeScan.targets.slice(0, 5).join("、"),
+                  },
+                ]
+              : []),
+            ...(cwd ? [{ label: "工作目录", value: cwd }] : []),
+          ],
+          targets:
+            writeScan.targets.length > 0
+              ? writeScan.targets.slice(0, 5)
+              : [command],
+          warning:
+            (writeScan.hasWriteSemantics
+              ? "静态扫描识别到写文件语义；写目标可能不完整，请核对命令本身。"
+              : "后台任务仍会执行这条命令并可能产生本机副作用。") +
+            " 任务只保存在当前 Omni 进程内，退出/重启后不可查询；停止只终止直接 shell 进程，派生进程和外部副作用仍需核对。",
+          confirmLabel: "启动后台任务",
+        });
+        if (!backgroundApproved) {
+          return { ok: false, error: "已取消：未确认启动后台 shell 任务" };
+        }
+        checkToolDispatch(signal);
+        const started = await invoke<ShellJobStartResult>("shell_job_start", {
+          command,
+          sessionId: runtime.activeChatId ?? "default",
+          cwd,
+          shellPath,
+          sandboxMode: effectiveSandboxMode,
+        });
+        return {
+          ok: true,
+          outputText:
+            `[job ${started.jobId}] 已启动，status=${started.status}\n` +
+            "使用 /bash {\"command\":\"read job\",\"job\":\"output\",\"jobId\":\"" +
+            started.jobId +
+            "\"} 查询增量输出；停止时把 job 改为 stop。",
+          data: started,
+        };
+      }
 
       try {
         let approved = autoApproved || sandboxResolution.escalated;
