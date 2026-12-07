@@ -425,3 +425,127 @@ fn ensure_provider_config_columns(connection: &Connection) -> Result<(), String>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod provider_config_migration_tests {
+    use super::*;
+    use rusqlite::Connection;
+    use serde_json::{Map, Value};
+
+    const PROVIDER_CONFIG_KEY: &str = "omni_provider_configs";
+
+    fn legacy_provider_database() -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE provider_configs (
+                  provider TEXT PRIMARY KEY,
+                  api_key TEXT NOT NULL,
+                  base_url TEXT,
+                  name TEXT,
+                  custom_models_json TEXT,
+                  updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE app_settings (
+                  key TEXT PRIMARY KEY,
+                  value TEXT NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO provider_configs VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    "legacy-openai",
+                    "legacy-key",
+                    "https://legacy.example.com/v1",
+                    "Legacy OpenAI",
+                    r#"["legacy-model"]"#,
+                    123,
+                ],
+            )
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    fn legacy_provider_schema_gains_columns_and_keeps_rows() {
+        let connection = legacy_provider_database();
+        ensure_provider_config_columns(&connection).unwrap();
+
+        let protocol = connection
+            .query_row(
+                "SELECT protocol FROM provider_configs WHERE provider = 'legacy-openai'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        let custom_headers = connection
+            .query_row(
+                "SELECT custom_headers_json FROM provider_configs WHERE provider = 'legacy-openai'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        assert_eq!(protocol, None);
+        assert_eq!(custom_headers, None);
+
+        // 幂等：第二次调用不应重建表或改写已有行。
+        ensure_provider_config_columns(&connection).unwrap();
+        let count = connection
+            .query_row("SELECT count(*) FROM provider_configs", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn structured_provider_configs_round_trip_preserves_extension_fields() {
+        let connection = legacy_provider_database();
+        ensure_provider_config_columns(&connection).unwrap();
+
+        let mut headers = Map::new();
+        headers.insert("X-Omni-Test".into(), Value::String("enabled".into()));
+        let mut item = Map::new();
+        item.insert("apiKey".into(), Value::String("restored-key".into()));
+        item.insert(
+            "baseUrl".into(),
+            Value::String("https://restored.example.com/v1".into()),
+        );
+        item.insert("name".into(), Value::String("Restored OpenAI".into()));
+        item.insert("protocol".into(), Value::String("openai-compatible".into()));
+        item.insert("customHeaders".into(), Value::Object(headers.clone()));
+        item.insert(
+            "customModels".into(),
+            Value::Array(vec![Value::String("restored-model".into())]),
+        );
+        let mut configs = Map::new();
+        configs.insert("legacy-openai".into(), Value::Object(item));
+
+        crate::storage::write_structured_app_value(
+            &connection,
+            PROVIDER_CONFIG_KEY,
+            &Value::Object(configs).to_string(),
+        )
+        .unwrap();
+        let restored = crate::storage::read_structured_app_value(&connection, PROVIDER_CONFIG_KEY)
+            .unwrap()
+            .unwrap();
+        let restored: Map<String, Value> = serde_json::from_str(&restored).unwrap();
+        let item = restored.get("legacy-openai").unwrap();
+
+        assert_eq!(
+            item.get("protocol"),
+            Some(&Value::String("openai-compatible".into()))
+        );
+        assert_eq!(item.get("customHeaders"), Some(&Value::Object(headers)));
+        assert_eq!(
+            item.get("customModels"),
+            Some(&Value::Array(vec![Value::String("restored-model".into())]))
+        );
+    }
+}
