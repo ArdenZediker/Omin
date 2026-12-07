@@ -798,6 +798,22 @@ export function useChatRuntime({
         });
         return `已追加团队任务 ${task.id} | pending | 负责人 ${task.ownerMemberId}${task.blockedBy.length ? ` | 依赖 ${task.blockedBy.join("、")}` : ""}`;
       }
+      if (request.action === "update-task") {
+        const teamRun = expertTeamRegistry.listRunsForParentSession(parentSessionId)
+          .find((entry) => entry.id === request.runId);
+        if (!teamRun) throw new Error("找不到当前会话拥有的团队运行 runId");
+        const task = expertTeamRegistry.updateTaskStatus(teamRun.id, request.taskId ?? "", {
+          status: request.taskStatus ?? "in_progress",
+          claimedBy: request.ownerMemberId ?? "",
+          ...(request.taskReport?.trim() ? { report: request.taskReport.trim() } : {}),
+        });
+        const suffix = task.status === "in_progress"
+          ? "已认领"
+          : task.status === "completed"
+            ? "已完成"
+            : "受阻";
+        return `团队任务 ${task.id} | ${task.status} | ${suffix}`;
+      }
       const record = request.runId ? readBackgroundSubAgent(request.runId) : null;
       if (!record || record.parentSessionId !== parentSessionId) {
         throw new Error("找不到当前会话拥有的后台子 Agent runId");

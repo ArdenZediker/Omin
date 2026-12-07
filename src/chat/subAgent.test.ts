@@ -508,6 +508,73 @@ describe("runSubAgent", () => {
     expect(result.outputText).toContain("追加团队任务失败：找不到当前会话拥有的团队运行 runId");
   });
 
+  it("update-task 操作转发认领与完成字段", async () => {
+    const manageBackgroundSubAgent = vi.fn(async (
+      options: Parameters<NonNullable<SubAgentRunContext["manageBackgroundSubAgent"]>>[0],
+    ) => {
+      expect(options.action).toBe("update-task");
+      expect(options.runId).toBe("team-run-1");
+      expect(options.taskId).toBe("task-3");
+      expect(options.taskStatus).toBe("completed");
+      expect(options.ownerMemberId).toBe("reviewer");
+      expect(options.taskReport).toBe("已完成补充复核，未发现阻塞项。");
+      expect(options.signal).toBeInstanceOf(AbortSignal);
+      return "团队任务 task-3 | completed | 已完成";
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "update-task",
+        runId: " team-run-1 ",
+        taskId: " task-3 ",
+        taskStatus: "completed",
+        ownerMemberId: " reviewer ",
+        taskReport: " 已完成补充复核，未发现阻塞项。 ",
+      }),
+      context: makeContext({ manageBackgroundSubAgent, signal: new AbortController().signal }),
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.outputText).toContain("task-3 | completed");
+    expect(manageBackgroundSubAgent).toHaveBeenCalledOnce();
+  });
+
+  it("update-task 缺少必要字段时拒绝且不透传", async () => {
+    const manageBackgroundSubAgent = vi.fn();
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "update-task",
+        runId: "team-run-1",
+        taskId: "task-3",
+        taskStatus: "completed",
+        ownerMemberId: "reviewer",
+      }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("rejected");
+    expect(result.outputText).toContain("结束时还需 taskReport");
+    expect(manageBackgroundSubAgent).not.toHaveBeenCalled();
+  });
+
+  it("update-task 上层校验失败时降级为失败结果", async () => {
+    const manageBackgroundSubAgent = vi.fn(async () => {
+      throw new Error("任务已被其他成员认领，请刷新任务板后重试");
+    });
+    const result = await runSubAgent({
+      args: JSON.stringify({
+        action: "update-task",
+        runId: "team-run-1",
+        taskId: "task-3",
+        taskStatus: "in_progress",
+        ownerMemberId: "reviewer",
+      }),
+      context: makeContext({ manageBackgroundSubAgent }),
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.outputText).toContain("更新团队任务失败：任务已被其他成员认领");
+  });
+
   it("background 专家派遣按同步模式解析提示词、工具和凭据", async () => {
     const startBackgroundSubAgent = vi.fn(async (
       options: Parameters<NonNullable<SubAgentRunContext["startBackgroundSubAgent"]>>[0],

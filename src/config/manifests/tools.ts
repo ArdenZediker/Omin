@@ -670,19 +670,33 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "If an expert team is explicitly available in the current turn, use {teamId, memberIds, task} to dispatch only the relevant selected members; do not dispatch the whole team by default. " +
       "Selected team members run in parallel: put only independent work in the same call. For dependent stages, dispatch the prerequisite first, inspect its report, then dispatch the next stage in a later call. " +
       "For an active durable expert-team run, you may append a bounded task with {action:'create-task', runId, title, description, ownerMemberId, blockedBy?}; only current team members and existing run tasks are allowed, and validation rejects dependency cycles. " +
+      "Update an assigned task with {action:'update-task', runId, taskId, taskStatus, ownerMemberId, taskReport?}; claim with in_progress, then finish with completed or blocked plus a concise report. Only the assigned member may update a task, and finished tasks cannot be reopened. " +
       "One parent turn has a shared total budget of 5 child-agent/member dispatches across all calls. Report failures as incomplete and verify relevant findings before answering.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["list", "status", "wait", "message", "interrupt", "create-task"],
+          enum: ["list", "status", "wait", "message", "interrupt", "create-task", "update-task"],
           description:
-            "Background task control operation. create-task appends one bounded task to an active durable expert-team run in this parent session; list/status/wait/message/interrupt manage child-agent runs.",
+            "Background task control operation. create-task appends one bounded task; update-task claims or finishes an assigned task on an active durable expert-team run; list/status/wait/message/interrupt manage child-agent runs.",
         },
         runId: {
           type: "string",
           description: "Stable background run id returned by a previous agent call.",
+        },
+        taskId: {
+          type: "string",
+          description: "Existing task-board task id for action=update-task.",
+        },
+        taskStatus: {
+          type: "string",
+          enum: ["in_progress", "completed", "blocked"],
+          description: "New task state for action=update-task.",
+        },
+        taskReport: {
+          type: "string",
+          description: "Concise completion or blocked report for action=update-task; required unless claiming with in_progress.",
         },
         message: {
           type: "string",
