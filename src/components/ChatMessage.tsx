@@ -10,6 +10,7 @@ import {
   Pencil,
   RefreshCw,
   UsersRound,
+  MessagesSquare,
 } from "lucide-react";
 import type { ChatAttachment, ChatImage, ChatStep, ChatToolCallResult, Message } from "../adapters/types";
 import type { FileDiff } from "../chat/fileDiff";
@@ -28,6 +29,7 @@ import TurnUsagePanel from "./TurnUsagePanel";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { savePastedFileAttachment, compressImageBlob } from "./attachmentUtils";
 import { ExpertIcon } from "./icons/OmniIcons";
+import { getMessageReferenceAnchor } from "../chat/sessionMessageReference";
 
 /** 用户消息正文 + 附件 + 图片的混合片段：文本段与附件/图片段交错，按 offset 决定先后顺序 */
 type UserMessageSegment =
@@ -107,6 +109,8 @@ interface ChatMessageProps {
   onJumpToMessageAnchor?: (anchor: string) => void;
   /** 点击消息中的文件附件：在右侧产物面板打开该文件 */
   onOpenAttachment?: (path: string) => void;
+  /** 用户显式引用该消息：调用方用当前会话身份生成稳定锚点和只读摘录。 */
+  onReferenceMessage?: (messageIndex: number) => void;
   onOpenBackgroundSession?: (runId: string) => void;
   getProjectLabel?: (projectId: string) => string | undefined;
 }
@@ -126,6 +130,7 @@ export default function ChatMessage({
   onOpenFileLocation,
   onJumpToMessageAnchor,
   onOpenAttachment,
+  onReferenceMessage,
   onOpenBackgroundSession,
   getProjectLabel,
 }: ChatMessageProps) {
@@ -504,6 +509,27 @@ export default function ChatMessage({
               )}
             </div>
           )}
+          {message.sessionMessageReferences?.length ? (
+            <div className="message-user-context-list">
+              {message.sessionMessageReferences.map((reference) => (
+                <button
+                  key={`session-reference-${getMessageReferenceAnchor(reference)}`}
+                  type="button"
+                  className="message-user-context message-user-context--reference"
+                  title={`引用会话「${reference.sessionTitle}」：${reference.excerpt}`}
+                  onClick={onJumpToMessageAnchor
+                    ? () => onJumpToMessageAnchor(getMessageReferenceAnchor(reference))
+                    : undefined}
+                >
+                  <MessagesSquare className="message-user-context__icon" size={14} strokeWidth={1.8} />
+                  <span className="message-user-context__label">引用</span>
+                  <span className="message-user-context__name">
+                    {reference.sessionTitle} · #{reference.messageIndex + 1}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
           {userSegments.map((segment, segmentIndex) => {
             if (segment.kind !== "text") return null;
             const commandSegments = splitKnownCommands(segment.text, message.selectedMode?.command);
@@ -626,6 +652,14 @@ export default function ChatMessage({
           <MessageActionButton label="复制" onClick={() => onCopy?.(message)}>
             <Copy size={16} strokeWidth={1.8} />
           </MessageActionButton>
+          {onReferenceMessage && (
+            <MessageActionButton
+              label="引用该消息"
+              onClick={() => onReferenceMessage(index)}
+            >
+              <MessagesSquare size={16} strokeWidth={1.8} />
+            </MessageActionButton>
+          )}
           {isUser ? (
             <MessageActionButton label="重新编辑" onClick={() => onEdit?.(index)}>
               <Pencil size={16} strokeWidth={1.8} />

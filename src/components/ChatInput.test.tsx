@@ -9,6 +9,7 @@ import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
 import { setPermissionMode } from "../chat/permissionMode";
 import { clarificationStore } from "../chat/clarification";
 import { invoke } from "@tauri-apps/api/core";
+import { type SessionMessageReference } from "../chat/sessionMessageReference";
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
@@ -768,5 +769,52 @@ describe("ChatInput", () => {
       attachments: undefined,
       permissionDraftScope: "draft:default",
     });
+  });
+
+  it("shows explicit session message references and sends their stable anchors", () => {
+    const onSend = vi.fn();
+    const onRemoveSessionMessageReference = vi.fn();
+    const onSessionMessageReferencesConsumed = vi.fn();
+    const reference: SessionMessageReference = {
+      sessionId: "source-session",
+      sessionTitle: "架构讨论",
+      messageIndex: 1,
+      role: "user",
+      excerpt: "先按模块拆分 API",
+    };
+    render(
+      <ChatInput
+        onSend={onSend}
+        isLoading={false}
+        onStop={vi.fn()}
+        sessionMessageReferences={[reference]}
+        onRemoveSessionMessageReference={onRemoveSessionMessageReference}
+        onSessionMessageReferencesConsumed={onSessionMessageReferencesConsumed}
+      />,
+    );
+
+    const chip = screen.getByTitle("先按模块拆分 API");
+    expect(chip).toHaveTextContent("引用 架构讨论 · #2");
+
+    fireEvent.click(screen.getByRole("button", { name: "移除历史消息引用" }));
+    expect(onRemoveSessionMessageReference).toHaveBeenCalledWith("source-session:message:1");
+
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    fireEvent.change(textarea, { target: { value: "继续处理这个结论" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(onSend).toHaveBeenCalledWith("继续处理这个结论", undefined, {
+      hiddenContext: undefined,
+      knowledgeCollectionId: null,
+      knowledgeCollectionName: null,
+      expertId: null,
+      expertName: null,
+      selectedMode: null,
+      attachments: undefined,
+      permissionDraftScope: "draft:default",
+      sessionMessageReferences: [reference],
+    });
+    expect(onSessionMessageReferencesConsumed).toHaveBeenCalledTimes(1);
+    expect(screen.getByTitle("先按模块拆分 API")).toBeInTheDocument();
   });
 });

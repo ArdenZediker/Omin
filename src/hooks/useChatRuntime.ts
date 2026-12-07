@@ -21,6 +21,7 @@ import { createTaskHistoryStore } from "../chat/taskStorage";
 import { createBackgroundSubAgentRecord, findBackgroundSubAgentByChildSession, isBackgroundSubAgentActive, listBackgroundSubAgents, readBackgroundSubAgent, reconcileBackgroundSubAgent, transitionBackgroundSubAgent } from "../chat/backgroundSubAgent";
 import { notifyBackgroundSubAgentOutcome } from "../chat/backgroundSubAgentNotifications";
 import { notifyExpertTeamTaskAssignment } from "../chat/expertTeamNotifications";
+import { buildMessageReferenceContext } from "../chat/sessionMessageReference";
 import { DEFAULT_PROJECT_ID, getChatSessionTitle, getFallbackWorkspacePath, isPendingProjectPlaceholder, stripPendingPlaceholder } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import { resolveScheduledTaskResources, ScheduledTaskSetupError } from "../chat/scheduledTaskResources";
@@ -2499,6 +2500,7 @@ export function useChatRuntime({
         return;
       }
       const selectedMode = options.selectedMode ?? null;
+      const references = options.sessionMessageReferences ?? [];
       // let：发送前会落快照，把路径改写成会话产物目录下的快照路径（见下方 try 内）
       let attachments = options.attachments ?? [];
       if (isSessionLoading(activeChatId)) {
@@ -2513,6 +2515,9 @@ export function useChatRuntime({
         if (!expected) throw new Error("当前没有可追加的生成轮次，请稍后重试。");
         if (selectedKnowledgeCollection || selectedExpert || selectedExpertTeam || selectedMode || hiddenContext?.trim()) {
           throw new Error("生成期间追加消息沿用当前会话能力。请在当前任务结束后发送带新选择的消息。");
+        }
+        if (references.length > 0) {
+          throw new Error("生成期间追加消息暂不支持携带历史消息引用。");
         }
         const generationRunId = sessionRunIdsRef.current.get(activeChatId);
         const fileReferences = buildWorkspaceFileMentions(
@@ -2848,6 +2853,10 @@ export function useChatRuntime({
           hiddenContext: [hiddenContext, attachmentContext].filter(Boolean).join("\n\n") || undefined,
           workspaceFileMentionContext: fileReferences.context,
           workspaceFileMentions: fileReferences.mentions,
+          ...(references.length > 0 ? {
+            sessionMessageReferenceContext: buildMessageReferenceContext(references)?.context,
+            sessionMessageReferences: references,
+          } : {}),
           attachments,
           currentMessages: scopedCurrentMessages,
           model: executionModel,

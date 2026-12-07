@@ -58,6 +58,11 @@ import type {
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import type { ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
 import { buildScheduledSessionActivityMap } from "../chat/scheduledSessionActivity";
+import {
+  getMessageReferenceAnchor,
+  makeMessageReference,
+  type SessionMessageReference,
+} from "../chat/sessionMessageReference";
 import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
@@ -702,6 +707,27 @@ export default function MainChatView({
     [activeChatId, onSelectChat],
   );
 
+  const handleReferenceMessage = useCallback((messageIndex: number) => {
+    const reference = makeMessageReference({
+      sessionId: activeChatId ?? "",
+      sessionTitle: activeSession?.title ?? "",
+      message: messages[messageIndex],
+      messageIndex,
+    });
+    if (!reference) {
+      setProjectNotice({ tone: "error", message: "该消息不能被引用" });
+      return;
+    }
+    const anchor = getMessageReferenceAnchor(reference);
+    setSessionMessageReferences((current) => current.some((item) => getMessageReferenceAnchor(item) === anchor)
+      ? current
+      : [...current, reference]);
+  }, [activeChatId, activeSession?.title, messages]);
+
+  const handleRemoveSessionMessageReference = useCallback((anchor: string) => {
+    setSessionMessageReferences((current) => current.filter((item) => getMessageReferenceAnchor(item) !== anchor));
+  }, []);
+
   // 「变更」面板当前展示的条目：由消息内「查看所有变更」按钮把该条消息的工具步骤汇总传上来（非 git，任务级文件改动清单）。
   const [changesEntries, setChangesEntries] = useState<ChangeEntry[]>([]);
 
@@ -874,6 +900,7 @@ export default function MainChatView({
   const [presetStarterSignal, setPresetStarterSignal] = useState(0);
   const [presetKnowledgeCollectionId, setPresetKnowledgeCollectionId] = useState<string | null>(null);
   const [presetExpertTeamId, setPresetExpertTeamId] = useState<string | null>(null);
+  const [sessionMessageReferences, setSessionMessageReferences] = useState<SessionMessageReference[]>([]);
   const [isEmptyGuideCompact, setIsEmptyGuideCompact] = useState(
     () => readSqliteBackedValue(EMPTY_CHAT_GUIDE_COMPACT_STORAGE_KEY) === "1",
   );
@@ -2815,6 +2842,7 @@ export default function MainChatView({
                         }}
                         onOpenFileLocation={handleOpenFileLocation}
                         onJumpToMessageAnchor={handleJumpToMessageAnchor}
+                        onReferenceMessage={handleReferenceMessage}
                         onOpenBackgroundSession={onOpenBackgroundSession}
                         getProjectLabel={getProjectLabel}
                         onOpenAttachment={handleOpenAttachment}
@@ -2891,6 +2919,9 @@ export default function MainChatView({
                     draftAttachments={inputDraftAttachments}
                     draftSignal={inputDraftKey}
                     onDraftChange={onDraftChange}
+                    sessionMessageReferences={sessionMessageReferences}
+                    onRemoveSessionMessageReference={handleRemoveSessionMessageReference}
+                    onSessionMessageReferencesConsumed={() => setSessionMessageReferences([])}
                   />
                 </div>
               </>

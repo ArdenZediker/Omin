@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import ChatMessage, { buildUserMessageSegments } from "./ChatMessage";
 import type { Message } from "../adapters/types";
+import { getMessageReferenceAnchor, type SessionMessageReference } from "../chat/sessionMessageReference";
 
 describe("buildUserMessageSegments（统一前方：附件/图片一律排在正文之前，无视 offset）", () => {
   const att = (path: string, offset?: number) => ({ path, name: path, size: null, offset });
@@ -236,6 +237,36 @@ describe("ChatMessage", () => {
     expect(fileChip).toHaveTextContent("文件");
     expect(fileChip).toHaveTextContent("main.ts");
     expect(fileChip.getAttribute("title")).toContain("D:/repo/src/main.ts");
+  });
+
+  it("显式历史消息引用显示为可跳转的只读来源", () => {
+    const reference: SessionMessageReference = {
+      sessionId: "source-session",
+      sessionTitle: "架构讨论",
+      messageIndex: 2,
+      role: "user",
+      excerpt: "先按模块拆分 API",
+    };
+    const onJumpToMessageAnchor = vi.fn();
+    const { container } = render(
+      <ChatMessage
+        message={{
+          role: "user",
+          content: "按上面的历史结论继续",
+          sessionMessageReferences: [reference],
+        }}
+        index={4}
+        onJumpToMessageAnchor={onJumpToMessageAnchor}
+      />,
+    );
+    const bubble = container.querySelector(".message-user-bubble")!;
+    const referenceChip = bubble.querySelector(".message-user-context--reference")!;
+
+    expect(referenceChip).toHaveTextContent("引用");
+    expect(referenceChip).toHaveTextContent("架构讨论 · #3");
+    expect(referenceChip.getAttribute("title")).toContain("先按模块拆分 API");
+    fireEvent.click(referenceChip);
+    expect(onJumpToMessageAnchor).toHaveBeenCalledWith(getMessageReferenceAnchor(reference));
   });
 
   it("assistant 消息把思考与工具调用合并到一条 DSH 式过程记录", () => {

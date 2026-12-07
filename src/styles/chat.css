@@ -3117,6 +3117,16 @@
   background: color-mix(in srgb, #0d9488 12%, var(--omni-panel-bg));
 }
 
+.chat-composer__status-chip--reference {
+  border-color: color-mix(in srgb, #0369a1 26%, var(--omni-panel-border));
+  background: color-mix(in srgb, #0369a1 8%, var(--omni-panel-bg));
+  color: color-mix(in srgb, #075985 78%, var(--omni-app-text));
+}
+
+.chat-composer__status-chip--reference:hover {
+  background: color-mix(in srgb, #0369a1 12%, var(--omni-panel-bg));
+}
+
 .chat-composer__status-chip--pending {
   border-color: color-mix(in srgb, #d97706 30%, var(--omni-panel-border));
   background: color-mix(in srgb, #d97706 8%, var(--omni-panel-bg));
@@ -5741,6 +5751,15 @@
 .message-user-context--file {
   background: color-mix(in srgb, var(--omni-link) 7%, var(--omni-message-user-bg));
   border-color: color-mix(in srgb, var(--omni-link) 22%, var(--omni-message-user-border));
+}
+
+.message-user-context--reference {
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  background: color-mix(in srgb, var(--omni-link) 9%, var(--omni-message-user-bg));
+  border-color: color-mix(in srgb, var(--omni-link) 30%, var(--omni-message-user-border));
+  color: var(--omni-link);
 }
 
 .message-user-command-token {

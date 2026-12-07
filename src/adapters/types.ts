@@ -95,6 +95,8 @@ export interface Message {
   attachments?: ChatAttachment[];
   /** 本轮显式 @ 的工作区文件路径；只记录引用，不读取内容。 */
   workspaceFileMentions?: import("../chat/workspaceFileMention").WorkspaceFileMention[];
+  /** 用户显式引用的历史会话消息；只记录会话锚点和摘录，不注入完整原文。 */
+  sessionMessageReferences?: import("../chat/sessionMessageReference").SessionMessageReference[];
   /** Host 事件投影标记，用于应用重启后幂等恢复，避免重复补回同一轮。 */
   agentHost?: AgentHostTurnMetadata;
 }

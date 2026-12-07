@@ -278,4 +278,6 @@ export type ChatSendOptions = {
   selectedMode?: { kind: "skill" | "tool"; command: string; name: string } | null;
   /** 本次发送附带的本地文件（绝对路径引用，不内联内容） */
   attachments?: ChatAttachment[];
+  /** 本次显式引用的历史会话消息；由发送层转成只读上下文与消息元数据。 */
+  sessionMessageReferences?: import("./sessionMessageReference").SessionMessageReference[];
 };

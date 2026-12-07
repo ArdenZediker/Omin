@@ -354,6 +354,9 @@ export async function executeInputTask(options: {
   workspaceFileMentionContext?: string;
   /** 用户显式 @ 的工作区文件路径；写入 user 消息供历史/展示区分。 */
   workspaceFileMentions?: import("./workspaceFileMention").WorkspaceFileMention[];
+  /** 用户显式引用的历史会话消息；只注入摘录与锚点，不复制完整消息正文。 */
+  sessionMessageReferenceContext?: string;
+  sessionMessageReferences?: import("./sessionMessageReference").SessionMessageReference[];
   hiddenContext?: string;
   currentMessages: Message[];
   preparedMessages?: Message[];
@@ -407,6 +410,8 @@ export async function executeInputTask(options: {
     hiddenContext,
     workspaceFileMentionContext,
     workspaceFileMentions,
+    sessionMessageReferenceContext,
+    sessionMessageReferences,
     currentMessages,
     preparedMessages: preparedMessagesOverride,
     model,
@@ -440,6 +445,7 @@ export async function executeInputTask(options: {
       images,
       attachments,
       ...(workspaceFileMentions?.length ? { workspaceFileMentions } : {}),
+      ...(sessionMessageReferences?.length ? { sessionMessageReferences } : {}),
       selectedKnowledgeCollection: selectedKnowledgeCollection ?? undefined,
       selectedExpert: selectedExpert ?? undefined,
       selectedExpertTeam: selectedExpertTeam ? { id: selectedExpertTeam.id, name: selectedExpertTeam.name } : undefined,
@@ -562,6 +568,7 @@ export async function executeInputTask(options: {
       systemPrompt,
       hiddenContext?.trim(),
       workspaceFileMentionContext?.trim(),
+      sessionMessageReferenceContext?.trim(),
       teamDispatchHint,
     ].filter(Boolean).join("\n\n") || undefined,
     project,

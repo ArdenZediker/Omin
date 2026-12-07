@@ -11,6 +11,7 @@ import {
   Send,
   Square,
   Target,
+  MessageSquare,
   X,
 } from "lucide-react";
 import { ExpertIcon, ExpertTeamIcon } from "./icons/OmniIcons";
@@ -52,6 +53,7 @@ import type { ChatAttachment, ChatImage, Message } from "../adapters/types";
 import type { ChatSendOptions, ChatUsageStats } from "../chat/types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
+import { getMessageReferenceAnchor, type SessionMessageReference } from "../chat/sessionMessageReference";
 import PermissionModeSelector from "./PermissionModeSelector";
 import AttachmentChip from "./AttachmentChip";
 import type { ContextUsageSnapshot } from "./ContextUsagePanel";
@@ -97,6 +99,10 @@ interface ChatInputProps {
   draftAttachments?: ChatAttachment[];
   draftSignal?: number;
   onDraftChange?: (text: string, images: ChatImage[], attachments: ChatAttachment[]) => void;
+  /** 用户显式引用的历史会话消息；发送成功前展示为可移除的输入区状态。 */
+  sessionMessageReferences?: SessionMessageReference[];
+  onRemoveSessionMessageReference?: (anchor: string) => void;
+  onSessionMessageReferencesConsumed?: () => void;
   /** 空态起步卡预选知识库：点击卡片后本轮检索直接锁定该库。 */
   presetKnowledgeCollectionId?: string | null;
   /** 空态起步卡预选专家团：点击卡片后本轮派遣直接使用该团队。 */
@@ -226,6 +232,9 @@ export default function ChatInput({
   draftAttachments,
   draftSignal,
   onDraftChange,
+  sessionMessageReferences = [],
+  onRemoveSessionMessageReference,
+  onSessionMessageReferencesConsumed,
   presetKnowledgeCollectionId = null,
   presetExpertTeamId = null,
   presetSignal = 0,
@@ -442,6 +451,7 @@ export default function ChatInput({
     || selectedKnowledgeCollection
     || selectedExpert
     || selectedExpertTeam
+    || sessionMessageReferences.length > 0
     || currentFollowUps.length > 0,
   );
   const showMentionSuggestions = Boolean(mentionTrigger && !fileMentionTrigger && input !== dismissedMentionInput && mentionSuggestions.length > 0);
@@ -1055,6 +1065,7 @@ export default function ChatInput({
       ? { kind: activeModeCommand.kind, command: activeSlashCommand, name: activeModeLabel ?? activeSlashCommand }
       : null,
     attachments: attachments.length > 0 ? orderedAttachments : undefined,
+    ...(sessionMessageReferences.length > 0 ? { sessionMessageReferences } : {}),
   });
 
   const handleSubmit = async () => {
@@ -1111,6 +1122,7 @@ export default function ChatInput({
     } else {
       void onSend(trimmedInput, images.length > 0 ? orderedImages : undefined, buildSendOptions());
     }
+    onSessionMessageReferencesConsumed?.();
     setInput("");
     setImages([]);
     setAttachments([]);
@@ -1641,6 +1653,29 @@ export default function ChatInput({
                       <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
+                  {sessionMessageReferences.map((reference) => (
+                    <div
+                      key={getMessageReferenceAnchor(reference)}
+                      className="chat-composer__status-chip-group chat-composer__status-chip--reference"
+                      title={reference.excerpt}
+                    >
+                      <span className="chat-composer__status-chip-main">
+                        <MessageSquare size={13} strokeWidth={1.8} />
+                        <span>
+                          引用 {reference.sessionTitle} · #{reference.messageIndex + 1}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="chat-composer__status-chip-close"
+                        title="移除这条历史消息引用"
+                        aria-label="移除历史消息引用"
+                        onClick={() => onRemoveSessionMessageReference?.(getMessageReferenceAnchor(reference))}
+                      >
+                        <X size={12} strokeWidth={1.8} />
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
               <div
