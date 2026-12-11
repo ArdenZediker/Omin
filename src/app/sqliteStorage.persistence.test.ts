@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { flushStorageWrites, getStorageWriteFailures, retryFailedStorageWrites, saveAppKvEntry, saveSqliteBackedValue, removeSqliteBackedValue } from "./sqliteStorage";
+import { clearNotificationHistory, getNotifications } from "./notificationStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const mockInvoke = vi.mocked(invoke);
 describe("SQLite 保存失败与顺序", () => {
   beforeEach(() => {
+    clearNotificationHistory();
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     mockInvoke.mockReset().mockResolvedValue(undefined);
     localStorage.clear();
@@ -22,9 +24,11 @@ describe("SQLite 保存失败与顺序", () => {
     await flushStorageWrites();
     expect(localStorage.getItem("settings")).toBe("latest");
     expect(getStorageWriteFailures()).toEqual([expect.objectContaining({ key: "settings", message: "磁盘已满" })]);
+    expect(getNotifications()).toEqual([expect.objectContaining({ id: "storage:settings", title: "磁盘空间不足", status: "active" })]);
     await retryFailedStorageWrites();
     expect(mockInvoke).toHaveBeenLastCalledWith("save_app_kv", { key: "settings", value: "latest" });
     expect(getStorageWriteFailures()).toEqual([]);
+    expect(getNotifications()[0]).toMatchObject({ id: "storage:settings", status: "resolved" });
   });
   it("同 key 新写入等待旧写入结束，成功后不重放失败旧值", async () => {
     let rejectOld!: (error: Error) => void;
