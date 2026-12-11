@@ -58,8 +58,8 @@ import { useMainWindowController } from "./hooks/useMainWindowController";
 import { useCompactWindowController } from "./hooks/useCompactWindowController";
 import { useWindowRoundedCorners } from "./hooks/useWindowRoundedCorners";
 import ErrorBoundary from "./components/ErrorBoundary";
-import StorageSaveNotice from "./components/StorageSaveNotice";
-import ScheduledReminderNotice from "./components/ScheduledReminderNotice";
+import NotificationCenter from "./components/NotificationCenter";
+import { reportNotification, resolveNotification } from "./app/notificationStore";
 import {
   type CompactAppearance,
   useCompactWindowState,
@@ -70,6 +70,8 @@ import { formatMessageClipboardText, writeClipboardWithFiles } from "./chat/mess
 import { DEFAULT_PROJECT_ID, isPendingProjectPlaceholder } from "./chat/storage";
 import { readAgentHostRunOutcome, recoverAgentHostSession } from "./app/agentHostRuntime";
 import { readBackgroundSubAgent } from "./chat/backgroundSubAgent";
+import { resolveSessionWorkspace } from "./chat/sessionWorkspace";
+import { createProjectWorkspace, openPath } from "./app/storageApi";
 import "./App.css";
 
 const KnowledgeBaseView = lazy(() => import("./components/KnowledgeBaseView"));
@@ -247,6 +249,10 @@ function MainApp() {
   const [currentModel, setCurrentModel] = useState("");
   const [view, setView] = useState<"chat" | "knowledge" | "scheduled-tasks">(getStoredMainView);
   const [openMarketplace, setOpenMarketplace] = useState(false);
+  const [scheduledTaskActionRequest, setScheduledTaskActionRequest] = useState<{
+    taskId: string;
+    action: "edit" | "history" | "delete";
+  } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [inputFocusKey, setInputFocusKey] = useState(0);
   const [projectDrafts, setProjectDrafts] = useState<Record<string, ComposerDraft>>({});
@@ -505,7 +511,12 @@ function MainApp() {
 
   const getProjectById = useCallback(
     (projectId: string) => projects.find((project) => project.id === projectId) ?? null,
-    [projects]
+    [projects],
+  );
+
+  const getProjectLabel = useCallback(
+    (projectId: string) => getProjectById(projectId)?.title,
+    [getProjectById],
   );
 
   const {
@@ -519,6 +530,8 @@ function MainApp() {
     handleRegenerateMessage,
     handleSend,
     handleRemovePendingAgentHostInput,
+    handleUpdateComposerQueue,
+    followUpInputs,
     runScheduledSessionTurn,
     handleStop,
     handleSubmitEditedUserMessage,
@@ -934,6 +947,41 @@ function MainApp() {
     ready: isAutomationReady,
   });
 
+  const reportedReminderIssuesRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const previous = reportedReminderIssuesRef.current;
+    const current = Object.fromEntries(Object.entries(scheduledReminderState.issues).map(([taskId, issue]) => [taskId, JSON.stringify(issue)]));
+    Object.entries(scheduledReminderState.issues).forEach(([taskId, issue]) => {
+      if (previous[taskId] === current[taskId]) return;
+      const task = scheduledTasks.find((candidate) => candidate.id === taskId);
+      reportNotification({
+        id: `reminder:${taskId}`,
+        source: "reminder",
+        subject: taskId,
+        title: issue.code === "storage" ? "定时任务记录保存失败" : issue.code === "invalid" ? "定时任务配置无效" : issue.code === "unavailable" ? "定时提醒暂不可用" : "定时提醒未确认完成",
+        message: `${task?.title ?? "定时任务"}：${issue.message}`,
+        detail: `任务：${task?.title ?? taskId}\n错误类型：${issue.code}\n${issue.message}${issue.slotKey ? `\n计划时间：${issue.slotKey}` : ""}`,
+      });
+    });
+    Object.keys(previous).forEach((taskId) => {
+      if (!current[taskId]) resolveNotification(`reminder:${taskId}`);
+    });
+    reportedReminderIssuesRef.current = current;
+  }, [scheduledReminderState.issues, scheduledTasks]);
+
+  const notificationControls = <>
+    <NotificationCenter
+      issues={scheduledReminderState.issues}
+      onRetryReminder={scheduledReminderState.retryReminder}
+      onOpenWorkspace={openPath}
+      onOpenTask={(taskId) => {
+        setScheduledTaskActionRequest({ taskId, action: "history" });
+        setView("scheduled-tasks");
+      }}
+    />
+    <TitleBar inline onMinimizeToCompact={handleOpenCompact} minimizeBehavior={basicSettings.minimizeBehavior} />
+  </>;
+
   useEffect(() => {
     if (!isCompactWindow) {
       return;
@@ -1064,8 +1112,6 @@ function MainApp() {
 
   return (
     <div className="app-shell glass flex flex-col h-screen w-screen overflow-hidden">
-      <StorageSaveNotice />
-      <ScheduledReminderNotice tasks={scheduledTasks} issues={scheduledReminderState.issues} onRetry={scheduledReminderState.retryReminder} />
       {view === "chat" ? (
         <MainChatView
           activeProject={resolvedActiveProject ?? activeProject}
@@ -1097,10 +1143,11 @@ function MainApp() {
           relatedContext={relatedContext}
           projectMemories={activeProject ? getProjectMemories(activeProject.id) : []}
           messages={visibleMessages}
+          followUpInputs={isActiveSessionLoading ? followUpInputs : undefined}
           messagesScrollRef={messagesScrollRef}
           omniIconSrc={omniIconSrc}
           openChatMenu={openChatMenu}
-          windowControls={<TitleBar inline onMinimizeToCompact={handleOpenCompact} minimizeBehavior={basicSettings.minimizeBehavior} />}
+          windowControls={notificationControls}
           onCancelEditUserMessage={handleCancelEditUserMessage}
           onClearChat={handleClearChat}
           onCopyMessage={handleCopyMessage}
@@ -1113,6 +1160,7 @@ function MainApp() {
           onNewChat={handleNewChat}
           onNewChatInProject={handleNewChatInProject}
           onCreateCustomProject={createCustomProjectProfile}
+          onCreateProjectWorkspace={(title) => createProjectWorkspace(title, basicSettings.spaceStorageRootPath)}
           onAddProjectMemory={addProjectMemory}
           onClearProjectMemories={clearProjectMemories}
           onDeleteProject={deleteProjectProfile}
@@ -1129,9 +1177,9 @@ function MainApp() {
           onSelectChat={handleSelectChat}
           onUpdateProject={updateProjectProfile}
           onSend={handleSend}
-          onCancelPendingInput={(sessionId, promptId) => sessionId
-            ? handleRemovePendingAgentHostInput(sessionId, promptId)
-            : Promise.resolve(false)}
+          onCancelPendingInput={handleRemovePendingAgentHostInput}
+          onUpdateComposerQueue={handleUpdateComposerQueue}
+          busyEnterBehavior={basicSettings.busyEnterBehavior}
           supportsGenerationInput={import.meta.env.VITE_OMNI_AGENT_HOST !== "0"}
           onSetOpenChatMenu={setOpenChatMenu}
           onSettingsOpen={desktopActions.openSettings}
@@ -1150,9 +1198,21 @@ function MainApp() {
             const run = readBackgroundSubAgent(runId);
             if (run) handleSelectChat(run.childSessionId);
           }}
-          getProjectLabel={(projectId) => getProjectById(projectId)?.title}
+          getProjectLabel={getProjectLabel}
           onOpenScheduledTasks={() => setView("scheduled-tasks")}
           scheduledTasks={scheduledTasks}
+          scheduledRunningTaskIds={scheduledReminderState.runningTaskIds}
+          onScheduledTaskAction={(taskId, action) => {
+            if (action === "run") {
+              void scheduledReminderState.runNow(taskId);
+            } else if (action === "toggle") {
+              setScheduledTasks((current) => current.map((task) => task.id === taskId
+                ? { ...task, enabled: !task.enabled, updatedAt: Date.now() } : task));
+            } else if (action !== "history") {
+              setScheduledTaskActionRequest({ taskId, action });
+              setView("scheduled-tasks");
+            }
+          }}
           scheduledRunHistory={Object.values(scheduledReminderState.history)}
           scheduledRunSessionIds={scheduledReminderState.runSessionIds}
           scheduledRunSessionTasks={scheduledReminderState.runSessionTasks}
@@ -1175,12 +1235,14 @@ function MainApp() {
             }}
             onOpenScheduledTasks={() => setView("scheduled-tasks")}
             onSettingsOpen={desktopActions.openSettings}
-            windowControls={<TitleBar inline onMinimizeToCompact={handleOpenCompact} minimizeBehavior={basicSettings.minimizeBehavior} />}
+            windowControls={notificationControls}
           />
         </Suspense>
       ) : (
         <Suspense fallback={<div className="omni-view-loading"><span>正在打开定时任务...</span></div>}>
           <ScheduledTasksView
+            taskActionRequest={scheduledTaskActionRequest}
+            onTaskActionHandled={() => setScheduledTaskActionRequest(null)}
             tasks={scheduledTasks}
             deliveries={scheduledReminderState.deliveries}
             runningTaskIds={scheduledReminderState.runningTaskIds}
@@ -1201,9 +1263,23 @@ function MainApp() {
             }}
             onTasksChange={(update) => setScheduledTasks(update)}
             currentModel={activeExecutionModel}
-            currentProjectId={activeProjectId}
             projects={projects}
+            onCreateProject={async ({ title, workspacePath }) => {
+              const fixedWorkspacePath = workspacePath?.trim()
+                || await createProjectWorkspace(title, basicSettings.spaceStorageRootPath);
+              return createCustomProjectProfile({ title, workspacePath: fixedWorkspacePath }, { activate: false });
+            }}
             getSessionProjectId={(sessionId) => getChatSessionById(sessionId)?.projectId ?? null}
+            onOpenTaskFolder={async (task) => {
+              const session = task.sessionId ? getChatSessionById(task.sessionId) : null;
+              const project = projects.find((item) => item.id === (task.projectId ?? session?.projectId));
+              await openPath(resolveSessionWorkspace({
+                sessionId: session?.id,
+                session,
+                sessionProject: project,
+                defaultWorkspacePath,
+              }));
+            }}
             onBackToChat={() => setView("chat")}
             onOpenKnowledge={() => setView("knowledge")}
             onOpenRunSession={(sessionId) => {
@@ -1211,7 +1287,7 @@ function MainApp() {
             }}
             onJumpToChat={handleJumpToChat}
             onCreateChatSession={(input) => {
-              const session = createSessionFromMessages([], input.projectId ?? activeProjectId);
+              const session = createSessionFromMessages([], input.projectId ?? DEFAULT_PROJECT_ID);
               if (input.title.trim()) renameChatSession(session.id, input.title);
               return session.id;
             }}
@@ -1220,7 +1296,7 @@ function MainApp() {
               setView("chat");
             }}
             onSettingsOpen={desktopActions.openSettings}
-            windowControls={<TitleBar inline onMinimizeToCompact={handleOpenCompact} minimizeBehavior={basicSettings.minimizeBehavior} />}
+            windowControls={notificationControls}
           />
         </Suspense>
       )}

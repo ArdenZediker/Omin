@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -6,6 +6,8 @@ import {
   Copy,
   FileCode2,
   FileDown,
+  GitBranch,
+  LoaderCircle,
   Paperclip,
   Pencil,
   RefreshCw,
@@ -19,6 +21,7 @@ import { BUILTIN_SLASH_COMMANDS } from "../chat/builtinCommands";
 import KnowledgeSourceCard from "./knowledge/KnowledgeSourceCard";
 import { renderMarkdown } from "../app/renderMarkdown";
 import { stripStructuredOutputBlocks } from "../hooks/chatRuntimeHelpers";
+import MessageReferenceCard from "./MessageReferenceCard";
 import { formatCompactionTrace, type CompactionTrace } from "../chat/compactionTrace";
 import { getToolActionMeta, isFileProducingTool, getFileBadgeLabel, extractToolFilePath, type ChangeEntry } from "../chat/toolActionMap";
 import { countIncompleteToolSteps, isResolvedAsSuccess } from "../chat/stepSettlement";
@@ -92,9 +95,11 @@ function splitKnownCommands(content: string, selectedCommand?: string) {
 
 interface ChatMessageProps {
   message: Message;
-  index: number;
+  index?: number;
   isStreaming?: boolean;
   isEditing?: boolean;
+  isReferenced?: boolean;
+  currentSessionId?: string | null;
   onCopy?: (message: Message) => void;
   onEdit?: (index: number) => void;
   onCancelEdit?: () => void;
@@ -111,15 +116,19 @@ interface ChatMessageProps {
   onOpenAttachment?: (path: string) => void;
   /** 用户显式引用该消息：调用方用当前会话身份生成稳定锚点和只读摘录。 */
   onReferenceMessage?: (messageIndex: number) => void;
+  /** 复制当前 Host 轮次前缀，开启不重放历史工具的新分支。 */
+  onForkFromTurn?: (messageIndex: number, turn: number) => void;
   onOpenBackgroundSession?: (runId: string) => void;
   getProjectLabel?: (projectId: string) => string | undefined;
 }
 
-export default function ChatMessage({
+function ChatMessage({
   message,
   index,
   isStreaming,
   isEditing,
+  isReferenced = false,
+  currentSessionId,
   onCopy,
   onEdit,
   onCancelEdit,
@@ -131,14 +140,21 @@ export default function ChatMessage({
   onJumpToMessageAnchor,
   onOpenAttachment,
   onReferenceMessage,
+  onForkFromTurn,
   onOpenBackgroundSession,
   getProjectLabel,
 }: ChatMessageProps) {
-  // 工具结果消息已合并到对应 assistant 的 toolCallResults，不单独渲染
-  if (message.role === "tool") return null;
-
+  const isToolMessage = message.role === "tool";
   const isUser = message.role === "user";
-  const visibleProjectContent = isUser ? message.content : stripStructuredOutputBlocks(message.content);
+  const visibleProjectContent = useMemo(
+    () => (isUser ? message.content : stripStructuredOutputBlocks(message.content)),
+    [isUser, message.content],
+  );
+  const renderedProjectContent = useMemo(
+    () => (isUser ? null : renderMarkdown(visibleProjectContent)),
+    [isUser, visibleProjectContent],
+  );
+
   const [editValue, setEditValue] = useState(message.content);
   // 编辑态下附件的可变副本：用户可删除旧附件，也可在文本框粘贴新文件/图片，
   // 提交时随 onSubmitEdit 回传，覆盖原消息的 images / attachments。
@@ -191,8 +207,8 @@ export default function ChatMessage({
             fileDiff: t.fileDiff,
           }))
     );
-    return sourceTools
-      .filter((t) => !t.recovery && isFileProducingTool(t.name))
+    const toolEntries = sourceTools
+      .filter((t) => !t.recovery && !t.isError && isFileProducingTool(t.name))
       .map((t) => {
         const meta = getToolActionMeta(t.name);
         const path = t.path ?? extractToolFilePath(t.arguments, t.name);
@@ -209,7 +225,53 @@ export default function ChatMessage({
           diff: t.fileDiff,
         };
       });
-  }, [message.steps, message.toolCallResults]);
+    const workspaceChanges = message.workspaceChanges;
+    if (!workspaceChanges) return toolEntries;
+
+    const normalizePath = (path: string) => {
+      let normalized = path.trim().replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/\/$/, "");
+      if (!/^(?:[a-z]:\/|\/)/i.test(normalized)) {
+        normalized = `${workspaceChanges.workspacePath.replace(/[\\/]+/g, "/").replace(/\/$/, "")}/${normalized}`;
+      }
+      return /^[a-z]:\//i.test(normalized) ? normalized.toLocaleLowerCase() : normalized;
+    };
+    const changedPaths = new Set(workspaceChanges.files.map((file) => normalizePath(file.absolutePath)));
+    const uncoveredPaths = new Set(workspaceChanges.uncoveredPaths.map(normalizePath));
+    const fallbackEntries = toolEntries.filter((entry) => {
+      if (!entry.path) return false;
+      const path = normalizePath(entry.path);
+      return !changedPaths.has(path) && uncoveredPaths.has(path);
+    });
+    const workspaceEntries: ChangeEntry[] = workspaceChanges.files.map((file) => ({
+      name: "workspace_snapshot",
+      verb: "变更",
+      title: file.path,
+      Icon: FileCode2,
+      path: file.absolutePath,
+      badge: file.status === "added" ? "新增" : file.status === "deleted" ? "删除" : "已修改",
+      argsSummary: file.path,
+      resultPreview: file.unavailableReason === "binary"
+        ? "二进制文件，无法显示行级 diff"
+        : file.unavailableReason === "oversized"
+          ? "文件超过大小限制，无法显示 diff"
+          : file.unavailableReason === "diffLimit"
+            ? "变更内容较大，已跳过 diff 预览"
+            : "本轮工作区净变更",
+      diff: file.diffContent
+        ? {
+            filename: file.path,
+            insertions: Math.max(0, file.additions),
+            deletions: Math.max(0, file.deletions),
+            diffContent: file.diffContent,
+          }
+        : undefined,
+      workspaceStatus: file.status,
+      unavailableReason: file.unavailableReason ?? undefined,
+      additions: file.additions,
+      deletions: file.deletions,
+    }));
+    return [...workspaceEntries, ...fallbackEntries];
+  }, [message.steps, message.toolCallResults, message.workspaceChanges]);
   const changeCount = changeEntries.length;
   /** 用户消息：附件/图片统一排在正文之前（与 composer 输入框预览一致） */
   const userSegments = useMemo(
@@ -232,6 +294,10 @@ export default function ChatMessage({
       textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
     });
   }, [isEditing, message.content]);
+
+  // 工具结果消息已合并到对应 assistant 的 toolCallResults，不单独渲染；
+  // 提前返回必须放在所有 Hook 之后，避免流式时消息角色变化触发条件 Hook。
+  if (isToolMessage) return null;
 
   // 编辑态：通过 Tauri 文件对话框补充图片/文件附件（与输入框上传同一套逻辑）
   const appendEditImageFiles = (files: File[], insertOffset = 0) => {
@@ -341,8 +407,8 @@ export default function ChatMessage({
   })();
 
   return (
-    <div data-message-index={index} className={`animate-fade-in flex flex-col ${isUser ? "items-end" : "items-start"}`}>
-      {isUser && isEditing ? (
+    <div data-message-index={index} data-follow-up-echo={index === undefined || undefined} className={`message-row animate-fade-in flex flex-col ${isUser ? "message-row--user items-end" : "items-start"}`}>
+      {isUser && isEditing && index !== undefined ? (
         <div className="message-edit-box">
           <div className="message-edit-box__row">
             {(editImages.length > 0 || editAttachments.length > 0) && (
@@ -422,7 +488,7 @@ export default function ChatMessage({
           </div>
         </div>
       ) : isUser ? (
-        <div className="message-user-bubble max-w-[85%] px-3 py-2 rounded-2xl rounded-br-md text-sm">
+        <div className="message-user-bubble">
           {userSegments.some((segment) => segment.kind !== "text") && (
             <div className="message-user-attachments">
               <span className="message-user-media-label">
@@ -510,23 +576,14 @@ export default function ChatMessage({
             </div>
           )}
           {message.sessionMessageReferences?.length ? (
-            <div className="message-user-context-list">
+            <div className="message-user-references">
               {message.sessionMessageReferences.map((reference) => (
-                <button
+                <MessageReferenceCard
                   key={`session-reference-${getMessageReferenceAnchor(reference)}`}
-                  type="button"
-                  className="message-user-context message-user-context--reference"
-                  title={`引用会话「${reference.sessionTitle}」：${reference.excerpt}`}
-                  onClick={onJumpToMessageAnchor
-                    ? () => onJumpToMessageAnchor(getMessageReferenceAnchor(reference))
-                    : undefined}
-                >
-                  <MessagesSquare className="message-user-context__icon" size={14} strokeWidth={1.8} />
-                  <span className="message-user-context__label">引用</span>
-                  <span className="message-user-context__name">
-                    {reference.sessionTitle} · #{reference.messageIndex + 1}
-                  </span>
-                </button>
+                  reference={reference}
+                  currentSessionId={currentSessionId}
+                  onJump={onJumpToMessageAnchor}
+                />
               ))}
             </div>
           ) : null}
@@ -543,7 +600,7 @@ export default function ChatMessage({
           })}
         </div>
       ) : (
-        <div className="message-project max-w-[95%] text-sm markdown-body">
+        <div className="message-project">
           {/* DSH 式过程折叠：思考与工具执行合并到一条过程记录，最终回答单独留在下方。 */}
           <ProcessBlock
             reasoning={message.reasoning}
@@ -557,9 +614,11 @@ export default function ChatMessage({
             onOpenBackgroundSession={onOpenBackgroundSession}
             getProjectLabel={getProjectLabel}
           />
-          <div className={isStreaming && visibleProjectContent.trim() ? "cursor-blink" : ""}>
-            {renderMarkdown(visibleProjectContent)}
-          </div>
+          {visibleProjectContent.trim() && (
+            <div className="message-response markdown-body">
+              {renderedProjectContent}
+            </div>
+          )}
           <CompactionTraceList traces={message.compactionTraces} />
           {knowledgeSources.length || documentInventory ? (
             <section className="message-knowledge-sources">
@@ -636,35 +695,48 @@ export default function ChatMessage({
                   className="message-aggregate__link"
                   onClick={() => onOpenChangesPanel?.(changeEntries)}
                 >
-                  查看所有变更 ({changeCount})
+                  查看所有变更 ({Math.max(message.workspaceChanges?.total ?? 0, changeCount)})
                 </button>
               )}
             </div>
           )}
+          {isStreaming && <RunningProgress />}
         </div>
       )}
       {!isStreaming && !isEditing && (
         <div
-          className={`message-actions mt-1.5 flex items-center gap-1.5 ${
+          className={`message-actions flex flex-wrap items-center gap-1.5 ${
             isUser ? "message-actions--user justify-end" : "message-actions--assistant justify-start"
           }`}
         >
           <MessageActionButton label="复制" onClick={() => onCopy?.(message)}>
             <Copy size={16} strokeWidth={1.8} />
           </MessageActionButton>
-          {onReferenceMessage && (
+          {onReferenceMessage && index !== undefined && (
             <MessageActionButton
-              label="引用该消息"
+              label={isReferenced ? "取消引用该消息" : "引用该消息"}
+              pressed={isReferenced}
               onClick={() => onReferenceMessage(index)}
             >
               <MessagesSquare size={16} strokeWidth={1.8} />
             </MessageActionButton>
           )}
-          {isUser ? (
+          {onForkFromTurn && index !== undefined && !isUser && message.agentHost && (
+            <MessageActionButton
+              label="从此处分支"
+              className="message-fork-button"
+              onClick={() => onForkFromTurn(index, message.agentHost!.turn)}
+            >
+              <span className="message-fork-button__content">
+                <GitBranch size={14} strokeWidth={1.8} />
+              </span>
+            </MessageActionButton>
+          )}
+          {isUser ? (index !== undefined && onEdit && (
             <MessageActionButton label="重新编辑" onClick={() => onEdit?.(index)}>
               <Pencil size={16} strokeWidth={1.8} />
             </MessageActionButton>
-          ) : (
+          )) : index !== undefined && (
             <>
               <MessageActionButton label="重新生成" onClick={() => onRegenerate?.(index)}>
                 <RefreshCw size={16} strokeWidth={1.8} />
@@ -681,9 +753,11 @@ export default function ChatMessage({
   );
 }
 
-function MessageActionButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+export default memo(ChatMessage);
+
+function MessageActionButton({ label, onClick, children, className, pressed }: { label: string; onClick: () => void; children: React.ReactNode; className?: string; pressed?: boolean }) {
   return (
-    <button type="button" className="message-action-button" title={label} aria-label={label} onClick={onClick}>
+    <button type="button" className={`message-action-button${className ? ` ${className}` : ""}`} title={label} aria-label={label} aria-pressed={pressed} onClick={onClick}>
       <span className="sr-only">{label}</span>
       <span className="h-4 w-4">{children}</span>
     </button>
@@ -725,6 +799,27 @@ function ThinkingIndicator() {
         <span />
       </span>
     </div>
+  );
+}
+
+function RunningProgress() {
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(startedAt);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <>
+      <span className="sr-only" role="status" aria-live="polite">回答仍在处理中</span>
+      <div className="message-running-progress" aria-hidden="true">
+        <LoaderCircle className="message-running-progress__spinner" size={14} />
+        <span>仍在处理中 · 用时 {formatProcessDuration(Math.max(1_000, now - startedAt))}</span>
+        <span className="message-running-progress__dots">···</span>
+      </div>
+    </>
   );
 }
 

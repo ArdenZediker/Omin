@@ -90,6 +90,10 @@ pub(crate) fn open_workspace_with(
     }
 
     let requested_id = app_id.trim();
+    #[cfg(windows)]
+    if requested_id == "explorer" {
+        return open_in_shell(app, &target);
+    }
     let Some(installed) = installed_workspace_apps()
         .into_iter()
         .find(|candidate| candidate.id == requested_id)
@@ -588,8 +592,10 @@ fn read_windows_registry_view() -> WindowsRegistryView {
 
 #[cfg(windows)]
 fn registry_query(root: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
     let output = Command::new("reg.exe")
         .args(["query", root, "/s"])
+        .creation_flags(0x0800_0000)
         .output()
         .ok()?;
     output

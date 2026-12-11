@@ -67,6 +67,16 @@ describe("buildUserMessageSegments（统一前方：附件/图片一律排在正
 });
 
 describe("ChatMessage", () => {
+  it("未入历史的插话使用普通用户气泡，只提供复制", () => {
+    const message: Message = { role: "user", content: "再补个细节" };
+    const onCopy = vi.fn();
+    const { container } = render(<ChatMessage message={message} onCopy={onCopy} onEdit={vi.fn()} onReferenceMessage={vi.fn()} />);
+    expect(screen.getByText("再补个细节").closest(".message-user-bubble")).not.toBeNull();
+    expect(container.querySelector("[data-message-index]")).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    expect(onCopy).toHaveBeenCalledWith(message);
+  });
   it("在回答下展示直接读取到的知识库文件目录", () => {
     render(
       <ChatMessage
@@ -260,11 +270,11 @@ describe("ChatMessage", () => {
       />,
     );
     const bubble = container.querySelector(".message-user-bubble")!;
-    const referenceChip = bubble.querySelector(".message-user-context--reference")!;
+    const referenceChip = bubble.querySelector(".message-reference-card__content")!;
 
-    expect(referenceChip).toHaveTextContent("引用");
-    expect(referenceChip).toHaveTextContent("架构讨论 · #3");
-    expect(referenceChip.getAttribute("title")).toContain("先按模块拆分 API");
+    expect(referenceChip).toHaveTextContent("引用我的提问");
+    expect(referenceChip).toHaveTextContent("架构讨论");
+    expect(referenceChip).toHaveTextContent("先按模块拆分 API");
     fireEvent.click(referenceChip);
     expect(onJumpToMessageAnchor).toHaveBeenCalledWith(getMessageReferenceAnchor(reference));
   });
@@ -779,4 +789,5 @@ describe("ChatMessage · 流式展开与结束自动折叠（单一滚动容器�
     render(<ChatMessage message={message} index={34} />);
     expect(screen.getByRole("button", { name: "已完成，用时 1分5秒" })).toBeTruthy();
   });
+
 });

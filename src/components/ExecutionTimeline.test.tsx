@@ -286,8 +286,15 @@ describe("ExecutionTimeline · 展示卡（presentView 分发）", () => {
     const { container } = render(<ExecutionTimeline steps={steps} />);
 
     expect(container.querySelector(".exec-card__badge--web")).not.toBeNull();
+    const toggle = screen.getByRole("button", { name: /搜索「portable-pty」/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".exec-web-item__title")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(container.querySelector(".exec-web-item__title")!.textContent).toBe("wezterm/portable-pty — GitHub");
     expect(container.querySelector(".exec-web-item__snippet")!.textContent).toBe("Cross-platform PTY library");
+    fireEvent.click(toggle);
+    expect(container.querySelector(".exec-web-item__title")).toBeNull();
   });
 
   it("无匹配格式的工具结果仍走普通文本预览（回归保护）", () => {

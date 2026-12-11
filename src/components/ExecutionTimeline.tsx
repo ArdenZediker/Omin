@@ -2,7 +2,7 @@
 // 把 reasoning / tool_call / action / artifact 步骤按时间顺序渲染为
 // 「可折叠推理段 + 人类可读动作行 + 产物迷你卡片」，供聊天消息（ChatMessage）
 // 与任务面板（MainChatView 回答链路）两处复用。
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   ChevronRight,
   CircleAlert,
@@ -160,6 +160,10 @@ export function ExecutionTimeline({
       && candidate.expertTeamId === step.expertTeamId
       && Boolean(candidate.backgroundRunId));
   });
+  const lastReasoningIndex = visibleItems.reduce(
+    (lastIndex, item, index) => item.type === "reasoning" ? index : lastIndex,
+    -1,
+  );
 
   return (
     <div className="exec-timeline">
@@ -174,6 +178,9 @@ export function ExecutionTimeline({
             "request-timeout": "请求超时",
             conflict: "请求冲突",
             "network-error": "网络连接失败",
+            "transport-error": "传输中断",
+            "empty-response": "模型返回为空",
+            "invalid-tool-arguments": "工具参数无效",
           } as const;
           const phaseLabels = {
             scheduled: `等待 ${waitSeconds} 秒后重试`,
@@ -212,15 +219,14 @@ export function ExecutionTimeline({
           );
         }
         if (step.type === "reasoning") {
+          if (isStreaming && index !== lastReasoningIndex) return null;
           const text = step.text.trim();
           if (!text) return null;
-          const isLastReasoning =
-            index === items.map((item) => item.type).lastIndexOf("reasoning");
           return (
-            <ReasoningSegment
+            <ReasoningSegmentMemo
               key={`r-${index}`}
               text={text}
-              isStreaming={Boolean(isStreaming) && isLastReasoning}
+              isStreaming={Boolean(isStreaming) && index === lastReasoningIndex}
             />
           );
         }
@@ -339,11 +345,17 @@ function ReasoningSegment({ text, isStreaming }: { text: string; isStreaming: bo
   );
 }
 
+const ReasoningSegmentMemo = memo(ReasoningSegment);
+
 /** DSH reasoning-row summary: settled uses first line; running uses latest completed paragraph. */
 function reasoningPreview(text: string, running: boolean): string {
   const normalized = text.split("**").join("");
+  const compact = (value: string) => {
+    const trimmed = value.trim();
+    return trimmed.length > 96 ? `${trimmed.slice(0, 95).trimEnd()}…` : trimmed;
+  };
   if (!running) {
-    return normalized.split(/\r?\n/).find((line) => line.trim()) ?? normalized.slice(0, 80);
+    return compact(normalized.split(/\r?\n/).find((line) => line.trim()) ?? normalized);
   }
   let summary = "";
   let paragraphStart = 0;
@@ -355,7 +367,7 @@ function reasoningPreview(text: string, running: boolean): string {
     const paragraph = normalized.slice(paragraphStart, paragraphEnd);
     const firstLine = paragraph.split(/\r?\n/).find((line) => line.trim());
     if (firstLine) summary = firstLine.trim();
-    if (nextParagraph === null) return summary;
+    if (nextParagraph === null) return compact(summary);
     paragraphStart = nextParagraph.index + nextParagraph[0].length;
   }
 }
@@ -845,18 +857,24 @@ function ReadCard({ view }: { view: Extract<ToolPresentView, { kind: "read" }> }
 
 /** web 卡：搜索结果列表（标题可点击打开链接）或抓取页标题+地址 */
 function WebCard({ view }: { view: Extract<ToolPresentView, { kind: "web" }> }) {
+  const [open, setOpen] = useState(false);
+  const isSearch = view.mode === "search";
   return (
     <div className="exec-card">
-      <div className="exec-card__head">
-        <span className="exec-card__badge exec-card__badge--web">web</span>
-        <span className="exec-card__cmd" title={view.source}>
-          {view.mode === "search" ? `搜索「${view.source}」` : view.source}
-        </span>
-        {view.mode === "search" ? (
+      {isSearch ? (
+        <button type="button" className="exec-card__head exec-card__head--btn" onClick={() => setOpen((current) => !current)} aria-expanded={open}>
+          <span className="exec-card__badge exec-card__badge--web">web</span>
+          <span className="exec-card__cmd" title={view.source}>搜索「{view.source}」</span>
           <span className="exec-card__status">{view.items.length} 条结果</span>
-        ) : null}
-      </div>
-      <div className="exec-web-items">
+          <ChevronRight size={12} strokeWidth={1.8} className={`exec-seg__chevron ${open ? "exec-seg__chevron--open" : ""}`} />
+        </button>
+      ) : (
+        <div className="exec-card__head">
+          <span className="exec-card__badge exec-card__badge--web">web</span>
+          <span className="exec-card__cmd" title={view.source}>{view.source}</span>
+        </div>
+      )}
+      {(!isSearch || open) && <div className="exec-web-items">
         {view.items.map((item, itemIndex) => (
           <div key={`${item.url}:${itemIndex}`} className="exec-web-item">
             {item.url ? (
@@ -874,7 +892,7 @@ function WebCard({ view }: { view: Extract<ToolPresentView, { kind: "web" }> }) 
             {item.snippet ? <span className="exec-web-item__snippet">{item.snippet}</span> : null}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }

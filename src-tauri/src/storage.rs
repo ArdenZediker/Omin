@@ -138,8 +138,8 @@ static SESSION_FILE_LOCK: Mutex<()> = Mutex::new(());
 const SESSION_FORMAT_VERSION: u32 = 1;
 /// 会话文件头魔数键：首行 JSON 含此键即视为格式头（而非消息）。
 const SESSION_HEADER_MAGIC: &str = "_omni_session_format";
-/// 跨进程写锁文件路径（在 sessions_root 下），通过 create_new 原子创建实现咨询锁。
-/// 与进程内 Mutex 配合，确保多实例并发写不会撕裂文件。
+/// 跨进程写锁文件路径（在 sessions_root 下），通过 OS 文件锁实现互斥。
+/// 锁文件保持存在；进程退出时由操作系统自动释放锁。
 const SESSION_LEASE_FILE: &str = ".omni_sessions.lock";
 /// 获取跨进程写锁的最长等待时间。
 const SESSION_LEASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -245,26 +245,28 @@ fn build_session_header() -> String {
     JsonValue::Object(header).to_string()
 }
 
-/// 跨进程写锁：在 sessions_root 下原子创建 .omni_sessions.lock。
-/// 创建成功即持有锁；超时或异常返回错误。调用方须在临界区结束后删除该文件释放锁。
+/// 跨进程写锁：锁定 sessions_root 下持久存在的 .omni_sessions.lock。
+/// 进程异常退出时由操作系统释放文件锁，不会遗留阻止后续写入的锁状态。
 fn acquire_cross_process_lease(root: &Path) -> Result<fs::File, String> {
     let lock_path = root.join(SESSION_LEASE_FILE);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .map_err(|err| format!("打开会话写锁失败 {}: {}", lock_path.display(), err))?;
     let deadline = Instant::now() + SESSION_LEASE_TIMEOUT;
     loop {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(file) => return Ok(file),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
                     return Err(format!("获取会话写锁超时: {}", lock_path.display()));
                 }
                 thread::sleep(Duration::from_millis(50));
             }
-            Err(err) => {
-                return Err(format!("创建会话写锁失败 {}: {}", lock_path.display(), err));
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(format!("获取会话写锁失败 {}: {}", lock_path.display(), err));
             }
         }
     }
@@ -305,8 +307,7 @@ fn write_session_messages(
         .map_err(|err| format!("写入会话临时文件失败 {}: {}", tmp.display(), err))?;
     fs::rename(&tmp, &target)
         .map_err(|err| format!("重命名会话文件失败 {}: {}", target.display(), err))?;
-    // 释放跨进程写锁（仅本进程持有，Mutex 已保证唯一进入者）。
-    let _ = fs::remove_file(root.join(SESSION_LEASE_FILE));
+    drop(_lease);
     // 首次落到该位置时，顺手清掉历史残留（旧扁平结构 / 项目改名前的旧桶），
     // 避免同一会话留下两份副本。仅在目标原本不存在时执行，快路径零扫描开销。
     if was_absent {
@@ -2210,6 +2211,37 @@ mod session_file_tests {
             .expect("读取应成功")
             .expect("应读到消息");
         assert_eq!(&loaded, msgs.as_array().unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_recovers_from_a_stale_lease_file() {
+        let root = temp_root();
+        let lock_path = root.join(SESSION_LEASE_FILE);
+        fs::write(&lock_path, []).expect("创建遗留锁文件");
+
+        write_session_messages(&root, TB, "stale-lock", &sample_messages())
+            .expect("旧版本遗留的空锁文件不应阻止写入");
+
+        assert!(lock_path.exists(), "持久锁文件不应在写入后删除");
+        let lease = acquire_cross_process_lease(&root).expect("写入结束后应自动释放文件锁");
+        drop(lease);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_session_write_releases_the_file_lock() {
+        let root = temp_root();
+        let blocked_tmp = root.join(TB).join("failed-write").join("session.jsonl.tmp");
+        fs::create_dir_all(&blocked_tmp).expect("创建冲突路径");
+
+        assert!(write_session_messages(&root, TB, "failed-write", &sample_messages()).is_err());
+        let lease = acquire_cross_process_lease(&root).expect("写入失败后也应自动释放文件锁");
+        drop(lease);
+
+        fs::remove_dir_all(&blocked_tmp).expect("清理冲突路径");
+        write_session_messages(&root, TB, "failed-write", &sample_messages())
+            .expect("清除冲突后应能重试写入");
         let _ = fs::remove_dir_all(&root);
     }
 

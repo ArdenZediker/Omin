@@ -16,10 +16,7 @@
   backdrop-filter: blur(18px) saturate(1.08);
   -webkit-backdrop-filter: blur(18px) saturate(1.08);
   border: 1px solid color-mix(in srgb, var(--omni-panel-border) 60%, transparent);
-  box-shadow:
-    0 6px 14px rgba(15, 23, 42, 0.06),
-    0 1px 3px rgba(15, 23, 42, 0.03),
-    inset 0 1px 0 color-mix(in srgb, var(--omni-panel-border) 40%, transparent);
+  box-shadow: none;
 }
 
 .compact-bar__actions {
@@ -992,9 +989,14 @@
   background: var(--omni-panel-bg);
   border-color: var(--omni-panel-border);
   color: var(--omni-app-text);
-  box-shadow: var(--omni-surface-shadow);
+  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+:root[data-omni-theme="dark"] .compact-bar {
+  background: color-mix(in srgb, var(--omni-app-bg) 72%, var(--omni-panel-bg));
+  border-color: color-mix(in srgb, var(--omni-app-muted) 18%, transparent);
 }
 
 :root[data-omni-theme] .compact-button,
@@ -1019,6 +1021,17 @@
   background: var(--omni-panel-bg);
   border-color: color-mix(in srgb, var(--omni-accent) 35%, var(--omni-panel-border));
   box-shadow: none;
+}
+
+:root[data-omni-theme="dark"] .compact-button,
+:root[data-omni-theme="dark"] .compact-button--quick-ask,
+:root[data-omni-theme="dark"] .compact-bar__actions--pet .compact-button--quick-ask {
+  background: var(--omni-app-surface-3);
+  border-color: color-mix(in srgb, var(--omni-app-muted) 13%, transparent);
+}
+
+:root[data-omni-theme="dark"] .compact-button--brand {
+  border-color: color-mix(in srgb, var(--omni-link) 34%, transparent);
 }
 
 :root[data-omni-theme] .compact-button--brand:hover {

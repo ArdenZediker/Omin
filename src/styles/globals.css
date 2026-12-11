@@ -487,6 +487,10 @@ body:has(.compact-menu-window),
   text-overflow: ellipsis;
 }
 
+.model-selector__trigger > span:not(.model-selector__status-dot) {
+  line-height: 1.5;
+}
+
 .model-selector__trigger {
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
@@ -1997,67 +2001,224 @@ body:has(.compact-menu-window),
 
 .markdown-body {
   color: var(--omni-message-text, rgba(255, 255, 255, 0.9));
-  line-height: 1.6;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 24px;
 }
 
 .markdown-body p {
-  margin: 0.4em 0;
+  margin: 16px 0;
 }
 
 .markdown-body code {
   background: var(--omni-message-code-bg, rgba(255, 255, 255, 0.1));
   color: var(--omni-message-code-text, rgba(255, 255, 255, 0.92));
-  padding: 0.15em 0.4em;
-  border-radius: 4px;
-  font-size: 0.85em;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 70%, transparent);
+  border-radius: 5px;
+  font-size: 0.875em;
   font-family: "JetBrains Mono", "Fira Code", monospace;
 }
 
 .markdown-body pre {
   background: var(--omni-message-pre-bg, rgba(0, 0, 0, 0.4));
-  padding: 0.8em;
-  border-radius: 8px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--omni-panel-border) 78%, transparent);
+  border-radius: 10px;
   overflow-x: auto;
-  margin: 0.5em 0;
+  margin: 16px 0;
+  line-height: 1.65;
 }
 
 .markdown-body pre code {
   background: none;
   color: var(--omni-message-pre-text, rgba(134, 239, 172, 0.9));
   padding: 0;
+  border: 0;
   font-size: 0.78rem;
 }
 
 .markdown-body ul,
 .markdown-body ol {
-  padding-left: 1.5em;
-  margin: 0.4em 0;
+  padding-left: 20px;
+  margin: 16px 0;
 }
 
 .markdown-body li {
-  margin: 0.2em 0;
-  margin-left: 0.75rem;
+  margin: 6px 0;
+  padding-left: 2px;
   color: var(--omni-message-text, rgba(255, 255, 255, 0.86));
+}
+
+.markdown-body li > p {
+  margin: 8px 0;
+}
+
+.markdown-body li > :first-child,
+.markdown-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body li > :last-child,
+.markdown-body blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 .markdown-body h1,
 .markdown-body h2,
 .markdown-body h3 {
-  margin: 0.6em 0 0.3em;
+  margin: 32px 0 16px;
   font-weight: 600;
   color: var(--omni-message-strong, rgba(255, 255, 255, 0.94));
+  line-height: 1.35;
 }
 
 .markdown-body h1 {
-  font-size: 1.2em;
+  font-size: 1.55em;
 }
 
 .markdown-body h2 {
-  font-size: 1.1em;
+  font-size: 1.3em;
 }
 
 .markdown-body h3 {
-  font-size: 1.05em;
+  font-size: 1.12em;
+}
+
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  margin: 20px 0 12px;
+  color: var(--omni-message-strong, rgba(255, 255, 255, 0.94));
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body > :is(ul, ol) > li > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :is(ul, ol) > li > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body :where(h1, h2, h3, h4, h5, h6) code {
+  color: inherit;
+  font: inherit;
+}
+
+.markdown-body :where(ul, ol) ol {
+  padding-left: 0;
+  list-style-position: inside;
+}
+
+.markdown-body :where(ul, ol) ol li > p {
+  display: inline;
+}
+
+.markdown-body a {
+  color: var(--omni-link, #58a6ff);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body a:hover {
+  text-decoration-color: currentColor;
+}
+
+.markdown-body blockquote {
+  margin: 16px 0;
+  padding: 2px 0 2px 14px;
+  color: color-mix(in srgb, var(--omni-message-text) 78%, var(--omni-message-muted));
+  border-left: 2px solid color-mix(in srgb, var(--omni-message-muted) 52%, transparent);
+}
+
+.markdown-body hr {
+  height: 1px;
+  margin: 30px 0;
+  border: 0;
+  background: color-mix(in srgb, var(--omni-panel-border) 80%, transparent);
+}
+
+.markdown-body__table-scroll {
+  max-width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.markdown-body__table-scroll:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--omni-primary) 72%, transparent);
+  outline-offset: 2px;
+}
+
+.markdown-body__table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.markdown-body__table-scroll th,
+.markdown-body__table-scroll td {
+  min-width: 96px;
+  padding: 9px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--omni-panel-border) 82%, transparent);
+  vertical-align: top;
+}
+
+.markdown-body__table-scroll th {
+  color: var(--omni-message-strong, rgba(255, 255, 255, 0.94));
+  font-weight: 600;
+  background: color-mix(in srgb, var(--omni-panel-bg) 74%, transparent);
+}
+
+.markdown-body__table-scroll tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--omni-panel-bg) 38%, transparent);
+}
+
+.markdown-body input[type="checkbox"] {
+  margin: 0 7px 0 0;
+  accent-color: var(--omni-primary);
+}
+
+@media (max-width: 640px) {
+  .markdown-body h1 {
+    font-size: 1.4em;
+  }
+
+  .markdown-body h2 {
+    font-size: 1.2em;
+  }
+
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3 {
+    margin-top: 24px;
+  }
+}
+
+.message-response[data-streaming="true"] > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--omni-message-text) 72%, transparent);
+  animation: blink 1s steps(2, start) infinite;
 }
 
 .markdown-body strong {
@@ -2065,11 +2226,11 @@ body:has(.compact-menu-window),
   font-weight: 700;
 }
 
-:root[data-omni-theme="dark"] .message-action-button {
+:root[data-omni-theme="dark"] .message-action-button:not([aria-pressed="true"]) {
   color: rgba(255, 255, 255, 0.42);
 }
 
-:root[data-omni-theme="dark"] .message-action-button:hover {
+:root[data-omni-theme="dark"] .message-action-button:not([aria-pressed="true"]):hover {
   background: rgba(255, 255, 255, 0.1);
   color: rgba(255, 255, 255, 0.76);
 }

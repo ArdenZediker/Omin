@@ -958,6 +958,7 @@ fn run_export(
     )?;
     let spec = parse_spec(spec_json)?;
     let entries = builder(&spec)?;
+    crate::workspace_changes::capture_filemod_target(&target, workspace_path);
     let size = write_zip(&target, entries, overwrite.unwrap_or(false))?;
     Ok(ExportOutcome {
         path: target.to_string_lossy().into_owned(),
@@ -1174,6 +1175,7 @@ pub(crate) async fn write_text_file(
     } else {
         None
     };
+    crate::workspace_changes::capture_filemod_target(&p, ws.as_deref());
     std::fs::write(&p, content.as_bytes()).map_err(|e| format!("写入文件失败: {e}"))?;
     let size = std::fs::metadata(&p)
         .map_err(|e| format!("读取文件元数据失败: {e}"))?

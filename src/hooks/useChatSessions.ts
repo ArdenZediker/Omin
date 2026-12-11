@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "../adapters/types";
 import type { CompactionTrace } from "../chat/compactionTrace";
 import { requestConfirmation } from "../chat/confirmationGate";
+import { removeSessionPermissionMode } from "../chat/permissionMode";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import {
   getInitialProjectMemories,
@@ -717,7 +718,8 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         updatedAt: now,
       };
 
-      const nextSessions = sessions.map((session) => (session.id === sessionId ? updated : session));
+      const nextSessions = sessions.slice();
+      nextSessions[sessions.indexOf(current)] = updated;
 
       // 在 setChatSessions 的 functional updater 内读取真实最新状态并同步更新 ref，
       // 保证同一 React 批次内多次调用 updateChatSessionMessages 时，后续调用能读到
@@ -747,7 +749,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     [chatSessions]
   );
 
-  const createCustomProjectProfile = useCallback((input?: string | ProjectDraft) => {
+  const createCustomProjectProfile = useCallback((input?: string | ProjectDraft, options?: { activate?: boolean }) => {
     const nextInput: ProjectDraft =
       typeof input === "string"
         ? { title: input.trim() || "自定义助手" }
@@ -756,11 +758,13 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     const nextProject = createCustomProject(nextInput);
 
     setProjects((current) => [...current, nextProject]);
-    activeProjectIdRef.current = nextProject.id;
-    activeChatIdRef.current = null;
-    setActiveProjectId(nextProject.id);
-    setActiveChatId(null);
-    setMessages([]);
+    if (options?.activate !== false) {
+      activeProjectIdRef.current = nextProject.id;
+      activeChatIdRef.current = null;
+      setActiveProjectId(nextProject.id);
+      setActiveChatId(null);
+      setMessages([]);
+    }
     return nextProject;
   }, []);
 
@@ -963,6 +967,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       }
       // 本窗口不再拥有它：follower 的窄写必须就此停手，否则会把已删会话写回数据库。
       ownedSessionIdsRef.current.delete(sessionId);
+      removeSessionPermissionMode(sessionId);
       if (sessionId === activeChatId) {
         activeChatIdRef.current = null;
         setActiveChatId(null);
@@ -1018,6 +1023,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     setChatSessions(nextSessions);
     if (nextSummaries.length !== sessionSummaries.length) setSessionSummaries(nextSummaries);
     for (const id of ids) ownedSessionIdsRef.current.delete(id);
+    for (const id of ids) removeSessionPermissionMode(id);
     if (activeChatId && ids.has(activeChatId)) {
       activeChatIdRef.current = null;
       setActiveChatId(null);

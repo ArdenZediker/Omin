@@ -174,6 +174,48 @@
   opacity: 0.52;
 }
 
+.omni-select__actions {
+  display: grid;
+  gap: 2px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--omni-panel-border) 82%, transparent);
+}
+
+.omni-select__action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--omni-app-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.omni-select__action svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--omni-app-muted);
+}
+
+.omni-select__action:hover,
+.omni-select__action--active {
+  background: color-mix(in srgb, var(--omni-accent, #64748b) 10%, transparent);
+}
+
+.omni-select__action:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .omni-select--compact .omni-select__trigger {
   min-height: 34px;
   border-radius: var(--omni-control-radius);
@@ -623,6 +665,177 @@
 .omni-dialog--create-expert {
   width: min(760px, calc(100vw - 32px));
   max-height: min(860px, calc(100vh - 32px));
+}
+
+.omni-dialog--create-project {
+  --create-project-inset: clamp(16px, 5vw, 24px);
+  width: min(490px, calc(100vw - 32px));
+  height: min(245px, calc(100vh - 40px));
+  border-radius: 26px;
+}
+
+.omni-dialog--create-project .omni-dialog__header {
+  padding: 18px var(--create-project-inset) 0;
+  border-bottom: 0;
+}
+
+.omni-dialog--create-project .omni-dialog__header h2 {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.omni-dialog--create-project .omni-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px var(--create-project-inset) 6px;
+  gap: 11px;
+}
+
+.omni-dialog--create-project .create-project-dialog__name-field input {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--omni-accent) 5%, var(--omni-input-bg));
+  font-size: 16px;
+}
+
+.omni-dialog--create-project .create-project-dialog__name-field input:focus {
+  border-color: color-mix(in srgb, var(--omni-app-muted) 60%, var(--omni-panel-border));
+  box-shadow: none;
+}
+
+.omni-dialog--create-project .create-project-dialog__name-field input:disabled {
+  opacity: 1;
+}
+
+.create-project-dialog__description {
+  margin: 0;
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.create-project-dialog__folder-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--omni-app-text) 68%, var(--omni-app-muted));
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.create-project-dialog__folder-link:hover:not(:disabled) {
+  color: var(--omni-app-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.create-project-dialog__folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: 10px;
+  background: var(--omni-soft-bg);
+  color: var(--omni-app-muted);
+  font-size: 12px;
+}
+
+.create-project-dialog__folder svg,
+.create-project-dialog__folder-link svg {
+  flex: 0 0 auto;
+}
+
+.create-project-dialog__folder-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.create-project-dialog__unlink,
+.create-project-dialog__advanced-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--omni-app-muted);
+  cursor: pointer;
+}
+
+.create-project-dialog__advanced[hidden] {
+  display: none;
+}
+
+.create-project-dialog__unlink {
+  width: 26px;
+  height: 26px;
+}
+
+.create-project-dialog__advanced-toggle {
+  gap: 4px;
+  margin-right: auto;
+  min-height: 32px;
+  padding: 0 5px;
+  font-size: 12px;
+}
+
+.create-project-dialog__advanced-toggle svg {
+  transition: transform 160ms ease;
+}
+
+.create-project-dialog__advanced-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.create-project-dialog__advanced-toggle:hover:not(:disabled),
+.create-project-dialog__unlink:hover:not(:disabled) {
+  background: var(--omni-soft-bg);
+  color: var(--omni-app-text);
+}
+
+.omni-dialog--create-project :is(
+  .create-project-dialog__folder-link,
+  .create-project-dialog__unlink,
+  .create-project-dialog__advanced-toggle
+):focus-visible {
+  outline: 2px solid var(--omni-focus-ring);
+  outline-offset: 2px;
+}
+
+.create-project-dialog__warning {
+  margin: 0;
+  color: var(--omni-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.omni-dialog--create-project .omni-dialog__footer {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px var(--create-project-inset) 17px;
+  border-top: 0;
+}
+
+:root[data-omni-theme] .omni-dialog--create-project .omni-dialog__button,
+.omni-dialog--create-project .omni-dialog__button {
+  min-width: 64px;
+  min-height: 31px;
+  border-radius: 8px;
+  font-size: 13px;
 }
 
 .omni-dialog__subtitle {
@@ -1161,6 +1374,18 @@ button.omni-dialog__plugin-chip:hover {
 :root[data-omni-theme] .omni-dialog__button--primary:hover:not(:disabled) {
   background: var(--omni-accent-strong);
   border-color: var(--omni-accent-strong);
+}
+
+.omni-dialog--create-project .omni-dialog__button--secondary {
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-text);
+}
+
+.omni-dialog--create-project .omni-dialog__button--primary:disabled {
+  background: color-mix(in srgb, var(--omni-app-muted) 38%, var(--omni-panel-bg));
+  border-color: transparent;
+  color: var(--omni-app-text);
+  opacity: 0.72;
 }
 
 :root[data-omni-theme] .omni-confirm-dialog__button--danger {

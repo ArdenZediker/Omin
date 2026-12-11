@@ -188,6 +188,7 @@ pub(crate) async fn write_file_tool(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
         }
+        crate::workspace_changes::capture_filemod_target(&target, ws.as_deref());
         snapshot_baseline(&target);
         std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入文件失败: {e}"))?;
         let diff = diff_if_reasonable(&old_content, &content, &target);
@@ -259,6 +260,7 @@ pub(crate) async fn edit_file_tool(
         } else {
             old_content.replacen(&find, &replace, 1)
         };
+        crate::workspace_changes::capture_filemod_target(&target, ws.as_deref());
         snapshot_baseline(&target);
         std::fs::write(&target, new_content.as_bytes()).map_err(|e| format!("写入文件失败: {e}"))?;
         let diff = diff_if_reasonable(&old_content, &new_content, &target);

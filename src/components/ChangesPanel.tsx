@@ -1,11 +1,3 @@
-// 右侧「变更」侧边栏 — 非 git 实现（对齐 WorkBuddy「Changes」视图）
-//
-// 数据来自消息内「查看所有变更」按钮：ChatMessage 汇总该条消息里所有
-// 「产出/修改文件」的工具步骤（export_* / write_text_file / git_commit …），
-// 经 onOpenChangesPanel 传上来的 ChangeEntry[]。完全不依赖目录是否为 git 仓库，
-// 也不受嵌套 git 仓库影响——展示的是「本次任务 agent 实际改动的文件」。
-//
-// 交互：文件列表 → 点击某行 → 进入该文件的 diff 详情页（顶部返回 + 文件名 + 统计 + 关闭）。
 import { useState } from "react";
 import { ArrowLeft, FileCode2, Undo2, X } from "lucide-react";
 import type { ChangeEntry } from "../chat/toolActionMap";
@@ -15,7 +7,6 @@ import type { FileDiff } from "../chat/fileDiff";
 const REVERTIBLE_TOOLS = new Set(["write_file", "edit_file"]);
 
 interface ChangesPanelProps {
-  /** 由消息「查看所有变更」传上来的本次任务文件改动清单（非 git） */
   changes: ChangeEntry[];
   /** 嵌入其他面板时由父级控制显示关闭按钮 */
   onClose?: () => void;
@@ -80,7 +71,9 @@ function FileListView({
       <ul className="changes-panel__files">
         {changes.map((entry, idx) => {
           const filename = entry.path ? fileNameOf(entry.path) : entry.title;
-          const hasDiff = Boolean(entry.diff && entry.diff.diffContent?.trim());
+          const additions = entry.additions ?? entry.diff?.insertions;
+          const deletions = entry.deletions ?? entry.diff?.deletions;
+          const hasStats = additions !== undefined && deletions !== undefined && additions >= 0 && deletions >= 0;
           return (
             <li key={`${entry.name}::${entry.path ?? entry.title}::${idx}`}>
               <button
@@ -89,11 +82,18 @@ function FileListView({
                 onClick={() => onSelect(idx)}
                 title={entry.path ?? entry.title}
               >
-                <span className="changes-panel__file-name">{filename}</span>
-                {hasDiff ? (
+                <span className="changes-panel__file-name">
+                  {entry.workspaceStatus ? (
+                    <span className={`changes-panel__status changes-panel__status--${entry.workspaceStatus}`}>
+                      {entry.workspaceStatus === "added" ? "A" : entry.workspaceStatus === "deleted" ? "D" : entry.workspaceStatus === "typeChanged" ? "T" : "M"}
+                    </span>
+                  ) : null}
+                  <span className="changes-panel__file-name-text">{filename}</span>
+                </span>
+                {hasStats ? (
                   <span className="changes-panel__file-stats">
-                    <span className="changes-panel__file-stats-add">+{entry.diff!.insertions}</span>
-                    <span className="changes-panel__file-stats-del">−{entry.diff!.deletions}</span>
+                    <span className="changes-panel__file-stats-add">+{additions}</span>
+                    <span className="changes-panel__file-stats-del">−{deletions}</span>
                   </span>
                 ) : null}
               </button>
@@ -118,6 +118,9 @@ function DiffDetailView({
 }) {
   const filename = entry.path ? fileNameOf(entry.path) : entry.title;
   const hasDiff = Boolean(entry.diff && entry.diff.diffContent?.trim());
+  const additions = entry.additions ?? entry.diff?.insertions;
+  const deletions = entry.deletions ?? entry.diff?.deletions;
+  const hasStats = additions !== undefined && deletions !== undefined && additions >= 0 && deletions >= 0;
   const revertible = Boolean(onRevert && entry.path && REVERTIBLE_TOOLS.has(entry.name));
   const [revertState, setRevertState] = useState<"idle" | "busy" | "done" | "failed">("idle");
 
@@ -143,12 +146,15 @@ function DiffDetailView({
         <span className="changes-panel__diff-title" title={entry.path ?? entry.title}>
           {filename}
         </span>
-        {hasDiff ? (
+        {hasStats ? (
           <span className="changes-panel__diff-stats">
-            <span className="changes-panel__diff-stats-add">+{entry.diff!.insertions}</span>
-            <span className="changes-panel__diff-stats-del">−{entry.diff!.deletions}</span>
+            <span className="changes-panel__diff-stats-add">+{additions}</span>
+            <span className="changes-panel__diff-stats-del">−{deletions}</span>
           </span>
         ) : null}
+        {entry.workspaceStatus ? <span className={`changes-panel__status changes-panel__status--${entry.workspaceStatus}`}>
+          {entry.workspaceStatus === "added" ? "新增" : entry.workspaceStatus === "deleted" ? "删除" : entry.workspaceStatus === "typeChanged" ? "类型" : "修改"}
+        </span> : null}
         {revertible && revertState !== "done" ? (
           <button
             type="button"
@@ -177,6 +183,10 @@ function DiffDetailView({
       <div className="changes-panel__diff-body">
         {hasDiff ? (
           <DiffTable diff={entry.diff!} />
+        ) : entry.unavailableReason ? (
+          <div className="changes-panel__empty-diff">
+            {entry.resultPreview}
+          </div>
         ) : (
           <div className="changes-panel__empty-diff">该文件无 diff 预览</div>
         )}
@@ -254,7 +264,7 @@ function parseUnifiedDiff(content: string): Hunk[] {
       continue;
     }
 
-    if (line.startsWith("---") || line.startsWith("+++")) {
+    if (!current && (line.startsWith("---") || line.startsWith("+++"))) {
       // 文件头 meta 行：跳过，已在标题处显示
       continue;
     }

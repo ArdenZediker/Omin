@@ -1,6 +1,99 @@
 use crate::workspace_files;
 
 #[tauri::command]
+pub(crate) async fn create_project_workspace(
+    app: tauri::AppHandle,
+    title: String,
+    root_path: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = match root_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => std::path::PathBuf::from(value),
+            None => crate::storage_paths::resolve_data_root(&app)?.join("spaces"),
+        };
+        std::fs::create_dir_all(&root)
+            .map_err(|error| format!("无法创建空间存储目录 {}：{error}", root.display()))?;
+
+        let mut folder_name: String = title
+            .trim()
+            .chars()
+            .map(|character| {
+                if character.is_control()
+                    || ['<', '>', ':', '"', '/', '\\', '|', '?', '*'].contains(&character)
+                {
+                    '-'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        folder_name = folder_name
+            .trim()
+            .trim_end_matches(|character| character == '.' || character == ' ')
+            .to_string();
+        if folder_name.is_empty() {
+            folder_name = "新空间".to_string();
+        }
+        let device_name = folder_name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if matches!(
+            device_name.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            folder_name.insert(0, '_');
+        }
+
+        for suffix in 1..=10_000 {
+            let candidate_name = if suffix == 1 {
+                folder_name.clone()
+            } else {
+                format!("{folder_name}-{suffix}")
+            };
+            let candidate = root.join(candidate_name);
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => return Ok(candidate.to_string_lossy().into_owned()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!("无法创建空间目录 {}：{error}", candidate.display()))
+                }
+            }
+        }
+
+        Err("无法生成唯一的空间目录名称，请更换空间名称".to_string())
+    })
+    .await
+    .map_err(|error| format!("创建空间目录失败：{error}"))?
+}
+
+#[tauri::command]
 pub(crate) async fn list_workspace_open_apps(
 ) -> Result<Vec<crate::workspace_launcher::WorkspaceOpenApp>, String> {
     tauri::async_runtime::spawn_blocking(crate::workspace_launcher::list_workspace_open_apps)

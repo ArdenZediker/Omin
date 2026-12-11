@@ -44,6 +44,7 @@ mod storage_paths;
 mod tool_output_spill;
 mod webtools;
 mod workbuddy_expert_import;
+mod workspace_changes;
 mod workspace_files;
 mod workspace_launcher;
 
@@ -63,6 +64,7 @@ use shell_session::*;
 use shellcmd::*;
 use skillhub::*;
 use webtools::*;
+use workspace_changes::*;
 
 // 需要被其它模块以 `crate::X` 引用的条目，改为显式重导出（显式重导出不会牵扯宏命名空间）。
 pub(crate) use knowledge_embedding_config::{
@@ -607,6 +609,7 @@ pub fn run() {
             open_data_dir,
             open_path,
             list_workspace_open_apps,
+            create_project_workspace,
             workspace_open_app_icon,
             open_workspace_with,
             reveal_item_in_dir,
@@ -632,6 +635,9 @@ pub fn run() {
             git_info,
             git_status_files,
             git_diff_file,
+            begin_workspace_changes,
+            finish_workspace_changes,
+            discard_workspace_changes,
             git_commit,
             git_pr,
             export_docx,
@@ -708,6 +714,10 @@ pub fn run() {
                 .build()?;
 
             if let Some(tray_icon) = app.default_window_icon().cloned() {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let _ = main_window.set_icon(tray_icon.clone());
+                }
+
                 TrayIconBuilder::with_id("main")
                     .icon(tray_icon)
                     .tooltip("Omni 助手")

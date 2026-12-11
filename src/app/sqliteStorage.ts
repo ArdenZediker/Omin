@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { reportStorageFailure, resolveNotification } from "./notificationStore";
 
 export type StorageWriteFailure = { key: string; message: string; failedAt: number };
 type PendingStorageWrite = { generation: number; execute: () => Promise<unknown> };
@@ -30,11 +31,13 @@ function enqueueStorageWrite(key: string, pending: PendingStorageWrite): Promise
       if (pendingWrites.get(key)?.generation === pending.generation) {
         pendingWrites.delete(key);
         failures.delete(key);
+        resolveNotification(`storage:${key}`);
         publishFailures();
       }
     } catch (error) {
       if (pendingWrites.get(key)?.generation === pending.generation) {
         failures.set(key, { key, message: error instanceof Error ? error.message : String(error), failedAt: Date.now() });
+        reportStorageFailure(key, failures.get(key)!.message);
         publishFailures();
       }
       throw error;
@@ -50,8 +53,8 @@ export async function flushStorageWrites() {
   await Promise.all([...writeTails.values()]);
 }
 
-export async function retryFailedStorageWrites() {
-  const retries = [...pendingWrites.entries()].filter(([key]) => failures.has(key)).map(([key, pending]) => enqueueStorageWrite(key, pending));
+export async function retryFailedStorageWrites(onlyKey?: string) {
+  const retries = [...pendingWrites.entries()].filter(([key]) => failures.has(key) && (!onlyKey || key === onlyKey)).map(([key, pending]) => enqueueStorageWrite(key, pending));
   await Promise.allSettled(retries);
   return failureSnapshot;
 }
