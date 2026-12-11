@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
   const host = loadEnv(mode, process.cwd(), "").TAURI_DEV_HOST;
 
   return {
-    plugins: [react(), tailwindcss(), fileViewerRenderers({ copyAssets: { mode: "dev" } })],
+    plugins: [react(), tailwindcss(), fileViewerRenderers({ copyAssets: false, scan: false })],
     build: {
       rollupOptions: {
         output: {
