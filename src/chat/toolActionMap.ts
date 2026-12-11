@@ -50,6 +50,13 @@ export interface ChangeEntry {
   isError?: boolean;
   /** 该文件改动对应的 before/after diff（仅文本写入类工具、且非超大文件时填充） */
   diff?: FileDiff;
+  /** 本轮工作区快照审阅条目对应的变更类型。 */
+  workspaceStatus?: string;
+  /** diff 不可用时的原因。 */
+  unavailableReason?: string;
+  /** 工作区快照记录的行数，二进制为 -1。 */
+  additions?: number;
+  deletions?: number;
 }
 
 export interface ToolActionMeta {

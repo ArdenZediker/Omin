@@ -44,8 +44,10 @@ export type ConfirmationRequest = {
   warning: string;
   /** 确认按钮文案，默认「确认执行」 */
   confirmLabel?: string;
-  /** One-shot approvals never use either kind of confirmation bypass. */
+  /** 强制 HITL 的审批请求；完全权限下仍保留交互确认。 */
   forcePrompt?: boolean;
+  /** 显式申请额外权限；完全权限下按 approval=never 自动拒绝。 */
+  requiresApproval?: boolean;
   plan?: string;
 };
 
@@ -129,11 +131,23 @@ function grantKey(request: ConfirmationRequest, scope: ConfirmationScope): strin
 }
 
 export function requestConfirmation(request: ConfirmationRequest, scope?: ConfirmationScope): Promise<boolean> {
-  if (scope?.signal?.aborted || scope?.unattended) return Promise.resolve(false);
   const canBypass = Boolean(scope?.sessionId && canGrantSessionPermission(request));
   const canGrantForSession = canBypass && Boolean(scope?.workspacePath && request.targets.length);
-  if (scope?.sessionId && canBypass && (isFullAccess(scope.sessionId) ||
-    (canGrantForSession && isSessionGranted(grantKey(request, scope), scope.sessionId)))) {
+  const unattendedBypass = Boolean(
+    scope?.sessionId &&
+    isFullAccess(scope.sessionId) &&
+    !request.forcePrompt &&
+    !request.requiresApproval &&
+    !request.source.startsWith("ui:"),
+  );
+  if (scope?.signal?.aborted || (scope?.unattended && !unattendedBypass)) return Promise.resolve(false);
+  if (scope?.sessionId && isFullAccess(scope.sessionId) &&
+    !request.forcePrompt && !request.source.startsWith("ui:")) {
+    if (request.requiresApproval) return Promise.resolve(false);
+    return Promise.resolve(true);
+  }
+  if (scope?.sessionId && canBypass && canGrantForSession &&
+    isSessionGranted(grantKey(request, scope), scope.sessionId)) {
     return Promise.resolve(true);
   }
   if (pending) return Promise.resolve(false);

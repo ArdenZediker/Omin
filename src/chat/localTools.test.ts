@@ -8,6 +8,7 @@ import { pluginRegistry } from "../plugins/registry";
 import { expertTeamRegistry } from "../plugins/expertTeams";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
+import { setPermissionMode } from "./permissionMode";
 
 const mockedInvoke = vi.hoisted(() => vi.fn());
 
@@ -1403,6 +1404,29 @@ describe("/write_file /edit_file（文件修改工具）", () => {
     expect(exported?.ok).toBe(false);
     expect(exported?.error).toContain("read-only");
     expect(mockedInvoke).not.toHaveBeenCalled();
+  });
+
+  it("会话权限覆盖新会话默认值并阻止文件写入", async () => {
+    localStorage.setItem("omni_basic_settings", JSON.stringify({
+      sandboxMode: "workspace-write",
+      defaultPermissionMode: "workspace-write",
+    }));
+    const sessionId = "permission-mode-local-tool-test";
+    setPermissionMode("read-only", sessionId);
+    const runtime = createRuntime({
+      activeChatId: sessionId,
+      activeProject: createProject({ workspacePath: "D:/ws" }),
+    });
+
+    const write = await executeLocalTool(runtime, {
+      command: "/write_file",
+      args: JSON.stringify({ path: "src/app.ts", content: "const value = 1;\n" }),
+    });
+
+    expect(write?.ok).toBe(false);
+    expect(write?.error).toContain("read-only");
+    expect(mockedInvoke).not.toHaveBeenCalled();
+    setPermissionMode("workspace-write", sessionId);
   });
 
   it("workspace-write 写工作区外时直接拒绝，不弹普通越界确认", async () => {

@@ -83,6 +83,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "List Files",
     description: "List workspace files/directories by glob (gitignore-aware).",
     concurrencySafe: true,
+    timeoutMs: 30_000,
     promptContribution:
       "Call /list_files with a glob to list matching files/directories. " +
       "Supports glob wildcards like **/*.ts and src/**/test_*.rs (leave empty or pass \"*\" to list everything). " +
@@ -100,6 +101,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Read File",
     description: "Read file contents with optional windowing (maxChars/offsetChars/limitChars).",
     concurrencySafe: true,
+    timeoutMs: 30_000,
     promptContribution:
       "Call /read_file <path> [maxChars=N] [offset=N] [limit=N] to read file contents. " +
       "Output lines are prefixed as \"N | text\"; N matches /search_files line_number, so you can cite exact lines. " +
@@ -136,6 +138,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Search Files",
     description: "Search file contents across the workspace with regex (ripgrep-powered, gitignore-aware).",
     concurrencySafe: true,
+    timeoutMs: 60_000,
     promptContribution:
       "Call /search_files to find code/text by pattern. " +
       "pattern is a regex; set literal=true to match a plain string; ignoreCase=true for case-insensitive. " +
@@ -191,6 +194,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Use Skill",
     description: "Load the full instructions (body) of an installed skill by id or slash command.",
     concurrencySafe: true,
+    timeoutMs: 30_000,
     promptContribution:
       "Call /use_skill to load a skill's full instructions before doing a task that skill covers. " +
       "The system prompt only lists each enabled skill's name, purpose and slash command — the body is NOT loaded up front. " +
@@ -424,18 +428,25 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     id: "web_search",
     command: "/web_search",
     title: "Web Search",
-    description: "Search the web via DuckDuckGo; returns titles, links, and snippets",
+    description: "Search the web across available providers; returns titles, links, and snippets",
     concurrencySafe: true,
+    timeoutMs: 60_000,
     promptContribution:
-      "Call /web_search to fetch real-time information from the web; proactively use it when the user asks about news, prices, versions, match results, or other time-sensitive topics. " +
-      "If an enabled skill already covers the request (a dedicated weather / news / data skill, etc.), follow that skill's own method instead.",
+      "Call /web_search for current information. For research questions, put all independent focused queries in one `queries` array (up to 10); do not issue one search call per query. " +
+      "Synthesize the returned titles and snippets first, cite their URLs, and call /web_fetch only for up to 3 distinct sources when essential details are missing from the snippets. Do not fetch every search result. If several pages are essential, request their fetches in the same tool-call batch. " +
+      "If an enabled skill already covers the request, follow that skill's method instead.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Search query (Chinese or English supported)" },
-        limit: { type: "number", description: "Number of results (1-15, default 8)" },
+        query: { type: "string", description: "One search query (Chinese or English supported)" },
+        queries: {
+          type: "array",
+          description: "Focused queries searched concurrently in one call (maximum 10)",
+          items: { type: "string", description: "A focused search query" },
+        },
+        limit: { type: "number", description: "Maximum results per query; combined results are capped at 10 (default 8)" },
       },
-      required: ["query"],
+      required: [],
     },
   },
   {
@@ -444,8 +455,9 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Web Fetch",
     description: "Fetch the main text of a URL (converted to plain text) with a list of key links",
     concurrencySafe: true,
+    timeoutMs: 60_000,
     promptContribution:
-      "Call /web_fetch to retrieve page content; after getting links from /web_search or from the user, use it to read the page for further analysis.",
+      "Call /web_fetch only when a specific page contains essential details that are missing from search snippets. Fetch no more than 3 distinct sources per research request; do not open every URL returned by /web_search. If several pages are needed, request their fetches in the same tool-call batch.",
     parameters: {
       type: "object",
       properties: {
@@ -788,7 +800,8 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     command: "/bash",
     title: "运行 Shell 命令",
     description:
-      "执行 shell 命令，或显式管理后台 shell 任务。完全访问模式使用持久 PTY；只读和工作区写入模式使用系统文件沙箱的一次性执行。只读命令自动执行，修改类命令需用户确认，危险命令会被拦截。后台任务只可在用户批准后启动。",
+      "执行 shell 命令，或显式管理后台 shell 任务。完全权限模式使用持久 PTY 并跳过普通命令确认；只读和工作区写入模式使用系统文件沙箱的一次性执行。危险命令会被硬性拦截。",
+    timeoutMs: 300_000,
     promptContribution:
       "Call /bash to run a shell command on the user's local machine. " +
       "FILE SANDBOX: the session has a standing file policy: read-only, workspace-write, or danger-full-access. " +
@@ -796,14 +809,15 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "read-only rejects all file creation or modification; workspace-write permits only the current workspace " +
       "(plus the sandbox's private temp directory for shell commands). Shell commands in confined modes execute in the OS sandbox; a blocked write is returned as " +
       "`[sandbox: file access denied under <mode> mode]`. Do not bypass a denial with another write method. " +
-      "If and only if the exact command genuinely needs wider access, retry once with `sandbox_permissions` " +
-      "(workspace-write | danger-full-access) and a one-sentence `justification`; the requested mode must be wider than the standing mode, and escalation is user-approved. " +
+      "If a confined mode denies this exact command, retry once with `sandbox_permissions` (the narrowest wider mode) " +
+      "and a one-sentence `justification`; the requested mode must be wider than the standing mode, and escalation is user-approved. " +
+      "In danger-full-access, local commands and file operations run without ordinary permission prompts; hard-blocked commands and protected paths remain unavailable. " +
       "PERSISTENT SESSION: in danger-full-access, commands run in a persistent bash session scoped to this conversation — " +
       "cwd, exported env vars and functions persist across calls (e.g. `cd src` once, later calls stay there; " +
       "export once, later calls see it). Pass reset=true to wipe state and start a fresh session. " +
       "On timeout the session survives and partial output is returned — long tasks can end with \" &\" to background, " +
       "then poll later with `jobs` / `wait`. " +
-      "BACKGROUND JOB: for long builds/tests, prefer `background=true` after user approval. It returns a job id and does not wait for completion. " +
+      "BACKGROUND JOB: for long builds/tests, prefer `background=true` when the user wants asynchronous execution. It returns a job id and does not wait for completion. " +
       "Use `job=output` to read incremental output, `job=list` to list jobs, and `job=stop` to stop a job; these control calls do not restart or rerun a command. " +
       "Background jobs are process-local: they are not resumed after Omni exits/restarts. Stopping kills the direct shell process only; descendants and external effects still need verification. " +
       "Do not use background jobs to bypass approval, the file sandbox, or output limits. " +

@@ -376,30 +376,27 @@ export default function BasicSettingsSection({
     }
   };
 
-  const updateSandboxMode = async (value: BasicSettings["sandboxMode"]) => {
+  const updateDefaultPermissionMode = async (value: BasicSettings["defaultPermissionMode"]) => {
     if (
       value === "danger-full-access" &&
-      basicSettings.sandboxMode !== "danger-full-access"
+      basicSettings.defaultPermissionMode !== "danger-full-access"
     ) {
       const approved = await requestConfirmation({
         source: "sandbox_settings",
-        title: "启用完全文件访问？",
+        title: "确认启用完全权限？",
         summary:
-          "完全访问会关闭命令与文件工具的 OS 级写入边界，模型可以直接修改工作区外的文件。",
+          "开启后，新会话的智能体将减少确认步骤，并可以直接执行更多操作，包括敏感操作、文件修改或外部命令。",
         riskLevel: "destructive",
-        details: [
-          { label: "当前模式", value: basicSettings.sandboxMode },
-          { label: "目标模式", value },
-        ],
-        targets: ["本机文件系统"],
-        warning:
-          "危险命令黑名单、受保护目录检查和逐次确认门仍会生效，但不再有文件系统写入边界。仅在信任当前任务时启用。",
-        confirmLabel: "启用完全访问",
+        details: [],
+        targets: [],
+        warning: "仅建议在你信任这些任务时使用。",
+        confirmLabel: "启用完全权限",
       });
       if (!approved) return;
     }
     onUpdateBasicSettings({
       sandboxMode: value,
+      defaultPermissionMode: value,
       sandboxEnabled: value !== "danger-full-access",
     });
   };
@@ -533,6 +530,18 @@ export default function BasicSettingsSection({
 
       <section className="omni-settings-group" aria-labelledby="basic-shortcuts-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-shortcuts-heading" className="omni-settings-title">快捷键</h3></div>
+        <Field label="生成中按 Enter">
+          <OmniSelect
+            value={basicSettings.busyEnterBehavior}
+            onChange={(value) => onUpdateBasicSettings({ busyEnterBehavior: value === "steer" ? "steer" : "followup" })}
+            ariaLabel="生成中按 Enter"
+            options={[
+              { value: "followup", label: "排队发送" },
+              { value: "steer", label: "插话发送" },
+            ]}
+          />
+          <p className="omni-settings-muted text-xs">Ctrl/Cmd+Enter 执行另一种发送方式。</p>
+        </Field>
         <Field label="打开主界面">
           <button
             type="button"
@@ -710,34 +719,35 @@ export default function BasicSettingsSection({
           </p>
         )}
         <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
-          <label className="omni-settings-label pt-2 text-right text-sm">文件权限（沙箱）</label>
+          <label className="omni-settings-label pt-2 text-right text-sm">权限</label>
           <div className="flex flex-col gap-1.5">
             <OmniSelect
-              value={basicSettings.sandboxMode}
-              ariaLabel="文件权限模式"
+              value={basicSettings.defaultPermissionMode}
+              ariaLabel="新会话默认权限模式"
               onChange={(value) => {
-                void updateSandboxMode(value as BasicSettings["sandboxMode"]);
+                void updateDefaultPermissionMode(value as BasicSettings["defaultPermissionMode"]);
               }}
               options={[
                 {
                   value: "read-only",
-                  label: "只读",
+                  label: "仅可查看",
                   description: "命令不能修改文件，适合检索、查看和运行只读工具",
                   disabled: !HAS_OS_FILE_SANDBOX,
                 },
                 {
                   value: "workspace-write",
-                  label: "工作区写入",
-                  description: "只能写当前工作区和隔离临时目录，工作区外写入会被系统拒绝",
+                  label: "工作区内修改",
+                  description: "可修改当前工作区，工作区外写入会被系统限制",
                   disabled: !HAS_OS_FILE_SANDBOX,
                 },
                 {
                   value: "danger-full-access",
-                  label: "完全访问",
-                  description: "不启用文件写入边界；现有确认门和禁区拦截仍会生效",
+                  label: "完全权限",
+                  description: "智能体可直接执行更多操作，且不受工作区边界限制",
                 },
               ]}
             />
+            <p className="omni-settings-muted text-xs">选择新会话的默认权限模式；已打开的会话可在输入框旁单独调整。</p>
             <p className="omni-settings-muted text-xs">
               {IS_WINDOWS
                 ? "只读和工作区写入使用 Windows WRITE_RESTRICTED Token、能力 SID、目录 ACL 与 Low Integrity。受限模式会关闭持久 PTY，改为一次性执行；沙箱不可用时拒绝执行。"
@@ -775,25 +785,6 @@ export default function BasicSettingsSection({
               ...modelRegistry.getAvailableModels().map((m) => ({ value: m.id, label: m.name })),
             ]}
           />
-        </Field>
-        <Field label="专家委派">
-          <div className="flex flex-col gap-1.5">
-            <label className="omni-settings-title flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={basicSettings.allowAnyExpertDelegation === true}
-                onChange={(e) => onUpdateBasicSettings({ allowAnyExpertDelegation: e.target.checked })}
-                className="omni-model-code h-4 w-4 rounded"
-              />
-              允许模型指派任意已启用专家
-            </label>
-            <p className="omni-settings-muted text-xs">
-              默认关闭。专家与技能/MCP 的口径不同：技能和 MCP「安装 + 开启」即对模型直接可用，
-              而专家是「本项目可指派的工作角色」，只有项目设置里绑定过的专家才会进入模型的可委派名册，
-              未绑定的专家即使已安装并开启也不会被模型自动指派。打开后放宽为任意已启用专家都可委派。
-              手动 @专家 不受此开关影响，始终可用。
-            </p>
-          </div>
         </Field>
       </section>
     </div>

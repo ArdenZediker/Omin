@@ -1,5 +1,3 @@
-
-
 .permission-mode-selector {
   position: relative;
   display: inline-flex;
@@ -33,188 +31,93 @@
 .permission-mode-selector__panel {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 8px);
   z-index: 80;
-  width: 280px;
-  padding: 14px;
+  width: min(300px, calc(100vw - 24px));
+  padding: 7px;
   border: 1px solid var(--omni-panel-border);
-  border-radius: 14px;
+  border-radius: var(--omni-dialog-radius);
   background: var(--omni-panel-bg);
-  box-shadow: 0 -12px 30px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--omni-dialog-shadow);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 2px;
 }
 
-.permission-mode-selector__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.permission-mode-selector__title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--omni-app-text);
-}
-
-.permission-mode-selector__badge {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--omni-accent, #8b5cf6) 12%, var(--omni-soft-bg));
-  color: var(--omni-accent, #8b5cf6);
-}
-
-.permission-mode-selector__desc,
-.permission-mode-selector__hint {
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--omni-app-muted);
-  margin: 0;
-}
-
-.permission-mode-selector__hint {
-  color: color-mix(in srgb, var(--omni-app-muted) 75%, var(--omni-app-text));
-}
-
-.permission-mode-selector__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.permission-mode-selector__option {
+  width: 100%;
+  min-height: 54px;
   padding: 8px 10px;
-  border-radius: var(--omni-control-radius);
-  background: var(--omni-soft-bg);
+  border: 1px solid transparent;
+  border-radius: calc(var(--omni-control-radius) - 2px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  color: var(--omni-app-text);
+  text-align: left;
   cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
-.permission-mode-selector__label {
-  font-size: 13px;
-  font-weight: 500;
+.permission-mode-selector__option:hover,
+.permission-mode-selector__option[aria-checked="true"] {
+  background: color-mix(in srgb, var(--omni-app-text) 7%, var(--omni-panel-bg));
+}
+
+.permission-mode-selector__option[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--omni-app-text) 10%, var(--omni-panel-border));
+}
+
+.permission-mode-selector__option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.permission-mode-selector__option:disabled:hover {
+  border-color: transparent;
+  background: transparent;
+}
+
+.permission-mode-selector__option > svg:first-child {
+  flex: 0 0 auto;
+  color: var(--omni-app-muted);
+}
+
+.permission-mode-selector__option-copy {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.permission-mode-selector__option-label {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.permission-mode-selector__option-description {
+  color: var(--omni-app-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.permission-mode-selector__check {
+  flex: 0 0 auto;
   color: var(--omni-app-text);
 }
 
-.permission-mode-selector__toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.permission-mode-selector__checkbox {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.permission-mode-selector__track {
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--omni-frame-border);
-  position: relative;
-  transition: background 0.2s ease;
-}
-
-.permission-mode-selector__checkbox:checked + .permission-mode-selector__track {
-  background: var(--omni-accent, #8b5cf6);
-}
-
-.permission-mode-selector__thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--omni-panel-bg);
-  transition: transform 0.2s ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-}
-
-.permission-mode-selector__checkbox:checked + .permission-mode-selector__track .permission-mode-selector__thumb {
-  transform: translateX(16px);
-}
-
-/* Permission is a protected control, but it should still read as part of the composer. */
 .permission-mode-selector__trigger:focus-visible,
-.permission-mode-selector__row:focus-within {
+.permission-mode-selector__option:focus-visible {
   outline: 2px solid var(--omni-focus-ring);
   outline-offset: 2px;
 }
 
-.permission-mode-selector__panel {
-  border-radius: var(--omni-dialog-radius);
-  background: var(--omni-panel-bg);
-  box-shadow: var(--omni-dialog-shadow);
-}
-
-.permission-mode-selector__badge {
-  background: color-mix(in srgb, var(--omni-accent) 12%, var(--omni-panel-bg));
-  color: var(--omni-accent);
-}
-
-.permission-mode-selector__row {
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--omni-app-text) 5%, var(--omni-panel-bg));
-  transition: background 140ms ease, border-color 140ms ease;
-}
-
-.permission-mode-selector__row:hover {
-  border-color: var(--omni-panel-border);
-  background: color-mix(in srgb, var(--omni-app-text) 8%, var(--omni-panel-bg));
-}
-
-.permission-mode-selector__sandbox {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--omni-panel-border);
-}
-
-.permission-mode-selector__sandbox-label {
-  color: var(--omni-app-muted);
-  font-size: 12px;
-}
-
-.permission-mode-selector__sandbox-value {
-  color: var(--omni-app-text);
-  font-size: 12px;
-  font-weight: 600;
-  text-align: right;
-}
-
-.permission-mode-selector__sandbox-hint {
-  grid-column: 1 / -1;
-  color: var(--omni-app-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.permission-mode-selector__track {
-  background: color-mix(in srgb, var(--omni-app-muted) 30%, var(--omni-panel-bg));
-}
-
-.permission-mode-selector__checkbox:checked + .permission-mode-selector__track {
-  background: var(--omni-accent);
-}
-
-.permission-mode-selector__thumb {
-  background: var(--omni-panel-bg);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--omni-app-text) 22%, transparent);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .permission-mode-selector__trigger,
-  .permission-mode-selector__row,
-  .permission-mode-selector__track,
-  .permission-mode-selector__thumb {
+  .permission-mode-selector__option {
     transition: none;
   }
 }

@@ -23,11 +23,16 @@ const baseRequest: ConfirmationRequest = {
 describe("confirmationGate", () => {
   beforeEach(() => {
     setConfirmationTimeout(1000);
-    setPermissionMode("default", scope.sessionId);
+    localStorage.setItem("omni_basic_settings", JSON.stringify({
+      sandboxMode: "workspace-write",
+      defaultPermissionMode: "workspace-write",
+    }));
+    setPermissionMode("workspace-write", scope.sessionId);
   });
   afterEach(() => {
     setConfirmationTimeout(5 * 60 * 1000);
-    setPermissionMode("default", scope.sessionId);
+    setPermissionMode("workspace-write", scope.sessionId);
+    localStorage.removeItem("omni_basic_settings");
   });
 
   it("无监听器时直接拒绝（安全优先于可用性）", async () => {
@@ -77,25 +82,52 @@ describe("confirmationGate", () => {
     setConfirmationTimeout(5 * 60 * 1000);
   });
 
-  it("完全访问模式下跳过确认直接放行", async () => {
-    setPermissionMode("full-access", scope.sessionId);
+  it("完全权限跳过普通确认，审批请求自动拒绝", async () => {
+    setPermissionMode("danger-full-access", scope.sessionId);
     const lowRiskRequest = { ...baseRequest, riskLevel: "write" as const, targets: ["C:/workspace/file.txt"] };
     await expect(requestConfirmation(lowRiskRequest, scope)).resolves.toBe(true);
+    await expect(requestConfirmation(baseRequest, scope)).resolves.toBe(true);
     await expect(requestConfirmation(lowRiskRequest, { ...scope, sessionId: "other-session" })).resolves.toBe(false);
-    await expect(requestConfirmation(baseRequest, scope)).resolves.toBe(false);
+
+    let captured: { id: string } | null = null;
+    const unsubscribe = subscribeConfirmation((request) => { captured = request; });
+    const planReview = requestConfirmation({ ...lowRiskRequest, source: "plan_review", forcePrompt: true }, scope);
+    expect(captured).not.toBeNull();
+    resolveConfirmation(captured!.id, true);
+    await expect(planReview).resolves.toBe(true);
+    await expect(requestConfirmation({ ...lowRiskRequest, requiresApproval: true }, scope)).resolves.toBe(false);
+    await expect(requestConfirmation({ ...lowRiskRequest, source: "git_pr" }, scope)).resolves.toBe(true);
+
+    const uiAction = requestConfirmation({ ...baseRequest, source: "ui:delete_chat" }, scope);
+    expect(captured).not.toBeNull();
+    resolveConfirmation(captured!.id, false);
+    await expect(uiAction).resolves.toBe(false);
+    unsubscribe();
+  });
+
+  it("无人值守的已授权完全权限仍跳过普通确认，但不等待审批", async () => {
+    setPermissionMode("danger-full-access", scope.sessionId);
+    const lowRiskRequest = { ...baseRequest, riskLevel: "write" as const, targets: ["C:/workspace/file.txt"] };
+    await expect(requestConfirmation(lowRiskRequest, { ...scope, unattended: true })).resolves.toBe(true);
+    await expect(requestConfirmation({ ...lowRiskRequest, requiresApproval: true }, { ...scope, unattended: true })).resolves.toBe(false);
   });
 });
 
 describe("会话临时授权（本次使用期间同类操作免重复确认）", () => {
   beforeEach(() => {
     setConfirmationTimeout(1000);
-    setPermissionMode("default", scope.sessionId);
+    localStorage.setItem("omni_basic_settings", JSON.stringify({
+      sandboxMode: "workspace-write",
+      defaultPermissionMode: "workspace-write",
+    }));
+    setPermissionMode("workspace-write", scope.sessionId);
     clearSessionPermissions();
   });
   afterEach(() => {
     setConfirmationTimeout(5 * 60 * 1000);
-    setPermissionMode("default", scope.sessionId);
+    setPermissionMode("workspace-write", scope.sessionId);
     clearSessionPermissions();
+    localStorage.removeItem("omni_basic_settings");
   });
 
   function requestOf(source: string, riskLevel: ConfirmationRequest["riskLevel"]): ConfirmationRequest {
@@ -159,8 +191,8 @@ describe("会话临时授权（本次使用期间同类操作免重复确认）"
   it("切换权限模式时清空全部临时授权", () => {
     grantSessionPermission("bash", scope.sessionId);
     expect(isSessionGranted("bash", scope.sessionId)).toBe(true);
-    setPermissionMode("full-access", scope.sessionId);
-    setPermissionMode("default", scope.sessionId);
+    setPermissionMode("danger-full-access", scope.sessionId);
+    setPermissionMode("workspace-write", scope.sessionId);
     expect(isSessionGranted("bash", scope.sessionId)).toBe(false);
   });
 });

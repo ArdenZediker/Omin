@@ -23,7 +23,7 @@ function createRun(overrides: Partial<ConfirmationScope> = {}) {
 describe("plan approval execution gate", () => {
   afterEach(() => {
     resolveConfirmation(getPendingConfirmation()?.id ?? "", false);
-    setPermissionMode("default", "plan-session");
+    setPermissionMode("workspace-write", "plan-session");
   });
 
   it("allows only the explicit read-only set before approval", () => {
@@ -35,7 +35,7 @@ describe("plan approval execution gate", () => {
   });
 
   it("requires explicit review even in full-access mode", async () => {
-    setPermissionMode("full-access", "plan-session");
+    setPermissionMode("danger-full-access", "plan-session");
     let requestId = "";
     const unsubscribe = subscribeConfirmation((request) => {
       if (request?.source === "plan_review") requestId = request.id;

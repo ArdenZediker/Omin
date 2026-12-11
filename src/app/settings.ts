@@ -376,10 +376,19 @@ export function normalizeBasicSettings(settings: LegacyBasicSettings): BasicSett
           ? "workspace-write"
           : "danger-full-access"
         : DEFAULT_BASIC_SETTINGS.sandboxMode;
+  const defaultPermissionMode: BasicSettings["defaultPermissionMode"] =
+    normalized.defaultPermissionMode === "read-only" ||
+    normalized.defaultPermissionMode === "workspace-write" ||
+    normalized.defaultPermissionMode === "danger-full-access"
+      ? normalized.defaultPermissionMode
+      : sandboxMode;
   return {
     ...normalized,
+    busyEnterBehavior: normalized.busyEnterBehavior === "followup" ? "followup" : DEFAULT_BASIC_SETTINGS.busyEnterBehavior,
+    spaceStorageRootPath: normalized.spaceStorageRootPath?.trim() ?? DEFAULT_BASIC_SETTINGS.spaceStorageRootPath,
     shellMode,
     sandboxMode,
+    defaultPermissionMode,
     sandboxEnabled: sandboxMode !== "danger-full-access",
   };
 }
@@ -419,5 +428,27 @@ export function applyThemeMode(
 
 export function loadBasicSettings(storageKey: string, defaults: BasicSettings): BasicSettings {
   if (typeof window === "undefined") return defaults;
-  return normalizeBasicSettings(readSqliteBackedJson(storageKey, defaults));
+  const settings = readSqliteBackedJson(storageKey, defaults);
+  const stored = readSqliteBackedValue(storageKey);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored) as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(parsed, "defaultPermissionMode")) {
+        if (
+          parsed.sandboxMode === "read-only" ||
+          parsed.sandboxMode === "workspace-write" ||
+          parsed.sandboxMode === "danger-full-access"
+        ) {
+          settings.defaultPermissionMode = parsed.sandboxMode;
+        } else if (typeof parsed.sandboxEnabled === "boolean") {
+          settings.defaultPermissionMode = parsed.sandboxEnabled
+            ? "workspace-write"
+            : "danger-full-access";
+        }
+      }
+    } catch {
+      return normalizeBasicSettings(settings);
+    }
+  }
+  return normalizeBasicSettings(settings);
 }

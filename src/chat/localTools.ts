@@ -23,6 +23,7 @@ import {
 } from "./todoWrite";
 import { DEFAULT_MAX_DEPTH, buildOutline, renderOutline } from "./codeOutline";
 import { requestConfirmation as requestToolConfirmation, type ConfirmationScope, type ConfirmationRequest } from "./confirmationGate";
+import { getPermissionMode } from "./permissionMode";
 import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import { scanBashWriteSemantics, findNoGoZoneTarget } from "./bashWriteScan";
 import { assembleSkillCatalog, renderSkillContent } from "./skillCatalog";
@@ -51,13 +52,15 @@ function parseSandboxMode(value: unknown): SandboxMode | null {
     : null;
 }
 
-function getStandingSandboxMode(): SandboxMode {
+function getStandingSandboxMode(scopeKey?: string | null): SandboxMode {
+  if (scopeKey) return getPermissionMode(scopeKey);
   try {
     const settings = loadBasicSettings(
       BASIC_SETTINGS_STORAGE_KEY,
       DEFAULT_BASIC_SETTINGS,
     );
     return (
+      parseSandboxMode(settings.defaultPermissionMode) ??
       parseSandboxMode(settings.sandboxMode) ??
       (settings.sandboxEnabled === true
         ? "workspace-write"
@@ -172,6 +175,7 @@ async function resolveSandboxForTool(options: {
   const approved = await requestToolConfirmation({
     source: "sandbox_escalation",
     forcePrompt: true,
+    requiresApproval: true,
     title: "允许提升文件权限？",
     summary: `模型请求将本次操作从 ${standingMode} 提升到 ${requestedMode}。`,
     riskLevel:
@@ -1438,30 +1442,72 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     title: "Web Search",
     execute: async (resolvedCommand) => {
       const json = parseToolJsonArgs(resolvedCommand.args);
-      const query =
-        strArg(json, "query", "keyword", "q") ?? resolvedCommand.args.trim();
-      if (!query) return { ok: false, error: "用法：/web_search 关键词" };
+      const rawQueries = Array.isArray(json?.queries) && json.queries.length > 0
+        ? json.queries
+        : [strArg(json, "query", "keyword", "q") ?? resolvedCommand.args.trim()];
+      const queries = [...new Set(rawQueries
+        .filter((query): query is string => typeof query === "string")
+        .map((query) => query.trim())
+        .filter(Boolean))].slice(0, 10);
+      if (queries.length === 0) return { ok: false, error: "用法：/web_search 关键词，或传入 queries 数组" };
+      const totalResultLimit = 10;
+      const requestedLimit = numArg(json, "limit") ?? 8;
+      const perQueryLimit = Math.min(
+        Math.max(1, Math.min(15, requestedLimit)),
+        Math.max(1, Math.ceil(totalResultLimit / queries.length)),
+      );
       try {
-        const results = await invoke<
-          Array<{ title: string; url: string; snippet: string }>
-        >("web_search", {
+        const settledQueries = await Promise.allSettled(queries.map(async (query) => ({
           query,
-          limit: numArg(json, "limit") ?? null,
-        });
+          results: await invoke<Array<{ title: string; url: string; snippet: string }>>("web_search", {
+            query,
+            limit: perQueryLimit,
+          }),
+        })));
+        const queryResults = settledQueries.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
+        );
+        const queryErrors = settledQueries.flatMap((result, index) =>
+          result.status === "rejected"
+            ? [`${queries[index]}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+            : [],
+        );
+        if (queryResults.length === 0 && queryErrors.length > 0) {
+          return { ok: false, error: `所有搜索请求均失败：${queryErrors.join("；")}` };
+        }
+        const seenUrls = new Set<string>();
+        const results: Array<{ title: string; url: string; snippet: string; query: string }> = [];
+        const maxRank = Math.max(0, ...queryResults.map(({ results: items }) => items.length));
+        for (let rank = 0; rank < maxRank && results.length < totalResultLimit; rank += 1) {
+          for (const { query, results: items } of queryResults) {
+            const item = items[rank];
+            if (!item?.url || seenUrls.has(item.url)) continue;
+            seenUrls.add(item.url);
+            results.push({ ...item, query });
+            if (results.length === totalResultLimit) break;
+          }
+        }
         if (results.length === 0) {
           return {
             ok: true,
-            outputText: `没有找到与「${query}」相关的结果。`,
+            outputText: `没有找到与「${queries.join("、")}」相关的结果。`,
             data: [],
           };
         }
-        const lines = results.map(
-          (r, i) =>
-            `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ""}`,
-        );
+        const lines = queries.flatMap((query) => {
+          const queryItems = results.filter((result) => result.query === query);
+          if (queryItems.length === 0) return [];
+          return [
+            ...(queries.length > 1 ? [`查询「${query}」：`] : []),
+            ...queryItems.map((result, index) =>
+              `${index + 1}. ${result.title}\n   ${result.url}${result.snippet ? `\n   ${result.snippet}` : ""}`,
+            ),
+          ];
+        });
         const outputText = [
-          `「${query}」搜索结果（${results.length} 条）：`,
+          `「${queries.join("、")}」搜索结果（${results.length} 条）：`,
           ...lines,
+          ...(queryErrors.length ? [`部分查询失败：${queryErrors.join("；")}`] : []),
         ].join("\n");
         return {
           ok: true,
@@ -1540,7 +1586,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     json: Record<string, unknown> | null,
     action: string,
   ): string | null => {
-    const mode = getStandingSandboxMode();
+    const mode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
     if (mode === "danger-full-access") return null;
     if (mode === "read-only") return readOnlyWriteError(action);
     const repoPath = resolveGitPath(json);
@@ -1924,7 +1970,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
             error: `缺少 spec：请按 schema 提供${title}的结构化内容对象`,
           };
         }
-        const standingSandboxMode = getStandingSandboxMode();
+        const standingSandboxMode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
         const sandboxResolution = await resolveSandboxForTool({
           confirmationScope: runtime.confirmationScope,
           json,
@@ -2036,7 +2082,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           error: "缺少 content：请提供要写入文件的 Markdown 正文",
         };
       }
-      const standingSandboxMode = getStandingSandboxMode();
+      const standingSandboxMode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
       const sandboxResolution = await resolveSandboxForTool({
         confirmationScope: runtime.confirmationScope,
         json,
@@ -2151,7 +2197,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       if (!content)
         return { ok: false, error: "缺少 content：请提供要写入的完整文件内容" };
 
-      const standingSandboxMode = getStandingSandboxMode();
+      const standingSandboxMode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
       const sandboxResolution = await resolveSandboxForTool({
         confirmationScope: runtime.confirmationScope,
         json,
@@ -2258,7 +2304,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           error: "缺少 replace：请提供替换后的文本（删除内容可传空字符串）",
         };
 
-      const standingSandboxMode = getStandingSandboxMode();
+      const standingSandboxMode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
       const sandboxResolution = await resolveSandboxForTool({
         confirmationScope: runtime.confirmationScope,
         json,
@@ -2644,7 +2690,7 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           ? `${output}\n${buildClippedNote("命令输出超长被截断", "重跑命令并用 head/tail/grep（或 rg）精确提取所需片段")}`
           : output;
 
-      const standingSandboxMode = getStandingSandboxMode();
+      const standingSandboxMode = getStandingSandboxMode(runtime.confirmationScope?.sessionId ?? runtime.activeChatId);
       const sandboxResolution = await resolveSandboxForTool({
         confirmationScope: runtime.confirmationScope,
         json,

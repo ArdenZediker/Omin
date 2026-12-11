@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { DEFAULT_BASIC_SETTINGS } from "./constants";
-import { normalizeBasicSettings } from "./settings";
+import { beforeEach, describe, expect, it } from "vitest";
+import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "./constants";
+import { loadBasicSettings, normalizeBasicSettings } from "./settings";
 
 describe("sandbox mode settings migration", () => {
+  beforeEach(() => localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY));
+
   it("legacy sandboxEnabled=true migrates to workspace-write", () => {
     const settings = normalizeBasicSettings({
       ...DEFAULT_BASIC_SETTINGS,
       sandboxMode: undefined as never,
+      defaultPermissionMode: undefined as never,
       sandboxEnabled: true,
     });
     expect(settings.sandboxMode).toBe("workspace-write");
@@ -17,6 +20,7 @@ describe("sandbox mode settings migration", () => {
     const settings = normalizeBasicSettings({
       ...DEFAULT_BASIC_SETTINGS,
       sandboxMode: undefined as never,
+      defaultPermissionMode: undefined as never,
       sandboxEnabled: false,
     });
     expect(settings.sandboxMode).toBe("danger-full-access");
@@ -27,9 +31,11 @@ describe("sandbox mode settings migration", () => {
     const settings = normalizeBasicSettings({
       ...DEFAULT_BASIC_SETTINGS,
       sandboxMode: "read-only",
+      defaultPermissionMode: undefined as never,
       sandboxEnabled: false,
     });
     expect(settings.sandboxMode).toBe("read-only");
+    expect(settings.defaultPermissionMode).toBe("read-only");
     expect(settings.sandboxEnabled).toBe(true);
   });
 
@@ -43,6 +49,12 @@ describe("sandbox mode settings migration", () => {
     expect(settings.sandboxEnabled).toBe(
       DEFAULT_BASIC_SETTINGS.sandboxMode !== "danger-full-access",
     );
+  });
+
+  it("loads the stored legacy sandbox mode as the new-session permission default", () => {
+    localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, JSON.stringify({ sandboxMode: "read-only" }));
+
+    expect(loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).defaultPermissionMode).toBe("read-only");
   });
 });
 
@@ -64,5 +76,13 @@ describe("shell mode settings migration", () => {
       shellPath: "",
     });
     expect(settings.shellMode).toBe("auto");
+  });
+});
+
+describe("busy input mode defaults", () => {
+  it("defaults Enter during generation to steering while preserving an explicit queue preference", () => {
+    expect(DEFAULT_BASIC_SETTINGS.busyEnterBehavior).toBe("steer");
+    expect(normalizeBasicSettings({ ...DEFAULT_BASIC_SETTINGS }).busyEnterBehavior).toBe("steer");
+    expect(normalizeBasicSettings({ ...DEFAULT_BASIC_SETTINGS, busyEnterBehavior: "followup" }).busyEnterBehavior).toBe("followup");
   });
 });
