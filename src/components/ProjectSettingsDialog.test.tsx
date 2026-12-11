@@ -9,17 +9,7 @@ import type { Project } from "../chat/types";
 /**
  * 项目设置（改）与新建项目（建）是同一件事的两个入口，字段口径必须对齐。
  *
- * 锁四件事：
- * 1. 「另存为预设」：指令为空时禁用；存的是 **textarea 里当前编辑的内容**（不要求先保存项目）；
- * 2. **技能白名单可增可删**，且是**全量**而非「本次新挑的」—— 打开设置直接点保存
- *    绝不能把新建时勾的技能整批抹掉（这是本次对齐最容易踩的坑）；
- * 3. 「选择预设」是**覆盖式套用**（有常驻提示），与新建项目对话框一致；
- * 4. 专家行的文案与新建那边逐字一致（同一个 `boundExpertIds`：委派白名单）。
- *
- * 2026-09-13 追加两条锁（连接器/专家/技能三行统一为 `PluginToggleRow` 平铺开关）：
- * 5. 「添加 → 扩展中心挑选」弹层已删除 —— 它只列本地已有项、装不了任何东西，纯重复；
- * 6. 技能候选**只列内置技能**：`allowedSkillIds` 管不到用户自装技能（那些走
- *    `listEnabledUserSkills()` 绕过白名单），列出来勾了也是永不生效的 id。
+ * 空间只保存名称、指令和工作目录；技能、专家与 MCP 是否可用由扩展中心统一决定。
  */
 const makeProject = (overrides: Partial<Project> = {}): Project => ({
   id: "project-settings-test",
@@ -56,18 +46,6 @@ const instructionField = () => screen.getByLabelText("指令") as HTMLTextAreaEl
 const saveButton = () => screen.getByRole("button", { name: /保存为专家预设/ });
 const saveSubmit = () => screen.getByRole("button", { name: "保存" });
 const presetSubmit = () => screen.getByRole("button", { name: "保存专家预设" });
-
-/** 按行标题定位插件行（三行的 chips 形态相同，只能先定位行）。 */
-const pluginRow = (label: string) => {
-  const rows = Array.from(document.querySelectorAll<HTMLElement>(".omni-dialog__plugin-row"));
-  const row = rows.find((candidate) => candidate.textContent?.includes(label));
-  if (!row) throw new Error(`找不到「${label}」这一行`);
-  return row;
-};
-
-/** 「技能」行里某个技能 chip —— 它是按钮形态的开关，点一下即切换勾选。 */
-const skillChip = (name: string) =>
-  within(pluginRow("技能")).getByText(name).closest("button") as HTMLButtonElement;
 
 describe("ProjectSettingsDialog「另存为预设」", () => {
   const createdIds: string[] = [];
@@ -169,86 +147,15 @@ describe("ProjectSettingsDialog「另存为预设」", () => {
 });
 
 describe("ProjectSettingsDialog 能力集与预设选择", () => {
-  const installedSkillIds: string[] = [];
   const createdPresetIds: string[] = [];
 
   afterEach(async () => {
     await act(async () => {
-      while (installedSkillIds.length > 0) {
-        const id = installedSkillIds.pop();
-        if (id) pluginRegistry.uninstall(id);
-      }
       while (createdPresetIds.length > 0) {
         const id = createdPresetIds.pop();
         if (id) pluginRegistry.uninstall(id);
       }
     });
-  });
-
-  it("技能行渲染的是**当前白名单**：直接保存不会把它抹掉", () => {
-    pluginRegistry.load();
-    const existing = ["plan", "code-review"];
-    const { onUpdate } = renderDialog({ allowedSkillIds: existing });
-
-    // chips 与白名单一一对应
-    for (const id of existing) {
-      const name = pluginRegistry.getManifest(id)?.name ?? id;
-      expect(within(pluginRow("技能")).getByText(name)).toBeTruthy();
-    }
-
-    fireEvent.click(saveSubmit());
-
-    expect(onUpdate).toHaveBeenCalledTimes(1);
-    // 最容易踩的坑：把 chips 当成「本次新挑的那几个」，保存一次就把已有白名单清空
-    expect(onUpdate.mock.calls[0][1].allowedSkillIds).toEqual(existing);
-  });
-
-  it("取消勾选一个技能后保存，白名单里就没它了", () => {
-    pluginRegistry.load();
-    const { onUpdate } = renderDialog({ allowedSkillIds: ["plan", "code-review"] });
-    const planName = pluginRegistry.getManifest("plan")?.name ?? "plan";
-
-    // chips 现在是开关：点一下 = 取消勾选（不再有单独的「移除 X」按钮，
-    // 也不再需要开扩展中心弹层）
-    fireEvent.click(skillChip(planName));
-    fireEvent.click(saveSubmit());
-
-    expect(onUpdate.mock.calls[0][1].allowedSkillIds).toEqual(["code-review"]);
-  });
-
-  it("勾选一个内置技能后保存，追加进白名单", () => {
-    pluginRegistry.load();
-    const { onUpdate } = renderDialog({ allowedSkillIds: [] });
-
-    const builtin = pluginRegistry
-      .list({ kind: "skill" })
-      .find((manifest) => pluginRegistry.isBuiltin(manifest.id));
-    expect(builtin).toBeTruthy();
-
-    fireEvent.click(skillChip(builtin!.name));
-    fireEvent.click(saveSubmit());
-
-    expect(onUpdate.mock.calls[0][1].allowedSkillIds).toEqual([builtin!.id]);
-    // 选中态要留在界面上（渲染的是白名单全量，不是「本次新挑的」）
-    expect(within(pluginRow("技能")).getByText(builtin!.name)).toBeTruthy();
-  });
-
-  it("技能候选只列**内置**技能：自装技能绕过白名单，列出来勾了也不生效", () => {
-    pluginRegistry.load();
-    pluginRegistry.install(
-      {
-        id: "user-skill-candidate",
-        name: "自装技能候选",
-        description: "用户自己装的技能",
-        version: "1.0.0",
-        kind: "skill",
-      },
-      { type: "local", path: "user" },
-    );
-    installedSkillIds.push("user-skill-candidate");
-
-    renderDialog();
-    expect(within(pluginRow("技能")).queryByText("自装技能候选")).toBeNull();
   });
 
   it("「选择预设」是覆盖式套用，并给出提示", async () => {
@@ -270,103 +177,29 @@ describe("ProjectSettingsDialog 能力集与预设选择", () => {
     expect(screen.getByText(/套用预设会覆盖/)).toBeTruthy();
   });
 
-  it("专家行与新建项目对话框口径一致：明说这是委派白名单，并写明「空 = 谁都不派」", () => {
+  it("does not ask for skills, experts, or MCP connectors inside a space", () => {
+    pluginRegistry.load();
+
     renderDialog();
 
-    const row = within(pluginRow("绑定专家"));
-    // 逐字钉住整句：两个对话框有「文案必须逐字一致」的硬约束，CreateProjectDialog.test.tsx
-    // 钉的是同一个字面量 —— 只改一处必红一处。
-    const hint =
-      "agent 委派白名单：只派给这些专家；留空 = 模型不自动委派任何专家（手动 @专家 不受限）";
-    expect(row.getByText(`（${hint}）`)).toBeTruthy();
-    // 不能退回「留空则不限制」：实现里空列表 ⇒ isExpertBound 全 false ⇒ 名册为空
-    // （buildExpertAgentHint 直接写 "EXPERTS: none available right now"）。
-    // 两者相反，文案写反过一次，加负向断言防复发。
-    expect(row.queryByText(/留空则不限制/)).toBeNull();
+    expect(screen.queryByText("绑定专家")).toBeNull();
+    expect(screen.queryByText("技能")).toBeNull();
+    expect(screen.queryByText("连接器")).toBeNull();
   });
-});
 
-/**
- * 项目级连接器白名单。
- *
- * 锁四件事：
- * 1. 候选集**只列 MCP 连接器**（无 `provider`）—— 模型连接器在「模型设置」里配，
- *    不暴露 `mcp__*` 工具，勾进来只会写下一个永不生效的 id；
- * 2. 渲染的是**当前白名单全量**（不是本次新挑的增量）—— 直接点保存不得抹掉已有选择；
- * 3. 只有勾了才收窄；清空要写 `undefined` 而不是 `[]`（`{...project, ...patch}` 下
- *    `[]` 会落成空数组，「未设置」就有两种表示）；
- * 4. 与 `Project.allowedConnectorIds` 的语义一致：**空 / 缺省 = 不限制**。
- */
-describe("ProjectSettingsDialog 连接器白名单", () => {
-  const installedIds: string[] = [];
-
-  afterEach(async () => {
-    await act(async () => {
-      while (installedIds.length > 0) {
-        const id = installedIds.pop();
-        if (id) pluginRegistry.uninstall(id);
-      }
+  it("keeps existing space capability fields untouched when saving other fields", () => {
+    pluginRegistry.load();
+    const { onUpdate } = renderDialog({
+      boundExpertIds: ["legacy-expert"],
+      allowedSkillIds: ["plan"],
+      allowedConnectorIds: ["legacy-connector"],
     });
-  });
-
-  const installConnector = (id: string, name: string, provider?: string) => {
-    pluginRegistry.install(
-      { id, name, description: "测试用连接器", version: "1.0.0", author: "测试", kind: "connector", provider },
-      { type: "local", path: "user" },
-    );
-    installedIds.push(id);
-  };
-
-  const connectorChip = (name: string) =>
-    within(pluginRow("连接器")).getByText(name).closest("button") as HTMLButtonElement;
-
-  it("只列 MCP 连接器，且渲染当前白名单的选中态", () => {
-    pluginRegistry.load();
-    installConnector("mcp-settings-a", "设置页 MCP A");
-    installConnector("mcp-settings-b", "设置页 MCP B");
-    installConnector("model-settings-x", "设置页模型连接器", "openai");
-
-    renderDialog({ allowedConnectorIds: ["mcp-settings-a"] });
-
-    expect(connectorChip("设置页 MCP A")).toBeTruthy();
-    expect(connectorChip("设置页 MCP B")).toBeTruthy();
-    expect(within(pluginRow("连接器")).queryByText("设置页模型连接器")).toBeNull();
-
-    expect(connectorChip("设置页 MCP A").className).toContain("omni-dialog__plugin-chip--active");
-    expect(connectorChip("设置页 MCP B").className).not.toContain("omni-dialog__plugin-chip--active");
-  });
-
-  it("直接保存不会抹掉已有白名单（渲染全量、不是增量）", () => {
-    pluginRegistry.load();
-    installConnector("mcp-settings-c", "设置页 MCP C");
-    const { onUpdate } = renderDialog({ allowedConnectorIds: ["mcp-settings-c"] });
 
     fireEvent.click(saveSubmit());
 
-    expect(onUpdate.mock.calls[0][1].allowedConnectorIds).toEqual(["mcp-settings-c"]);
-  });
-
-  it("勾选一个新连接器后保存，写进白名单", () => {
-    pluginRegistry.load();
-    installConnector("mcp-settings-e", "设置页 MCP E");
-    const { onUpdate } = renderDialog({ allowedConnectorIds: [] });
-
-    fireEvent.click(connectorChip("设置页 MCP E"));
-    fireEvent.click(saveSubmit());
-
-    expect(onUpdate.mock.calls[0][1].allowedConnectorIds).toEqual(["mcp-settings-e"]);
-  });
-
-  it("取消最后一个勾选后保存，写 undefined（= 清掉限制，回到「不限」）", () => {
-    pluginRegistry.load();
-    installConnector("mcp-settings-d", "设置页 MCP D");
-    const { onUpdate } = renderDialog({ allowedConnectorIds: ["mcp-settings-d"] });
-
-    fireEvent.click(connectorChip("设置页 MCP D"));
-    fireEvent.click(saveSubmit());
-
-    // 省略这个字段是不够的：`updateProjectProfile` 是 `{...project, ...patch}`，
-    // 键不在 patch 里就会保留旧白名单，等于「取消了却依然被限制」。
-    expect(onUpdate.mock.calls[0][1].allowedConnectorIds).toBeUndefined();
+    const patch = onUpdate.mock.calls[0][1];
+    expect(patch.boundExpertIds).toBeUndefined();
+    expect(patch.allowedSkillIds).toBeUndefined();
+    expect(patch.allowedConnectorIds).toBeUndefined();
   });
 });

@@ -1,10 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { modelRegistry } from "../adapters/registry";
 import type { ModelConfig } from "../adapters/types";
-import type { ScheduledTaskRecord } from "../chat/types";
+import type { Project, ScheduledTaskRecord } from "../chat/types";
 import ScheduledTasksView from "./ScheduledTasksView";
+import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
+import { getPermissionMode } from "../chat/permissionMode";
+import { requestConfirmation } from "../chat/confirmationGate";
+
+vi.mock("../chat/confirmationGate", () => ({ requestConfirmation: vi.fn(async () => true) }));
 
 function renderScheduledTasks(props: Partial<ComponentProps<typeof ScheduledTasksView>> = {}) {
   return render(
@@ -26,6 +32,76 @@ function renderScheduledTasks(props: Partial<ComponentProps<typeof ScheduledTask
     />,
   );
 }
+
+describe("ScheduledTasksView action menu", () => {
+  const task: ScheduledTaskRecord = {
+    id: "menu-task", title: "每日摘要", prompt: "汇总今天的消息", cron: "0 9 * * *",
+    target: "session", enabled: true, createdAt: 1, updatedAt: 1,
+  };
+
+  it("groups execution, editing, folder, history and delete actions inside the menu", () => {
+    const onRunNow = vi.fn();
+    const onTasksChange = vi.fn();
+    const onOpenTaskFolder = vi.fn(async () => {});
+    renderScheduledTasks({ tasks: [task], onRunNow, onTasksChange, onOpenTaskFolder });
+    const taskSwitch = screen.getByRole("switch", { name: "暂停每日摘要", checked: true });
+    expect(screen.queryByRole("button", { name: "立即运行" })).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "更多操作：每日摘要" });
+    fireEvent.click(trigger);
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["立即运行", "编辑", "打开文件夹", "运行历史", "删除"]);
+    expect(screen.queryByRole("menuitem", { name: "重命名" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "立即运行" }));
+    expect(onRunNow).toHaveBeenCalledWith(task.id);
+    fireEvent.click(taskSwitch);
+    expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, enabled: false });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹" }));
+    expect(onOpenTaskFolder).toHaveBeenCalledWith(task);
+  });
+
+  it("enables paused tasks directly and prevents running a disabled or busy task", () => {
+    const onTasksChange = vi.fn();
+    const view = renderScheduledTasks({ tasks: [{ ...task, enabled: false }], onTasksChange });
+    fireEvent.click(screen.getByRole("switch", { name: "启用每日摘要", checked: false }));
+    expect(onTasksChange.mock.calls[0][0]([{ ...task, enabled: false }])[0]).toMatchObject({ enabled: true });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：每日摘要" }));
+    expect(screen.getByRole("menuitem", { name: "立即运行" })).toBeDisabled();
+    view.unmount();
+    renderScheduledTasks({ tasks: [task], runningTaskIds: [task.id] });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：每日摘要" }));
+    expect(screen.getByRole("menuitem", { name: "正在运行" })).toBeDisabled();
+  });
+
+  it("keeps task deletion behind the existing confirmation", async () => {
+    const onDeleteTaskRecords = vi.fn(async () => {});
+    renderScheduledTasks({ tasks: [task], onDeleteTaskRecords });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：每日摘要" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    expect(requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({ title: "删除定时任务" }));
+    await vi.waitFor(() => expect(onDeleteTaskRecords).toHaveBeenCalledWith(task.id));
+  });
+
+  it("opens the task editor when requested from the chat sidebar", () => {
+    const onTaskActionHandled = vi.fn();
+    renderScheduledTasks({ tasks: [task], taskActionRequest: { taskId: task.id, action: "edit" }, onTaskActionHandled });
+    expect(screen.getByPlaceholderText("输入任务名称")).toHaveValue(task.title);
+    expect(onTaskActionHandled).toHaveBeenCalledOnce();
+  });
+
+  it("handles sidebar deletion only once in StrictMode and respects cancelling", async () => {
+    vi.mocked(requestConfirmation).mockClear().mockResolvedValueOnce(false);
+    const onDeleteTaskRecords = vi.fn(async () => {});
+    const request = { taskId: task.id, action: "delete" as const };
+    render(<StrictMode><ScheduledTasksView
+      tasks={[task]} deliveries={{}} runningTaskIds={[]} history={[]} issues={{}}
+      onRetry={vi.fn()} onRunNow={vi.fn()} onDeleteTaskRecords={onDeleteTaskRecords} onTasksChange={vi.fn()}
+      onBackToChat={vi.fn()} onOpenKnowledge={vi.fn()} onOpenMarketplace={vi.fn()} onSettingsOpen={vi.fn()}
+      taskActionRequest={request} onTaskActionHandled={vi.fn()}
+    /></StrictMode>);
+    await vi.waitFor(() => expect(requestConfirmation).toHaveBeenCalledOnce());
+    expect(onDeleteTaskRecords).not.toHaveBeenCalled();
+  });
+});
 
 describe("ScheduledTasksView model binding", () => {
   const task: ScheduledTaskRecord = {
@@ -55,7 +131,7 @@ describe("ScheduledTasksView model binding", () => {
     fireEvent.click(Array.from(document.querySelectorAll(".model-selector__option")).find((option) => option.textContent?.includes("任务模型"))!);
     fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(onTasksChange).toHaveBeenCalledTimes(1);
-    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "汇总", modelId: "task-model", projectId: "task-project" });
+    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "汇总", modelId: "task-model", projectId: "project-basic-chat" });
 
     fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
     expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("主聊天模型");
@@ -66,7 +142,7 @@ describe("ScheduledTasksView model binding", () => {
     const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
     renderScheduledTasks({ tasks: [task], currentModel: "global-model", onTasksChange });
     fireEvent.click(screen.getByRole("button", { name: "更多操作：模型任务" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
     expect(document.querySelector(".model-selector__trigger")?.textContent).toContain("任务模型");
     fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, modelId: "task-model", projectId: "task-project" });
@@ -74,10 +150,18 @@ describe("ScheduledTasksView model binding", () => {
 });
 
 describe("ScheduledTasksView project binding", () => {
-  const projects = [
-    { id: "project-a", title: "研究项目" },
-    { id: "project-b", title: "默认项目" },
+  beforeEach(() => {
+    localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, JSON.stringify({
+      sandboxMode: "workspace-write",
+      defaultPermissionMode: "workspace-write",
+    }));
+  });
+
+  const projects: Array<Pick<Project, "id" | "title" | "kind">> = [
+    { id: "project-a", title: "研究项目", kind: "custom" },
+    { id: "project-b", title: "默认项目", kind: "custom" },
   ];
+  const legacyDefaultProject = { id: "assistant-basic-chat", title: "Omni", kind: "basic" } as const;
   const savedTask: ScheduledTaskRecord = {
     id: "project-task", title: "项目任务", prompt: "汇总日报", cron: "0 9 * * *",
     target: "session", projectId: "project-a", enabled: true, createdAt: 1, updatedAt: 1,
@@ -86,6 +170,34 @@ describe("ScheduledTasksView project binding", () => {
     ...savedTask,
     id: "fixed-task", sessionId: "session-fixed", projectId: "project-b",
   };
+
+  it("lists only user-created spaces alongside the ungrouped option", async () => {
+    await act(async () => {
+      renderScheduledTasks({ projects: [
+        legacyDefaultProject,
+        { id: "project-basic-chat", title: "Omni", kind: "basic" },
+        { id: "space-1", title: "1", kind: "custom" },
+      ] });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "任务项目" }));
+
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["不使用分组", "1"]);
+  });
+
+  it("shows legacy default tasks as ungrouped and preserves their saved binding", async () => {
+    const task = { ...fixedSessionTask, projectId: legacyDefaultProject.id };
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    await act(async () => {
+      renderScheduledTasks({ tasks: [task], projects: [legacyDefaultProject, ...projects], onTasksChange });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+
+    expect(screen.getByRole("button", { name: "任务项目" })).toHaveTextContent("选择分组");
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ projectId: legacyDefaultProject.id });
+  });
 
   it("saves the selected project for a new task", () => {
     const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
@@ -100,11 +212,37 @@ describe("ScheduledTasksView project binding", () => {
     expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "项目任务", projectId: "project-a" });
   });
 
+  it("keeps permission selection draft-only and restores it from the saved task", async () => {
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ currentModel: "global-model", onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    expect(screen.queryByRole("button", { name: /工作区内修改/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /工作区内修改/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /完全权限/ }));
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /完全权限/ })).toBeInTheDocument());
+    fireEvent.change(screen.getByPlaceholderText("输入任务名称"), { target: { value: "权限任务" } });
+    fireEvent.change(screen.getByPlaceholderText("添加提示词"), { target: { value: "汇总日报" } });
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    expect(onTasksChange.mock.calls[0][0]([])[0]).toMatchObject({ title: "权限任务", permissionMode: "danger-full-access" });
+    expect(getPermissionMode()).toBe("workspace-write");
+  });
+
+  it("restores the fixed permission of an existing task when editing", () => {
+    const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
+    renderScheduledTasks({ tasks: [{ ...savedTask, permissionMode: "danger-full-access" }], projects, onTasksChange });
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+
+    expect(screen.getByRole("button", { name: /完全权限/ })).toBeInTheDocument();
+  });
+
   it("allows editing the project for a task without a fixed run session", () => {
     const onTasksChange = vi.fn<(update: (tasks: ScheduledTaskRecord[]) => ScheduledTaskRecord[]) => void>();
     renderScheduledTasks({ tasks: [savedTask], projects, onTasksChange });
     fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
 
     const trigger = screen.getByRole("button", { name: "任务项目" });
     expect(trigger).toBeEnabled();
@@ -122,7 +260,7 @@ describe("ScheduledTasksView project binding", () => {
       getSessionProjectId: (sessionId) => sessionId === "session-fixed" ? "project-b" : null,
     });
     fireEvent.click(screen.getByRole("button", { name: "更多操作：项目任务" }));
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
 
     expect(screen.getByRole("button", { name: "任务项目" })).toBeDisabled();
   });

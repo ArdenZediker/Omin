@@ -440,7 +440,7 @@ describe("scheduled reminder lifecycle", () => {
 
   it("creates an isolated session for each scheduled and manual run", async () => {
     const { args, actions } = fixture();
-    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", modelId: "deepseek-chat", projectId: "stable-project", connectorIds: ["drive"] };
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session", modelId: "deepseek-chat", projectId: "stable-project", permissionMode: "danger-full-access", connectorIds: ["drive"] };
     let runNumber = 0;
     const createdSessionIds: string[] = [];
     const sessionActions = actions as ScheduledReminderActions;
@@ -466,6 +466,7 @@ describe("scheduled reminder lifecycle", () => {
       scheduledTaskRun: true,
       modelId: "deepseek-chat",
       projectId: "stable-project",
+      permissionMode: "danger-full-access",
       runId: expect.any(String),
       taskFingerprint: expect.any(String),
       connectorIds: ["drive"],
@@ -482,6 +483,7 @@ describe("scheduled reminder lifecycle", () => {
       scheduledTaskRun: true,
       modelId: "deepseek-chat",
       projectId: "stable-project",
+      permissionMode: "danger-full-access",
       runId: expect.any(String),
       connectorIds: ["drive"],
     });

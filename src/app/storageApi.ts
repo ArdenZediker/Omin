@@ -50,6 +50,16 @@ export async function resetDataRoot(): Promise<DataRootInfo> {
   return invoke<DataRootInfo>("reset_data_root");
 }
 
+export async function createProjectWorkspace(title: string, rootPath?: string): Promise<string> {
+  if (!canUseTauriInvoke()) {
+    throw new Error("当前环境不支持创建空间目录");
+  }
+  return invoke<string>("create_project_workspace", {
+    title,
+    rootPath: rootPath?.trim() || null,
+  });
+}
+
 export async function openDataDir(): Promise<void> {
   if (!canUseTauriInvoke()) return;
   await invoke("open_data_dir");

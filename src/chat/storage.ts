@@ -37,6 +37,10 @@ export type PersonaFieldKey =
   | "agentsMd";
 export const DEFAULT_PROJECT_ID = "project-basic-chat";
 
+export function isUserCreatedSpace(project: Pick<Project, "id" | "kind">): boolean {
+  return project.kind === "custom" && project.id !== DEFAULT_PROJECT_ID;
+}
+
 /**
  * 兜底工作目录（fallback workspace）路径缓存。
  *
@@ -59,16 +63,12 @@ export function getFallbackWorkspacePath(): string {
   return `${base}fallback-workspace`;
 }
 export const DEFAULT_PROJECT_TOOL_IDS = [...DEFAULT_MODEL_TOOL_IDS];
-// 内置技能默认启用（纯提示词技能，无副作用）。
-// 与工具不同，这份白名单是**真生效且可改**的：`allowedSkillIds` 决定内置技能能否被
-// 斜杠调用 / 被定时任务执行（`chat/skills.ts`、`chat/taskExecutor.ts`），
-// 入口在「项目设置 → 技能」（可增可删）。
+// 内置技能默认启用；空间不再单独策展技能，实际可用性由扩展中心统一决定。
 export const DEFAULT_PROJECT_SKILL_IDS: string[] = [...DEFAULT_WORKDSH_SKILL_IDS];
 export const DEFAULT_PROJECT_MEMORY_SCOPE: ProjectMemoryScope = "project";
 
 /**
- * 旧版内置默认集只用于一次性迁移。识别到旧项时替换为新默认集，之后用户
- * 在项目设置里取消默认技能就会按显式清单保存，不会被 normalize 每次加回来。
+ * 旧版内置默认集只用于一次性迁移。识别到旧项时替换为新默认集。
  */
 const LEGACY_DEFAULT_PROJECT_TOOL_IDS = new Set([
   "read_persona",
@@ -222,9 +222,6 @@ export function createCustomProject(input?: ProjectDraft): Project {
     allowedSkillIds: Array.isArray(input?.allowedSkillIds)
       ? normalizeProjectSkillIds(input.allowedSkillIds)
       : [...DEFAULT_PROJECT_SKILL_IDS],
-    // 连接器白名单：空 = 不限（放行全部已信任连接器）。这里刻意**不**补默认值 ——
-    // 与工具/技能不同，连接器的「全选」不是一份固定清单，而是运行时已连接的那些，
-    // 所以只能靠「空 = 不限」来表达，写死一份默认值反而会把它变成白名单。
     allowedConnectorIds: input?.allowedConnectorIds?.length ? [...input.allowedConnectorIds] : undefined,
     boundExpertIds: input?.boundExpertIds?.length ? [...input.boundExpertIds] : undefined,
     memoryScope: input?.memoryScope ?? DEFAULT_PROJECT_MEMORY_SCOPE,
@@ -321,6 +318,7 @@ export function isPendingProjectPlaceholder(message: Message | undefined): boole
   if (!message || message.role !== "project") return false;
   if (typeof message.content === "string" && message.content.trim() !== "") return false;
   if (message.steps?.length) return false;
+  if (message.workspaceChanges?.total) return false;
   if (message.agentHost?.interrupted) return false;
   if (message.reasoning?.trim()) return false;
   return true;
@@ -448,13 +446,10 @@ function normalizeProject(input: Partial<Project> & Pick<Project, "id" | "title"
     // 旧默认集迁移一次；已是显式清单（含空数组）时原样保留，确保用户可关闭默认项。
     allowedToolIds: normalizeProjectToolIds(input.allowedToolIds),
     allowedSkillIds: normalizeProjectSkillIds(input.allowedSkillIds),
-    // 项目绑定专家：从存储恢复时必须保留，否则重启后绑定丢失
     boundExpertIds: Array.isArray(input.boundExpertIds) && input.boundExpertIds.length
       ? [...new Set(input.boundExpertIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
       : undefined,
-    // MCP 连接器白名单：也必须从存储恢复 —— 丢掉它不是「回到默认」，而是**放开**权限
-    // （空 = 不限 ⇒ 重启后该项目突然能看见全部已信任连接器）。空数组归一化为 undefined，
-    // 与「空 = 不限」的口径对齐，避免 [] 与 undefined 两种写法表达同一件事。
+    // 旧空间的字段继续保留，避免保存其它设置时改动存量数据；运行时不再据此收窄能力。
     allowedConnectorIds: Array.isArray(input.allowedConnectorIds) && input.allowedConnectorIds.length
       ? [...new Set(input.allowedConnectorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
       : undefined,
@@ -616,7 +611,11 @@ export function parseScheduledTasksSnapshot(raw: string | null | undefined): Sch
           typeof item?.prompt === "string" &&
           typeof item?.cron === "string" &&
           (item.modelId === undefined || typeof item.modelId === "string") &&
-          (item.projectId === undefined || typeof item.projectId === "string")
+          (item.projectId === undefined || typeof item.projectId === "string") &&
+          (item.permissionMode === undefined ||
+            item.permissionMode === "read-only" ||
+            item.permissionMode === "workspace-write" ||
+            item.permissionMode === "danger-full-access")
       )
       .map((item) => ({
         ...item,

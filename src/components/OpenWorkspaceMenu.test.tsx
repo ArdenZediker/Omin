@@ -37,15 +37,31 @@ describe("OpenWorkspaceMenu", () => {
     openWorkspaceWithMock.mockResolvedValue(undefined);
   });
 
-  it("主按钮使用系统应用目录的首项打开工作目录", async () => {
+  it("默认资源管理器显示参考图中的黄色文件夹图标", () => {
     render(
       <OpenWorkspaceMenu workspacePath="D:/Code/omni" onError={vi.fn()} />,
     );
 
-    const button = await screen.findByRole("button", {
+    const button = screen.getByRole("button", {
+      name: "用 文件资源管理器 打开项目",
+    });
+
+    expect(button.querySelector('svg path[fill="#FFC83D"]')).toBeInTheDocument();
+    expect(button.querySelector('svg path[fill="#2F8BF0"]')).toBeNull();
+  });
+
+  it("启动时主按钮立即可用，应用列表等展开菜单后才检测", async () => {
+    render(
+      <OpenWorkspaceMenu workspacePath="D:/Code/omni" onError={vi.fn()} />,
+    );
+
+    const button = screen.getByRole("button", {
       name: "用 文件资源管理器 打开项目",
     });
     expect(button).toHaveAttribute("title", "用 文件资源管理器 打开工作目录：D:/Code/omni");
+    expect(button).toBeEnabled();
+    expect(listWorkspaceOpenAppsMock).not.toHaveBeenCalled();
+    expect(getWorkspaceOpenAppIconMock).not.toHaveBeenCalled();
     fireEvent.click(button);
 
     await waitFor(() =>
@@ -54,6 +70,8 @@ describe("OpenWorkspaceMenu", () => {
         "explorer",
       ),
     );
+    fireEvent.click(screen.getByRole("button", { name: "选择打开方式" }));
+    await waitFor(() => expect(listWorkspaceOpenAppsMock).toHaveBeenCalledOnce());
   });
 
   it("下拉菜单来自后端检测出的已安装应用", async () => {
@@ -64,11 +82,9 @@ describe("OpenWorkspaceMenu", () => {
     const toggle = await screen.findByRole("button", {
       name: "选择打开方式",
     });
-    await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(toggle);
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "IntelliJ IDEA" }),
-    );
+    expect(listWorkspaceOpenAppsMock).toHaveBeenCalledOnce();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "IntelliJ IDEA" }));
 
     await waitFor(() =>
       expect(openWorkspaceWithMock).toHaveBeenCalledWith(
@@ -87,11 +103,7 @@ describe("OpenWorkspaceMenu", () => {
       <OpenWorkspaceMenu workspacePath="D:/Code/omni" onError={vi.fn()} />,
     );
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "用 IntelliJ IDEA 打开项目",
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "用 IntelliJ IDEA 打开项目" }));
 
     await waitFor(() =>
       expect(openWorkspaceWithMock).toHaveBeenCalledWith(
@@ -111,9 +123,8 @@ describe("OpenWorkspaceMenu", () => {
     const toggle = await screen.findByRole("button", {
       name: "选择打开方式",
     });
-    await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("menuitem", { name: "PyCharm" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "PyCharm" }));
 
     await waitFor(() =>
       expect(onError).toHaveBeenCalledWith("未检测到 PyCharm"),

@@ -83,6 +83,9 @@ export default function StorageSettingsSection({
 
   // 兜底工作目录提示：设置页打开时按需拉取当前数据根，拼出 fallback-workspace 真实路径。
   const [fallbackWorkspaceHint, setFallbackWorkspaceHint] = useState("");
+  const defaultSpaceStorageRoot = info?.path
+    ? `${info.path.replace(/[\\/]+$/, "")}${info.path.includes("\\") ? "\\" : "/"}spaces`
+    : "应用数据目录 / spaces";
   useEffect(() => {
     let active = true;
     getDataRootInfo()
@@ -353,6 +356,42 @@ export default function StorageSettingsSection({
             )}
           </div>
         </div>
+      </div>
+
+      <div className="omni-model-section-divider space-y-4 border-t pt-4">
+        <h3 className="omni-settings-title text-sm font-medium">空间存储位置</h3>
+        <div className="grid grid-cols-[120px_1fr] gap-4">
+          <label className="omni-settings-label pt-2 text-right text-sm">空间目录根路径</label>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={basicSettings.spaceStorageRootPath}
+              onChange={(event) => onUpdateBasicSettings({ spaceStorageRootPath: event.target.value })}
+              placeholder={defaultSpaceStorageRoot}
+              className="omni-knowledge-model-input h-9 w-full rounded-[8px] px-3 text-sm"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await openDialog({ directory: true, multiple: false, title: "选择空间存储根目录" });
+                if (typeof picked === "string" && picked.trim()) {
+                  onUpdateBasicSettings({ spaceStorageRootPath: picked.trim() });
+                }
+              }}
+              className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm"
+            >选择目录</button>
+            {basicSettings.spaceStorageRootPath.trim() ? (
+              <button
+                type="button"
+                onClick={() => onUpdateBasicSettings({ spaceStorageRootPath: "" })}
+                className="omni-knowledge-button omni-knowledge-button--secondary h-9 shrink-0 px-3 text-sm"
+              >恢复默认</button>
+            ) : null}
+          </div>
+        </div>
+        <p className="omni-settings-muted pl-[136px] text-xs">
+          新建空间会在此根目录下创建独立文件夹；留空时使用 <code className="omni-model-code rounded px-1 py-0.5 text-[11px]">{defaultSpaceStorageRoot}</code>。更改位置只影响之后创建的空间，已有空间继续使用各自记录的目录。
+        </p>
       </div>
 
       <div className="omni-model-section-divider space-y-4 border-t pt-4">

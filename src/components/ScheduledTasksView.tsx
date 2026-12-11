@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  BookOpen, ChevronDown, ChevronRight, Clock3, History, MessageSquare, MoreHorizontal, Pencil, Play, Plug, Plus, Search, Settings, Sparkles, Trash2, UserRound, X,
+  BookOpen, ChevronDown, ChevronRight, Clock3, FolderInput, FolderOpen, FolderPlus, History, MessageSquare, Pencil, Play, Plug, Plus, Search, Settings, Sparkles, Trash2, UserRound, X,
 } from "lucide-react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { Project, ScheduledTaskRecord } from "../chat/types";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import { parseCron } from "../chat/scheduledTaskCron";
-import { DEFAULT_PROJECT_ID } from "../chat/storage";
+import { DEFAULT_PROJECT_ID, isUserCreatedSpace } from "../chat/storage";
 import type { ScheduleDeliveryRecord, ScheduleHistoryEntry } from "../hooks/scheduledTaskState";
 import type { ScheduleIssue } from "../hooks/useScheduledTasks";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { requestConfirmation } from "../chat/confirmationGate";
+import { getPermissionMode, type PermissionMode } from "../chat/permissionMode";
 import { omniIconSrc } from "../app/constants";
 import ModelSelector from "./ModelSelector";
-import OmniSelect from "./ui/OmniSelect";
+import PermissionModeSelector from "./PermissionModeSelector";
+import OmniSelect, { type OmniSelectMenuAction } from "./ui/OmniSelect";
 import { CapabilityIcon, KnowledgeBaseIcon } from "./icons/OmniIcons";
 import { pluginRegistry } from "../plugins/registry";
 import { loadKnowledgeLibrary } from "./knowledge/knowledgeApi";
+import RowActionsMenu from "./ui/RowActionsMenu";
 
 type Props = {
   tasks: ScheduledTaskRecord[];
@@ -40,20 +44,27 @@ type Props = {
   onCreateChatSession?: (input: { title: string; prompt: string; projectId?: string }) => string | null;
   /** 新任务的初始模型；保存后由任务单独固定。 */
   currentModel?: string | null;
-  /** 新任务绑定的当前项目；编辑任务保留原绑定。 */
   currentProjectId?: string | null;
-  /** 编辑器中可选择的项目列表；隐藏已删除或未知项目。 */
-  projects?: Array<Pick<Project, "id" | "title">>;
+  projects?: Array<Pick<Project, "id" | "title" | "kind">>;
+  /** 在后台创建空间项目，不改变当前聊天项目。 */
+  onCreateProject?: (input: { title: string; workspacePath?: string }) => Promise<Pick<Project, "id" | "title"> | null>;
   getSessionProjectId?: (sessionId: string) => string | null;
+  onOpenTaskFolder?: (task: ScheduledTaskRecord) => Promise<void>;
+  taskActionRequest?: { taskId: string; action: "edit" | "history" | "delete" } | null;
+  onTaskActionHandled?: () => void;
 };
 
 type Filter = "all" | "enabled" | "paused";
 type Section = "tasks" | "history";
-type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron" | "skillIds" | "knowledgeCollectionId" | "knowledgeCollectionName" | "expertId" | "expertName" | "connectorIds">;
+type Draft = Pick<ScheduledTaskRecord, "title" | "prompt" | "cron" | "permissionMode" | "skillIds" | "knowledgeCollectionId" | "knowledgeCollectionName" | "expertId" | "expertName" | "connectorIds">;
 const EMPTY_DRAFT: Draft = {
-  title: "", prompt: "", cron: "0 9 * * *", skillIds: [], knowledgeCollectionId: null,
+  title: "", prompt: "", cron: "0 9 * * *", permissionMode: undefined, skillIds: [], knowledgeCollectionId: null,
   knowledgeCollectionName: null, expertId: null, expertName: null, connectorIds: [],
 };
+/** 新任务默认继承全局默认权限，并在保存时固化到任务上，避免之后全局设置变化导致任务权限漂移。 */
+function createDraft(permissionMode: PermissionMode = getPermissionMode()): Draft {
+  return { ...EMPTY_DRAFT, permissionMode };
+}
 type ResourceTab = "skill" | "knowledge" | "expert" | "connector";
 type ScheduleInterval = "once" | "hourly" | "daily" | "weekly" | "biweekly" | "monthly" | "yearly";
 const WEEKDAY_OPTIONS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -122,9 +133,9 @@ function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord
 }
 
 export default function ScheduledTasksView({
-  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, currentProjectId, projects, getSessionProjectId,
+  tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, projects, onCreateProject, getSessionProjectId,
   onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
-  onOpenRunSession,
+  onOpenRunSession, onOpenTaskFolder, taskActionRequest, onTaskActionHandled,
 }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [section, setSection] = useState<Section>("tasks");
@@ -136,11 +147,15 @@ export default function ScheduledTasksView({
   const [resourcePickerOpen, setResourcePickerOpen] = useState(false);
   const [resourceTab, setResourceTab] = useState<ResourceTab | null>(null);
   const [knowledgeCollections, setKnowledgeCollections] = useState<KnowledgeCollection[]>([]);
-  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [draftModelId, setDraftModelId] = useState("");
   const [draftProjectId, setDraftProjectId] = useState<string | undefined>();
+  const [spaceDialogOpen, setSpaceDialogOpen] = useState(false);
+  const [spaceName, setSpaceName] = useState("");
+  const [spaceDirectory, setSpaceDirectory] = useState("");
+  const [spaceError, setSpaceError] = useState("");
+  const [spaceSaving, setSpaceSaving] = useState(false);
   const [interval, setInterval] = useState<ScheduleInterval>("daily");
   /** 每周/每双周选的周几（0=周日）；每月/每年选的几号（1-31）。 */
   const [weekday, setWeekday] = useState<number>(1);
@@ -162,7 +177,9 @@ export default function ScheduledTasksView({
   const [intervalHours, setIntervalHours] = useState<number>(1);
   const [intervalMode, setIntervalMode] = useState(false);
   const [error, setError] = useState("");
+  const handledTaskActionRef = useRef<Props["taskActionRequest"]>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
+  const spaceDialogRef = useRef<HTMLElement | null>(null);
   const timeFieldRef = useRef<HTMLDivElement | null>(null);
   pluginRegistry.load();
   const pluginVersion = useSyncExternalStore(pluginRegistry.subscribe.bind(pluginRegistry), pluginRegistry.getVersion.bind(pluginRegistry));
@@ -173,19 +190,87 @@ export default function ScheduledTasksView({
   }), [pluginVersion]);
   /** 项目下拉选项；固定会话任务已有运行会话，项目变更会破坏运行一致性，因此锁住。 */
   const draftProjectLocked = Boolean(editing?.sessionId);
+  const draftProject = projects?.find((project) => project.id === draftProjectId);
+  const draftProjectValue = draftProject && !isUserCreatedSpace(draftProject) ? "" : draftProjectId ?? "";
   const draftProjectOptions = useMemo(() => {
-    const known = new Set((projects ?? []).map((project) => project.id));
+    const availableProjects = (projects ?? []).filter(isUserCreatedSpace);
     return [
-      ...projects ?? [],
-      ...(draftProjectId && !known.has(draftProjectId) ? [{ id: draftProjectId, title: "原绑定项目" }] : []),
-    ].map((project) => ({
-      value: project.id,
-      label: project.title || "默认项目",
-      description: project.id === DEFAULT_PROJECT_ID ? "全局默认上下文" : undefined,
-      disabled: draftProjectLocked,
-    }));
-  }, [projects, draftProjectId, draftProjectLocked]);
+      { value: "", label: "不使用分组", triggerLabel: "选择分组", disabled: draftProjectLocked },
+      ...availableProjects.map((project) => ({
+        value: project.id,
+        label: project.title || "未命名空间",
+        icon: <FolderOpen size={14} strokeWidth={1.8} />,
+        disabled: draftProjectLocked,
+      })),
+      ...(draftProjectValue && !availableProjects.some((project) => project.id === draftProjectValue)
+        ? [{ value: draftProjectValue, label: "原绑定空间", icon: <FolderOpen size={14} strokeWidth={1.8} />, disabled: draftProjectLocked }]
+        : []),
+    ];
+  }, [projects, draftProjectValue, draftProjectLocked]);
   useDialogFocus(dialogRef, creating);
+  useDialogFocus(spaceDialogRef, spaceDialogOpen);
+
+  const showSpaceDialog = () => {
+    setSpaceName("");
+    setSpaceDirectory("");
+    setSpaceError("");
+    setSpaceDialogOpen(true);
+  };
+
+  const chooseSpaceFolder = async () => {
+    if (!onCreateProject) return;
+    setError("");
+    try {
+      const selected = await openDialog({ directory: true, multiple: false, title: "选择空间工作目录" });
+      if (typeof selected !== "string" || !selected.trim()) return;
+      const workspacePath = selected.trim();
+      const title = workspacePath.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() || "本地空间";
+      const project = await onCreateProject({ title, workspacePath });
+      if (!project) throw new Error("空间创建失败，请重试。");
+      setDraftProjectId(project.id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "选择目录失败，请重试。");
+    }
+  };
+
+  const createSpace = async () => {
+    const title = spaceName.trim();
+    if (!title) {
+      setSpaceError("请输入空间名称。");
+      return;
+    }
+    if (!onCreateProject) {
+      setSpaceError("当前环境暂不支持创建空间。");
+      return;
+    }
+    setSpaceSaving(true);
+    setSpaceError("");
+    try {
+      const project = await onCreateProject({ title, workspacePath: spaceDirectory.trim() || undefined });
+      if (!project) throw new Error("空间创建失败，请重试。");
+      setDraftProjectId(project.id);
+      setSpaceDialogOpen(false);
+    } catch (cause) {
+      setSpaceError(cause instanceof Error ? cause.message : "空间创建失败，请重试。");
+    } finally {
+      setSpaceSaving(false);
+    }
+  };
+
+  const draftProjectActions: OmniSelectMenuAction[] = [
+    {
+      label: "新建空间",
+      icon: <FolderPlus size={14} strokeWidth={1.8} />,
+      disabled: draftProjectLocked || !onCreateProject,
+      onSelect: showSpaceDialog,
+    },
+    {
+      label: "选择本地文件夹",
+      icon: <FolderInput size={14} strokeWidth={1.8} />,
+      disabled: draftProjectLocked || !onCreateProject,
+      onSelect: () => { void chooseSpaceFolder(); },
+    },
+  ];
 
   useEffect(() => {
     let cancelled = false;
@@ -230,9 +315,9 @@ export default function ScheduledTasksView({
 
   const openCreate = () => {
     setEditing(null);
-    setDraft(EMPTY_DRAFT);
+    setDraft(createDraft());
     setDraftModelId(currentModel ?? "");
-    setDraftProjectId(currentProjectId ?? undefined);
+    setDraftProjectId(undefined);
     setError("");
     setCreating(true);
     setCreateMenuOpen(false);
@@ -249,13 +334,13 @@ export default function ScheduledTasksView({
   const applyTemplate = (template: typeof TASK_TEMPLATES[number]) => {
     setEditing(null);
     setDraftModelId(currentModel ?? "");
-    setDraftProjectId(currentProjectId ?? undefined);
+    setDraftProjectId(undefined);
     const timeMatch = /^(\d{1,2}) (\d{1,2}) /.exec(template.cron);
     const nextTime = timeMatch ? `${timeMatch[2].padStart(2, "0")}:${timeMatch[1].padStart(2, "0")}` : "09:00";
     setInterval("daily");
     setRunTime(nextTime);
     setExpiresAt("");
-    setDraft({ ...EMPTY_DRAFT, title: template.title, prompt: template.description, cron: template.cron });
+    setDraft({ ...createDraft(), title: template.title, prompt: template.description, cron: template.cron });
     setError("");
     setTemplatePickerOpen(false);
     setCreating(true);
@@ -271,7 +356,8 @@ export default function ScheduledTasksView({
     setEditing(task);
     setDraftModelId(task.modelId ?? currentModel ?? "");
     const previousSessionProject = task.sessionId ? getSessionProjectId?.(task.sessionId) : null;
-    setDraftProjectId(task.projectId ?? previousSessionProject ?? DEFAULT_PROJECT_ID);
+    const projectId = task.projectId ?? previousSessionProject ?? undefined;
+    setDraftProjectId(projectId === DEFAULT_PROJECT_ID ? undefined : projectId);
     const cronMatch = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(task.cron);
     setInterval(cronMatch ? "daily" : "daily");
     setRunTime(cronMatch ? `${cronMatch[2].padStart(2, "0")}:${cronMatch[1].padStart(2, "0")}` : "09:00");
@@ -281,6 +367,7 @@ export default function ScheduledTasksView({
       title: task.title,
       prompt: task.prompt,
       cron: task.cron,
+      permissionMode: task.permissionMode ?? getPermissionMode(),
       skillIds: task.skillIds ?? [],
       knowledgeCollectionId: task.knowledgeCollectionId ?? null,
       knowledgeCollectionName: task.knowledgeCollectionName ?? null,
@@ -290,7 +377,6 @@ export default function ScheduledTasksView({
     });
     setError("");
     setCreating(true);
-    setMenuTaskId(null);
   };
   const closeEditor = () => {
     setCreating(false);
@@ -345,15 +431,17 @@ export default function ScheduledTasksView({
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Cron 表达式无效。"); return; }
     let sessionId = editing?.sessionId ?? null;
+    const projectId = draftProjectId || DEFAULT_PROJECT_ID;
     if (!editing && onCreateChatSession) {
-      sessionId = onCreateChatSession({ title, prompt, projectId: draftProjectId });
+      sessionId = onCreateChatSession({ title, prompt, projectId });
       if (!sessionId) { setError("任务会话创建失败，请稍后重试。"); return; }
     }
     const now = Date.now();
     const value: ScheduledTaskRecord = {
       id: editing?.id ?? crypto.randomUUID(), title, prompt, cron, target: "session",
       ...(draftModelId ? { modelId: draftModelId } : {}),
-      ...(draftProjectId ? { projectId: draftProjectId } : {}),
+      ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
+      projectId,
       sessionId,
       skillIds: [...new Set(draft.skillIds ?? [])],
       knowledgeCollectionId: draft.knowledgeCollectionId ?? null,
@@ -394,11 +482,21 @@ export default function ScheduledTasksView({
     try {
       await onDeleteTaskRecords(task.id);
       onTasksChange((current) => current.filter((item) => item.id !== task.id));
-      setMenuTaskId(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "删除任务记录失败，请重试。");
     }
   };
+
+  useEffect(() => {
+    if (!taskActionRequest || handledTaskActionRef.current === taskActionRequest) return;
+    handledTaskActionRef.current = taskActionRequest;
+    const task = tasks.find((item) => item.id === taskActionRequest.taskId);
+    onTaskActionHandled?.();
+    if (!task) return;
+    if (taskActionRequest.action === "edit") openEdit(task);
+    else if (taskActionRequest.action === "history") openTaskHistory(task.id);
+    else void confirmDelete(task);
+  }, [taskActionRequest]);
 
   return (
     <div className="scheduled-task-root flex h-full min-h-0 flex-col text-[var(--omni-app-text)]">
@@ -481,6 +579,7 @@ export default function ScheduledTasksView({
               </div> : <span className="scheduled-task-history-caption">{historyTaskId ? "当前任务的运行记录" : "每项任务最近一次结果"}</span>}
               <label className="scheduled-task-search"><Search size={15} /><input aria-label={section === "tasks" ? "搜索任务" : "搜索运行记录"} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={section === "tasks" ? "搜索任务" : "搜索运行记录"} />{query && <button type="button" aria-label="清除搜索" onClick={() => setQuery("")}><X size={14} /></button>}</label>
             </div>
+            {!creating && error && <p className="scheduled-task-issue" role="alert">{error}</p>}
             {section === "tasks" ? <>
             {filteredTasks.length ? (
               <div className="scheduled-task-list">
@@ -495,13 +594,25 @@ export default function ScheduledTasksView({
                         <div className="scheduled-task-title-line">
                           <h2>{task.title}</h2>
                           <div className="scheduled-task-actions">
-                            {delivery && delivery.status !== "delivered" && task.enabled && <button type="button" className="scheduled-task-retry" onClick={() => onRetry(task.id)}>重新提醒</button>}
-                            <button type="button" className="scheduled-task-retry" onClick={() => openTaskHistory(task.id)}><History size={13} />运行历史</button>
-                            {task.enabled && <button type="button" className="scheduled-task-run-now" disabled={isRunning} title={isRunning ? "任务正在运行，请稍后再试" : "立即运行一次"} aria-label={isRunning ? `${task.title}正在运行` : `立即运行：${task.title}`} onClick={() => onRunNow(task.id)}>{isRunning ? <span className="scheduled-task-run-spinner" aria-hidden="true" /> : <Play size={15} />}</button>}
-                            <div className="scheduled-task-menu-wrap">
-                              <button type="button" className="scheduled-task-more" aria-label={`更多操作：${task.title}`} aria-expanded={menuTaskId === task.id} onClick={() => setMenuTaskId((current) => current === task.id ? null : task.id)}><MoreHorizontal size={18} /></button>
-                              {menuTaskId === task.id && <div className="scheduled-task-menu"><button type="button" onClick={() => openEdit(task)}><Pencil size={14} />编辑</button><button type="button" className="is-danger" onClick={() => confirmDelete(task)}><Trash2 size={14} />删除</button></div>}
-                            </div>
+                            <RowActionsMenu
+                              label={`更多操作：${task.title}`}
+                              groups={[
+                                [
+                                  { id: "run", label: isRunning ? "正在运行" : "立即运行", icon: isRunning ? <span className="scheduled-task-run-spinner" aria-hidden="true" /> : <Play size={16} />, disabled: isRunning || !task.enabled, onSelect: () => onRunNow(task.id) },
+                                ],
+                                [
+                                  { id: "edit", label: "编辑", icon: <Pencil size={16} />, onSelect: () => openEdit(task) },
+                                  { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, disabled: !onOpenTaskFolder, onSelect: () => {
+                                    void onOpenTaskFolder?.(task).catch(() => setError("无法打开文件夹，请检查目录是否存在"));
+                                  } },
+                                ],
+                                [
+                                  { id: "history", label: "运行历史", icon: <History size={16} />, onSelect: () => openTaskHistory(task.id) },
+                                  ...(delivery && delivery.status !== "delivered" && task.enabled ? [{ id: "retry", label: "重新提醒", icon: <Clock3 size={16} />, onSelect: () => onRetry(task.id) }] : []),
+                                ],
+                                [{ id: "delete", label: "删除", icon: <Trash2 size={16} />, danger: true, onSelect: () => { void confirmDelete(task); } }],
+                              ]}
+                            />
                           </div>
                           <button type="button" role="switch" aria-checked={task.enabled} aria-label={`${task.enabled ? "暂停" : "启用"}${task.title}`} className={`scheduled-task-switch${task.enabled ? " is-on" : ""}`} onClick={() => onTasksChange((current) => current.map((item) => item.id === task.id ? { ...item, enabled: !item.enabled, updatedAt: Date.now() } : item))}><span /></button>
                         </div>
@@ -681,16 +792,27 @@ export default function ScheduledTasksView({
                   </div>
                   <div className="scheduled-task-chatbox__actions">
                     <ModelSelector currentModel={draftModelId} onModelChange={setDraftModelId} />
-                  <OmniSelect
-                    ariaLabel="任务项目"
-                    placeholder="选择项目"
-                    value={draftProjectId ?? ""}
-                    options={draftProjectOptions}
-                    onChange={setDraftProjectId}
-                    disabled={draftProjectLocked}
-                  />
                   </div>
                 </div>
+              </div>
+              <div className="scheduled-task-group-field">
+                <OmniSelect
+                  ariaLabel="任务项目"
+                  menuWidth={260}
+                  leadingIcon={<FolderOpen size={14} strokeWidth={1.8} />}
+                  value={draftProjectValue}
+                  options={draftProjectOptions}
+                  actions={draftProjectActions}
+                  onChange={setDraftProjectId}
+                  disabled={draftProjectLocked}
+                />
+                <PermissionModeSelector
+                  scope="draft:scheduled-task-permission"
+                  value={draft.permissionMode}
+                  onChange={(mode) => setDraft((current) => ({ ...current, permissionMode: mode }))}
+                  ariaLabel="任务权限模式"
+                  title="选择任务权限"
+                />
               </div>
               <div className="scheduled-task-plan-row">
                 <label>
@@ -967,6 +1089,60 @@ export default function ScheduledTasksView({
             </footer>
           </section>
         </div>
+      )}
+      {spaceDialogOpen && (
+        <>
+          <div className="omni-dialog-backdrop scheduled-task-space-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !spaceSaving) setSpaceDialogOpen(false); }} />
+          <section
+            ref={spaceDialogRef}
+            className="omni-dialog scheduled-task-space-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="scheduled-task-space-title"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                if (!spaceSaving) setSpaceDialogOpen(false);
+              }
+            }}
+          >
+            <header className="omni-dialog__header">
+              <div>
+                <h2 id="scheduled-task-space-title">新建空间</h2>
+                <p className="omni-dialog__subtitle">为定时任务创建独立上下文和工作目录</p>
+              </div>
+              <button type="button" className="omni-dialog__close" aria-label="关闭" disabled={spaceSaving} onClick={() => setSpaceDialogOpen(false)}><X size={18} /></button>
+            </header>
+            <div className="omni-dialog__body scheduled-task-space-form">
+              <label className="omni-dialog__field">
+                <span className="omni-dialog__label">空间名称</span>
+                <input data-dialog-initial-focus maxLength={80} value={spaceName} onChange={(event) => setSpaceName(event.target.value)} placeholder="输入空间名称" />
+              </label>
+              <div className="omni-dialog__field">
+                <span className="omni-dialog__label">工作目录</span>
+                <div className="scheduled-task-space-directory">
+                  <span title={spaceDirectory || undefined}>{spaceDirectory || "自动创建在空间存储位置"}</span>
+                  <button type="button" className="omni-knowledge-button omni-knowledge-button--secondary" onClick={async () => {
+                    try {
+                      const selected = await openDialog({ directory: true, multiple: false, title: "选择空间工作目录" });
+                      if (typeof selected === "string" && selected.trim()) setSpaceDirectory(selected.trim());
+                    } catch (cause) {
+                      setSpaceError(cause instanceof Error ? cause.message : "选择目录失败，请重试。");
+                    }
+                  }}>选择目录</button>
+                  {spaceDirectory ? <button type="button" className="scheduled-task-space-directory__clear" onClick={() => setSpaceDirectory("")}>恢复默认</button> : null}
+                </div>
+                <span className="scheduled-task-space-hint">未指定目录时，会在空间存储根目录下创建同名文件夹。</span>
+              </div>
+              {spaceError ? <p className="scheduled-task-form-error" role="alert">{spaceError}</p> : null}
+            </div>
+            <footer className="omni-dialog__footer scheduled-task-dialog-footer">
+              <button type="button" className="omni-dialog__button omni-dialog__button--secondary" disabled={spaceSaving} onClick={() => setSpaceDialogOpen(false)}>取消</button>
+              <button type="button" className="omni-dialog__button omni-dialog__button--primary" disabled={spaceSaving} onClick={() => { void createSpace(); }}>{spaceSaving ? "创建中…" : "创建空间"}</button>
+            </footer>
+          </section>
+        </>
       )}
     </div>
   );

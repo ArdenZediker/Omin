@@ -8,6 +8,7 @@ import {
   syncAgentHostSchedules,
 } from "../app/agentHostClient";
 import type { AgentHostScheduleWake } from "../app/agentHostClient";
+import type { PermissionMode } from "../chat/permissionMode";
 import type { ScheduledTaskRecord } from "../chat/types";
 import type { ChatImage } from "../adapters/types";
 import { findLatestScheduleOccurrence } from "../chat/scheduledTaskCron";
@@ -37,6 +38,7 @@ export type ScheduledReminderActions = {
     runId?: string;
     modelId?: string;
     projectId?: string;
+    permissionMode?: PermissionMode;
     skillIds?: string[];
     knowledgeCollectionId?: string | null;
     knowledgeCollectionName?: string | null;
@@ -113,6 +115,7 @@ function deliveryFor(task: ScheduledTaskRecord, actions: ScheduledReminderAction
         return () => actions.runScheduledSessionTurn!(task.sessionId!, task.prompt, {
           ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
           ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+          ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
           ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
           ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
           ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -311,6 +314,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                     taskFingerprint: previous.taskFingerprint,
                     ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
                     ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+                    ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
                     ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                     ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                     ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -467,6 +471,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 taskFingerprint: fingerprint,
                 ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
                 ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+                ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
                 ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
                 ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
                 ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),
@@ -575,6 +580,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             runId: manualRunId,
             ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
             ...(task.projectId !== undefined ? { projectId: task.projectId } : {}),
+            ...(task.permissionMode !== undefined ? { permissionMode: task.permissionMode } : {}),
               ...(task.skillIds !== undefined ? { skillIds: task.skillIds } : {}),
               ...(task.knowledgeCollectionId !== undefined ? { knowledgeCollectionId: task.knowledgeCollectionId } : {}),
               ...(task.knowledgeCollectionName !== undefined ? { knowledgeCollectionName: task.knowledgeCollectionName } : {}),

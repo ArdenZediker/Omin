@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, ChevronDown, LoaderCircle } from "lucide-react";
+import { AppWindow, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import {
   getWorkspaceOpenAppIcon,
   listWorkspaceOpenApps,
@@ -10,13 +10,41 @@ import {
 type OpenWorkspaceMenuProps = {
   workspacePath: string;
   onError: (message: string) => void;
+  onSuccess?: () => void;
 };
 
 const CHOICE_STORAGE_KEY = "omni.open-workspace.choice";
+const APPS_STORAGE_KEY = "omni.open-workspace.apps.v1";
+const APPS_CACHE_DURATION_MS = 24 * 60 * 60 * 1000;
 const FALLBACK_APP: WorkspaceOpenApp = {
   id: "explorer",
   name: "文件资源管理器",
 };
+
+function readCachedApps(): WorkspaceOpenApp[] {
+  try {
+    const cached: unknown = JSON.parse(localStorage.getItem(APPS_STORAGE_KEY) ?? "null");
+    if (Array.isArray(cached)) {
+      const apps = cached.filter((app): app is WorkspaceOpenApp =>
+        app && typeof app.id === "string" && typeof app.name === "string",
+      );
+      if (apps.length) return apps;
+    }
+  } catch {}
+  return [FALLBACK_APP];
+}
+
+function getRememberedChoice(id: string): WorkspaceOpenApp | null {
+  const names: Record<string, string> = {
+    explorer: "文件资源管理器", vscode: "VS Code", vscodeinsiders: "VS Code Insiders",
+    intellij: "IntelliJ IDEA", pycharm: "PyCharm", windsurf: "Windsurf",
+    sublimetext: "Sublime Text", androidstudio: "Android Studio", webstorm: "WebStorm",
+    phpstorm: "PhpStorm", goland: "GoLand", rider: "Rider", rustrover: "RustRover",
+    fork: "Fork", github: "GitHub Desktop", sublimemerge: "Sublime Merge",
+    windowsterminal: "Windows Terminal", gitbash: "Git Bash",
+  };
+  return names[id] ? { id, name: names[id] } : null;
+}
 
 type AppIconProps = {
   className?: string;
@@ -32,20 +60,24 @@ function ExplorerIcon({ className }: AppIconProps) {
       focusable="false"
     >
       <path
-        d="M2.25 6.2A2.2 2.2 0 0 1 4.45 4h4.08c.58 0 1.13.23 1.54.64l1.42 1.42h8.06a2.2 2.2 0 0 1 2.2 2.2v.99H2.25V6.2Z"
-        fill="#F6B81E"
+        d="M2.5 7.4V5.8c0-1 .8-1.8 1.8-1.8h4.3l2 2h9.1c1 0 1.8.8 1.8 1.8v1.1H2.5V7.4Z"
+        fill="#E8A917"
       />
       <path
-        d="M2.25 8h19.5v9.55a2.2 2.2 0 0 1-2.2 2.2H4.45a2.2 2.2 0 0 1-2.2-2.2V8Z"
-        fill="#FFD24A"
+        d="M2.5 9h19v8.9c0 1.2-.9 2.2-2.1 2.2H4.6c-1.2 0-2.1-1-2.1-2.2V9Z"
+        fill="#FFC83D"
       />
       <path
-        d="M2.25 10.35c0-.75.61-1.35 1.35-1.35h16.8c.75 0 1.35.6 1.35 1.35v7.45a2.2 2.2 0 0 1-2.2 2.2H4.45a2.2 2.2 0 0 1-2.2-2.2v-7.45Z"
-        fill="#2F8BF0"
+        d="M3.3 10h17.4v6.2H3.3V10Z"
+        fill="#FFD96A"
       />
       <path
-        d="M2.25 10.35c0-.75.61-1.35 1.35-1.35h16.8c.75 0 1.35.6 1.35 1.35v.7H2.25v-.7Z"
-        fill="#69B3FF"
+        d="M3.3 16.2h17.4v1.7c0 1.2-.9 2.2-2.1 2.2H4.6c-.7 0-1.3-.3-1.7-.8l.4-3.1Z"
+        fill="#168BD0"
+      />
+      <path
+        d="M3.3 16.2h17.4v1.2H3.3v-1.2Z"
+        fill="#39A9E8"
       />
     </svg>
   );
@@ -225,11 +257,13 @@ function EditorIcon({
 export default function OpenWorkspaceMenu({
   workspacePath,
   onError,
+  onSuccess,
 }: OpenWorkspaceMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isOpening, setIsOpening] = useState(false);
-  const [isLoadingApps, setIsLoadingApps] = useState(true);
-  const [apps, setApps] = useState<WorkspaceOpenApp[]>([FALLBACK_APP]);
+  const [isLoadingApps, setIsLoadingApps] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState(false);
+  const [apps, setApps] = useState<WorkspaceOpenApp[]>(readCachedApps);
   const [choice, setChoice] = useState(() => {
     try {
       return localStorage.getItem(CHOICE_STORAGE_KEY) ?? "";
@@ -243,12 +277,16 @@ export default function OpenWorkspaceMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const iconRequestsRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
+  const discoveryRef = useRef(false);
+  const discoveryInFlightRef = useRef(false);
+  const preferredRefreshRef = useRef(false);
 
   const preferred =
-    apps.find((app) => app.id === choice) ?? apps[0] ?? FALLBACK_APP;
+    apps.find((app) => app.id === choice) ?? getRememberedChoice(choice) ?? apps[0] ?? FALLBACK_APP;
 
-  const loadIcon = useCallback(async (appId: string, force = false) => {
-    if (!appId || (!force && iconRequestsRef.current.has(appId))) return;
+  const loadIcon = useCallback(async (appId: string) => {
+    if (["explorer", "vscode", "vscodeinsiders", "intellij", "pycharm"].includes(appId)) return;
+    if (!appId || iconRequestsRef.current.has(appId)) return;
     iconRequestsRef.current.add(appId);
     try {
       const icon = await getWorkspaceOpenAppIcon(appId);
@@ -262,32 +300,45 @@ export default function OpenWorkspaceMenu({
     }
   }, []);
 
-  const loadApps = useCallback(async () => {
+  const loadApps = useCallback(async (force = false) => {
+    if (discoveryInFlightRef.current || (discoveryRef.current && !force)) return;
+    discoveryRef.current = true;
+    discoveryInFlightRef.current = true;
+    if (!force) {
+      try {
+        const rawCachedAt = localStorage.getItem(`${APPS_STORAGE_KEY}.updatedAt`);
+        const cachedAt = rawCachedAt ? Number(rawCachedAt) : 0;
+        if (cachedAt > 0 && Number.isFinite(cachedAt) && Date.now() - cachedAt < APPS_CACHE_DURATION_MS) {
+          discoveryInFlightRef.current = false;
+          return;
+        }
+      } catch {}
+    }
     setIsLoadingApps(true);
+    setDiscoveryError(false);
     try {
       const available = await listWorkspaceOpenApps();
       if (!mountedRef.current) return;
       if (available.length > 0) {
         setApps(available);
+        try { localStorage.setItem(APPS_STORAGE_KEY, JSON.stringify(available)); } catch {}
+        try { localStorage.setItem(`${APPS_STORAGE_KEY}.updatedAt`, String(Date.now())); } catch {}
       }
     } catch {
-      // The native Explorer fallback stays available when discovery cannot run.
+      discoveryRef.current = false;
+      if (mountedRef.current) setDiscoveryError(true);
     } finally {
+      discoveryInFlightRef.current = false;
       if (mountedRef.current) setIsLoadingApps(false);
     }
   }, []);
 
   useEffect(() => {
     mountedRef.current = true;
-    void loadApps();
     return () => {
       mountedRef.current = false;
     };
-  }, [loadApps]);
-
-  useEffect(() => {
-    void loadIcon(preferred.id);
-  }, [loadIcon, preferred.id]);
+  }, []);
 
   useEffect(() => {
     if (!workspacePath) setIsOpen(false);
@@ -295,13 +346,21 @@ export default function OpenWorkspaceMenu({
 
   useEffect(() => {
     if (!isOpen) return;
-    void Promise.all(apps.map((app) => loadIcon(app.id)));
-  }, [apps, isOpen, loadIcon]);
+    const needsPreferred = choice !== "explorer" && Boolean(choice) && !apps.some((app) => app.id === choice);
+    if (needsPreferred && !preferredRefreshRef.current) {
+      preferredRefreshRef.current = true;
+      void loadApps(true);
+      return;
+    }
+    void loadApps();
+  }, [apps, choice, isOpen, loadApps]);
 
   useEffect(() => {
     if (!isOpen) return;
-    const firstItem =
-      menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(
+      '[role="menuitem"][data-app-id]',
+    ) ?? []);
+    const firstItem = items.find((item) => item.dataset.appId === preferred.id) ?? items[0];
     firstItem?.focus();
 
     const closeOnOutsidePointer = (event: PointerEvent) => {
@@ -321,7 +380,7 @@ export default function OpenWorkspaceMenu({
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
       document.removeEventListener("keydown", closeOnEscape, true);
     };
-  }, [isOpen]);
+  }, [apps, isOpen, preferred.id]);
 
   const run = useCallback(
     async (app: WorkspaceOpenApp) => {
@@ -335,6 +394,7 @@ export default function OpenWorkspaceMenu({
         } catch {
           // The current choice still applies for this session.
         }
+        onSuccess?.();
         setIsOpen(false);
       } catch (error) {
         onError(error instanceof Error ? error.message : String(error));
@@ -342,7 +402,7 @@ export default function OpenWorkspaceMenu({
         setIsOpening(false);
       }
     },
-    [isOpening, onError, workspacePath],
+    [isOpening, onError, onSuccess, workspacePath],
   );
 
   const handleMenuKeyDown = (
@@ -385,7 +445,7 @@ export default function OpenWorkspaceMenu({
         className="main-chat-toolbar__icon-button open-workspace-menu__main"
         aria-label={`用 ${preferred.name} 打开项目`}
         title={`用 ${preferred.name} 打开工作目录：${workspacePath}`}
-        disabled={isOpening || isLoadingApps}
+        disabled={isOpening}
         onClick={() => void run(preferred)}
       >
         {preferredIcon ? (
@@ -395,7 +455,7 @@ export default function OpenWorkspaceMenu({
             alt=""
             draggable={false}
           />
-        ) : isLoadingApps ? (
+        ) : isOpening ? (
           <LoaderCircle
             className="open-workspace-menu__toolbar-icon open-workspace-menu__spinner"
             size={17}
@@ -436,12 +496,21 @@ export default function OpenWorkspaceMenu({
           aria-label="打开项目位置"
           onKeyDown={handleMenuKeyDown}
         >
+          <div className="open-workspace-menu__status">
+            <span role="status">{isLoadingApps ? "检测中…" : discoveryError ? "检测失败" : "打开方式"}</span>
+            <button type="button" role="menuitem" aria-label="刷新可用应用" title="刷新应用列表" disabled={isLoadingApps} onClick={() => void loadApps(true)}>
+              <RefreshCw size={13} className={isLoadingApps ? "open-workspace-menu__spinner" : undefined} />刷新
+            </button>
+          </div>
           {apps.map((app) => (
             <button
               key={app.id}
               type="button"
               role="menuitem"
+              data-app-id={app.id}
               disabled={isOpening}
+              onMouseEnter={() => void loadIcon(app.id)}
+              onFocus={() => void loadIcon(app.id)}
               onClick={() => void run(app)}
             >
               {icons[app.id] ? (
