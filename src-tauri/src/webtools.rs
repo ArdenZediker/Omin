@@ -4,6 +4,7 @@
 //! web_fetch 用 reqwest 抓取后做轻量 HTML→文本转换（实体解码、去脚本样式、保留链接）。
 
 use base64::Engine as _;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use regex::Regex;
 use reqwest::Client;
 use serde::Serialize;
@@ -149,7 +150,7 @@ fn percent_decode(input: &str) -> String {
 
 // ---------- web_search ----------
 
-/// 搜索后端枚举。按数组顺序依次尝试，首个非空结果即返回。
+/// 搜索后端枚举。
 #[derive(Clone, Copy, Debug)]
 enum SearchProvider {
     DuckDuckGoHtml,
@@ -362,9 +363,9 @@ async fn search_with_provider(
     Ok(results)
 }
 
-/// 依次尝试多个搜索后端，首个返回非空结果即成功。
+/// 并发尝试多个搜索后端，首个返回非空结果即成功。
 async fn multi_provider_search(query: &str, limit: usize) -> Result<Vec<WebSearchResult>, String> {
-    // 搜索请求单独使用较短超时：某一后端被墙/不可达时不卡住整体流程。
+    // 搜索请求单独使用较短超时；并发竞速避免不可达站点拖慢整个搜索。
     let client = http_client_with_timeout(10)?;
     let providers = [
         SearchProvider::DuckDuckGoHtml,
@@ -372,11 +373,18 @@ async fn multi_provider_search(query: &str, limit: usize) -> Result<Vec<WebSearc
         SearchProvider::BingGlobal,
         SearchProvider::BingCn,
     ];
-    let mut errors: Vec<String> = Vec::new();
+    let mut searches = FuturesUnordered::new();
     for provider in providers {
-        match search_with_provider(provider, &client, query, limit).await {
+        let provider_client = client.clone();
+        searches.push(async move {
+            (provider, search_with_provider(provider, &provider_client, query, limit).await)
+        });
+    }
+    let mut errors = Vec::with_capacity(providers.len());
+    while let Some((provider, result)) = searches.next().await {
+        match result {
             Ok(results) => return Ok(results),
-            Err(e) => errors.push(e),
+            Err(error) => errors.push(format!("{}: {error}", provider.label())),
         }
     }
     Err(format!("所有搜索后端均不可用：{}", errors.join("；")))
