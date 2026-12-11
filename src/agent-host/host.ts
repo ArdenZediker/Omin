@@ -257,6 +257,22 @@ export class AgentHost {
             );
         return { promptId };
       }
+      case "session.composer-input": {
+        const { sessionId, promptId, content, model, images, expectedTurn } = request.params;
+        this.trackSession(sessionId);
+        return {
+          mode: await this.runtime.submitComposerInput(sessionId, promptId, content, {
+            model,
+            images,
+            catalogSkills: this.catalogSkillsBySession.get(sessionId),
+          }, expectedTurn),
+        };
+      }
+      case "session.update-composer-queue": {
+        const { sessionId, promptId, action } = request.params;
+        this.trackSession(sessionId);
+        return { updated: await this.runtime.updateComposerQueue(sessionId, promptId, action) };
+      }
       case "session.cancel":
         this.trackSession(request.params.sessionId);
         await this.runtime.cancel(request.params.sessionId, {

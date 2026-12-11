@@ -262,6 +262,7 @@ export function createAgentModelConfig(
   return {
     provider: overrides.provider ?? model.provider,
     model: overrides.model ?? model.requestModelId ?? model.id,
+    maxContextWindow: overrides.maxContextWindow ?? model.maxContextWindow ?? model.maxTokens,
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(overrides.maxTokens !== undefined
       ? { maxTokens: overrides.maxTokens }
@@ -323,6 +324,8 @@ export async function configureAgentSessionTools(
           type: "object",
           properties: {},
         },
+        ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
+        ...(tool.timeoutMs && tool.timeoutMs > 0 ? { timeoutMs: tool.timeoutMs } : {}),
       })),
     },
   );
@@ -345,6 +348,8 @@ export async function resumeQueuedAgentRun(
       name: tool.name,
       description: tool.description ?? "",
       parameters: tool.parameters ?? { type: "object", properties: {} },
+      ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
+      ...(tool.timeoutMs && tool.timeoutMs > 0 ? { timeoutMs: tool.timeoutMs } : {}),
     })),
   });
 }

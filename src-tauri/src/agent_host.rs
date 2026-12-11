@@ -9,6 +9,8 @@ use crate::workspace_files;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -120,6 +122,65 @@ impl NativeCall {
 struct AgentHostProcess {
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
+    #[cfg(windows)]
+    _job: AgentHostJob,
+}
+
+#[cfg(windows)]
+struct AgentHostJob(isize);
+
+#[cfg(windows)]
+impl Drop for AgentHostJob {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn bind_agent_host_job(child: &Child) -> Result<AgentHostJob, String> {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job == 0 {
+            return Err(format!(
+                "创建 Agent Host Job Object 失败：GetLastError={}",
+                windows_sys::Win32::Foundation::GetLastError()
+            ));
+        }
+
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set_result = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if set_result == 0 {
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            windows_sys::Win32::Foundation::CloseHandle(job);
+            return Err(format!(
+                "配置 Agent Host Job Object 失败：GetLastError={error}"
+            ));
+        }
+
+        if AssignProcessToJobObject(job, child.as_raw_handle() as isize) == 0 {
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            windows_sys::Win32::Foundation::CloseHandle(job);
+            return Err(format!(
+                "绑定 Agent Host Job Object 失败：GetLastError={error}"
+            ));
+        }
+
+        Ok(AgentHostJob(job))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -762,6 +823,8 @@ impl AgentHostInner {
             let mut child = command.spawn().map_err(|error| {
                 format!("启动 Agent Host 失败（{}）：{error}", binary.display())
             })?;
+            #[cfg(windows)]
+            let job = bind_agent_host_job(&child)?;
             let stdin = child
                 .stdin
                 .take()
@@ -789,6 +852,8 @@ impl AgentHostInner {
                 .unwrap_or_else(|error| error.into_inner()) = Some(AgentHostProcess {
                 child,
                 stdin: Arc::new(Mutex::new(stdin)),
+                #[cfg(windows)]
+                _job: job,
             });
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.running.store(true, Ordering::SeqCst);

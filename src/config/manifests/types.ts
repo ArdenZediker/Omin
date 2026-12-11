@@ -33,6 +33,8 @@ export type ToolManifest = {
    * 与任何其他调用串行，避免同轮读写竞态。缺省视为不安全（保守默认）。
    */
   concurrencySafe?: boolean;
+  /** Optional Agent Host wall clock limit for this tool. */
+  timeoutMs?: number;
   /**
    * function calling 的参数 JSON Schema（buildChatTools 直接透传给适配器）。
    * 单参数字段与多参数字段都安全：单个字段由 chatRuntimeHelpers.extractToolCallArgs

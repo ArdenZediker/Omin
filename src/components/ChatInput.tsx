@@ -1,17 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  ArrowUp,
   BookOpen,
   Check,
   ChevronRight,
   Command,
   ListChecks,
   LoaderCircle,
+  ListEnd,
   Paperclip,
+  Pencil,
   Plus,
   Send,
   Square,
   Target,
-  MessageSquare,
   X,
 } from "lucide-react";
 import { ExpertIcon, ExpertTeamIcon } from "./icons/OmniIcons";
@@ -50,7 +52,7 @@ import { clarificationStore } from "../chat/clarification";
 import ChatClarification from "./ChatClarification";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type { ChatAttachment, ChatImage, Message } from "../adapters/types";
-import type { ChatSendOptions, ChatUsageStats } from "../chat/types";
+import type { ChatSendOptions, ChatUsageStats, ComposerFollowUp, ComposerQueueAction } from "../chat/types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { getMessageReferenceAnchor, type SessionMessageReference } from "../chat/sessionMessageReference";
@@ -58,8 +60,11 @@ import PermissionModeSelector from "./PermissionModeSelector";
 import AttachmentChip from "./AttachmentChip";
 import type { ContextUsageSnapshot } from "./ContextUsagePanel";
 import ChatStatsLine from "./ChatStatsLine";
+import MessageReferenceCard from "./MessageReferenceCard";
 import ModelSelector from "./ModelSelector";
 import { baseNameOf, isImageFile, readLocalImageAsDataURL, savePastedFileAttachment, compressImageBlob } from "./attachmentUtils";
+
+const EMPTY_QUEUED_INPUTS: readonly ComposerFollowUp[] = [];
 
 interface ChatInputProps {
   canStartNewTopic?: boolean;
@@ -87,7 +92,10 @@ interface ChatInputProps {
   onStartNewTopic?: () => void;
   onModelChange?: (modelId: string) => void;
   onSend: (content: string, images?: ChatImage[], options?: ChatSendOptions) => void | string | Promise<void | string>;
+  queuedInputs?: readonly ComposerFollowUp[];
   onCancelPendingInput?: (sessionId: string, promptId: string) => Promise<boolean>;
+  onUpdateComposerQueue?: (sessionId: string, promptId: string, action: ComposerQueueAction) => Promise<boolean>;
+  busyEnterBehavior?: ComposerFollowUp["mode"];
   supportsGenerationInput?: boolean;
   isLoading: boolean;
   isSendBlocked?: boolean;
@@ -102,6 +110,7 @@ interface ChatInputProps {
   /** 用户显式引用的历史会话消息；发送成功前展示为可移除的输入区状态。 */
   sessionMessageReferences?: SessionMessageReference[];
   onRemoveSessionMessageReference?: (anchor: string) => void;
+  onJumpToMessageAnchor?: (anchor: string) => void;
   onSessionMessageReferencesConsumed?: () => void;
   /** 空态起步卡预选知识库：点击卡片后本轮检索直接锁定该库。 */
   presetKnowledgeCollectionId?: string | null;
@@ -214,7 +223,10 @@ export default function ChatInput({
   sessionId,
   onReplaceSessionMessages,
   onSend,
+  queuedInputs = EMPTY_QUEUED_INPUTS,
   onCancelPendingInput,
+  onUpdateComposerQueue,
+  busyEnterBehavior = "steer",
   supportsGenerationInput = false,
   knowledgeCollections = [],
   experts = [],
@@ -234,6 +246,7 @@ export default function ChatInput({
   onDraftChange,
   sessionMessageReferences = [],
   onRemoveSessionMessageReference,
+  onJumpToMessageAnchor,
   onSessionMessageReferencesConsumed,
   presetKnowledgeCollectionId = null,
   presetExpertTeamId = null,
@@ -259,17 +272,11 @@ export default function ChatInput({
   const [dismissedMentionInput, setDismissedMentionInput] = useState("");
   const [caretIndex, setCaretIndex] = useState(0);
   const [textareaScrollTop, setTextareaScrollTop] = useState(0);
-  const [pendingFollowUps, setPendingFollowUps] = useState<Array<{
-    sessionId: string;
-    id: string;
-    mode: "steer" | "followup";
-    content: string;
-  }>>([]);
-  const [generationInputMode, setGenerationInputMode] = useState<"steer" | "followup">("followup");
   const [submittingSessionId, setSubmittingSessionId] = useState<string | null>(null);
+  const [queueEdit, setQueueEdit] = useState<{ id: string; content: string } | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
   const sessionIdRef = useRef(sessionId);
   const isFollowUpSubmitting = submittingSessionId !== null && submittingSessionId === sessionId;
-  const currentFollowUps = isLoading ? pendingFollowUps.filter((item) => item.sessionId === sessionId) : [];
   const builtinScopeKey = sessionId ?? `draft:${draftScopeKey ?? "default"}`;
   const [builtinSessionState, setBuiltinSessionState] = useState<BuiltinSessionState>(
     () => readBuiltinSessionState(builtinScopeKey)
@@ -450,9 +457,7 @@ export default function ChatInput({
     || isCompacting
     || selectedKnowledgeCollection
     || selectedExpert
-    || selectedExpertTeam
-    || sessionMessageReferences.length > 0
-    || currentFollowUps.length > 0,
+    || selectedExpertTeam,
   );
   const showMentionSuggestions = Boolean(mentionTrigger && !fileMentionTrigger && input !== dismissedMentionInput && mentionSuggestions.length > 0);
   const showFileSuggestions = Boolean(
@@ -516,14 +521,8 @@ export default function ChatInput({
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-    setGenerationInputMode("followup");
+    setQueueEdit(null);
   }, [sessionId]);
-
-  useEffect(() => {
-    if (!isLoading && sessionId) {
-      setPendingFollowUps((items) => items.filter((item) => item.sessionId !== sessionId));
-    }
-  }, [isLoading, sessionId]);
 
   useEffect(() => {
     const scopeChanged = draftScopeKey !== lastDraftScopeRef.current;
@@ -1068,7 +1067,7 @@ export default function ChatInput({
     ...(sessionMessageReferences.length > 0 ? { sessionMessageReferences } : {}),
   });
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (generationInputMode = busyEnterBehavior) => {
     if (activeClarification) return;
     if (
       (!trimmedInput && images.length === 0 && attachments.length === 0)
@@ -1104,12 +1103,6 @@ export default function ChatInput({
           { ...buildSendOptions(), generationInputMode },
         );
         if (typeof promptId !== "string" || !promptId) return;
-        setPendingFollowUps((current) => [...current, {
-          id: promptId,
-          sessionId,
-          mode: generationInputMode,
-          content: trimmedInput || `已追加 ${images.length + attachments.length} 个附件`,
-        }]);
         if (sessionIdRef.current !== sessionId) return;
       } catch (error) {
         if (sessionIdRef.current === sessionId) {
@@ -1135,6 +1128,36 @@ export default function ChatInput({
   };
 
   const sendDisabledTitle = isSendBlocked ? "请先配置可用模型或等待当前会话完成" : "发送消息";
+  const canSendWhileRunning = Boolean(supportsGenerationInput && sessionId && !isSendBlocked);
+  const hasDraftContent = Boolean(trimmedInput || images.length || attachments.length);
+  const busySendLabel = busyEnterBehavior === "steer" ? "插话发送" : "排队发送";
+  const complementaryMode = busyEnterBehavior === "steer" ? "followup" : "steer";
+  const canSteerQueue = canSendWhileRunning && isLoading && !queueBusy && !isFollowUpSubmitting;
+  const steerableInputs = queuedInputs.filter((item) => item.ready);
+  const showSteerQueueHint = canSteerQueue && !hasDraftContent && Boolean(onUpdateComposerQueue) && steerableInputs.length > 0;
+
+  const changeQueue = async (change: (targetSessionId: string) => Promise<unknown>, errorLabel: string) => {
+    if (!sessionId || queueBusy) return;
+    setQueueBusy(true);
+    try {
+      const changed = await change(sessionId);
+      if (changed === false && sessionIdRef.current === sessionId) setCommandNotice(errorLabel);
+    } catch {
+      if (sessionIdRef.current === sessionId) setCommandNotice(errorLabel);
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  const saveQueuedEdit = () => {
+    if (!queueEdit?.content.trim() || !onUpdateComposerQueue) return;
+    const { id, content } = queueEdit;
+    void changeQueue(async (targetSessionId) => {
+      const updated = await onUpdateComposerQueue(targetSessionId, id, { kind: "edit", content });
+      if (updated) setQueueEdit((current) => current?.id === id ? null : current);
+      return updated;
+    }, "编辑失败，请重试。");
+  };
 
   const applySuggestion = (suggestion: SlashSuggestion) => {
     const displayedCommand = getDisplayedSuggestionCommand(suggestion);
@@ -1343,7 +1366,17 @@ export default function ChatInput({
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       event.stopPropagation();
-      void handleSubmit();
+      const complementary = event.ctrlKey || event.metaKey;
+      if (complementary && showSteerQueueHint && onUpdateComposerQueue) {
+        void changeQueue(async (targetSessionId) => {
+          for (const { id } of steerableInputs) {
+            if (!await onUpdateComposerQueue(targetSessionId, id, { kind: "steer" })) return false;
+          }
+          return true;
+        }, "当前无法插话，消息可能已发送或仍在队列中。");
+        return;
+      }
+      void handleSubmit(complementary ? complementaryMode : busyEnterBehavior);
     }
   };
 
@@ -1440,6 +1473,82 @@ export default function ChatInput({
 
   return (
     <div className="chat-composer">
+      {sessionId && queuedInputs.length > 0 && (
+        <ul className="chat-composer__queue" aria-label="排队消息">
+          {queuedInputs.map(({ id, ready, message }) => (
+            <li className="chat-composer__queue-row" key={id}>
+              <ListEnd size={16} aria-hidden="true" />
+              {queueEdit?.id === id ? (
+                <>
+                  <textarea
+                    aria-label="编辑排队消息"
+                    className="chat-composer__queue-edit"
+                    rows={1}
+                    value={queueEdit.content}
+                    autoFocus
+                    ref={(element) => {
+                      if (!element) return;
+                      element.style.height = "auto";
+                      element.style.height = `${Math.min(element.scrollHeight, 160)}px`;
+                    }}
+                    onChange={(event) => {
+                      const textarea = event.currentTarget;
+                      textarea.style.height = "auto";
+                      textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+                      setQueueEdit({ id, content: textarea.value });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === "Escape") setQueueEdit(null);
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        saveQueuedEdit();
+                      }
+                    }}
+                  />
+                  <button type="button" className="message-action-button" title="保存编辑" aria-label="保存编辑" disabled={queueBusy || !queueEdit.content.trim()} onClick={saveQueuedEdit}>
+                    <Check size={15} aria-hidden="true" />
+                  </button>
+                  <button type="button" className="message-action-button" title="取消编辑" aria-label="取消编辑" onClick={() => setQueueEdit(null)}>
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="chat-composer__queue-preview" title={message.content}>
+                    {[...(message.attachments?.map((attachment) => attachment.name) ?? []),
+                      ...(message.images?.map((image) => image.name ?? "图片") ?? []), message.content]
+                      .filter(Boolean).join(" · ")}
+                  </span>
+                  {ready && onUpdateComposerQueue && (
+                    <>
+                      <button type="button" className="message-action-button" title="插话发送" aria-label="插话发送" disabled={!canSteerQueue}
+                        onClick={() => void changeQueue((targetSessionId) => onUpdateComposerQueue(targetSessionId, id, { kind: "steer" }), "当前无法插话，消息可能已发送或仍在队列中。")}
+                      >
+                        <ArrowUp size={15} aria-hidden="true" />
+                      </button>
+                      {!message.attachments?.length && !message.images?.length && !message.workspaceFileMentions?.length && (
+                        <button type="button" className="message-action-button" title="编辑排队消息" aria-label="编辑排队消息" disabled={queueBusy}
+                          onClick={() => setQueueEdit({ id, content: message.content })}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {ready && onCancelPendingInput && (
+                    <button type="button" className="message-action-button" title="移除排队消息" aria-label="移除排队消息" disabled={queueBusy}
+                      onClick={() => void changeQueue((targetSessionId) => onCancelPendingInput(targetSessionId, id), "移除失败，请重试。")}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="chat-composer__panel">
         <div className="chat-composer__body">
           {composedMedia.length > 0 && (
@@ -1475,63 +1584,21 @@ export default function ChatInput({
 
           <div className="chat-composer__editor-wrap" onPointerDown={focusComposerFromBackground}>
             <div className="chat-composer__editor">
-              {isLoading && supportsGenerationInput && (trimmedInput || images.length > 0 || attachments.length > 0) && (
-                <div className="chat-composer__generation-route" role="group" aria-label="生成中消息的发送位置">
-                  <span>发送到</span>
-                  <button
-                    type="button"
-                    className={generationInputMode === "steer" ? "is-active" : ""}
-                    aria-pressed={generationInputMode === "steer"}
-                    title="在当前回答的下一个模型步骤中加入这条指令"
-                    onClick={() => setGenerationInputMode("steer")}
-                  >
-                    当前回答
-                  </button>
-                  <button
-                    type="button"
-                    className={generationInputMode === "followup" ? "is-active" : ""}
-                    aria-pressed={generationInputMode === "followup"}
-                    title="等当前回答结束后，作为新的下一轮执行"
-                    onClick={() => setGenerationInputMode("followup")}
-                  >
-                    下一轮
-                  </button>
+              {sessionMessageReferences.length > 0 && (
+                <div className="chat-composer__references" aria-label="已引用的消息">
+                  {sessionMessageReferences.map((reference) => (
+                    <MessageReferenceCard
+                      key={getMessageReferenceAnchor(reference)}
+                      reference={reference}
+                      currentSessionId={sessionId}
+                      onJump={onJumpToMessageAnchor}
+                      onRemove={onRemoveSessionMessageReference}
+                    />
+                  ))}
                 </div>
               )}
               {hasComposerStatus && (
                 <div className="chat-composer__status">
-                  {currentFollowUps.map((followUp) => (
-                    <div
-                      key={followUp.id}
-                      className="chat-composer__status-chip-group chat-composer__status-chip--pending"
-                      title={`${followUp.mode === "steer" ? "已加入当前回答" : "已排入下一轮"}：${followUp.content}`}
-                    >
-                      <span className="chat-composer__status-chip-main">
-                        <LoaderCircle className="chat-composer__status-spinner" size={13} strokeWidth={1.8} />
-                        <span>{followUp.mode === "steer" ? "当前回答" : "下一轮"}: {followUp.content}</span>
-                      </span>
-                      {onCancelPendingInput && (
-                        <button
-                          type="button"
-                          className="chat-composer__status-chip-close"
-                          title="撤回这条待发送消息"
-                          aria-label="撤回待发送消息"
-                          onClick={() => {
-                            void onCancelPendingInput(followUp.sessionId, followUp.id).then((removed) => {
-                              setPendingFollowUps((items) => items.filter((item) => item !== followUp));
-                              if (!removed && sessionIdRef.current === followUp.sessionId) {
-                                setCommandNotice("这条消息已不在待发送队列，无法撤回。");
-                              }
-                            }).catch(() => {
-                              if (sessionIdRef.current === followUp.sessionId) setCommandNotice("撤回失败，请重试。");
-                            });
-                          }}
-                        >
-                          <X size={12} strokeWidth={1.8} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
                   {isCompacting && (
                     <div className="chat-composer__status-chip chat-composer__status-chip--pending">
                       <LoaderCircle className="chat-composer__status-spinner" size={13} strokeWidth={1.8} />
@@ -1653,29 +1720,6 @@ export default function ChatInput({
                       <X size={12} strokeWidth={1.8} />
                     </button>
                   )}
-                  {sessionMessageReferences.map((reference) => (
-                    <div
-                      key={getMessageReferenceAnchor(reference)}
-                      className="chat-composer__status-chip-group chat-composer__status-chip--reference"
-                      title={reference.excerpt}
-                    >
-                      <span className="chat-composer__status-chip-main">
-                        <MessageSquare size={13} strokeWidth={1.8} />
-                        <span>
-                          引用 {reference.sessionTitle} · #{reference.messageIndex + 1}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        className="chat-composer__status-chip-close"
-                        title="移除这条历史消息引用"
-                        aria-label="移除历史消息引用"
-                        onClick={() => onRemoveSessionMessageReference?.(getMessageReferenceAnchor(reference))}
-                      >
-                        <X size={12} strokeWidth={1.8} />
-                      </button>
-                    </div>
-                  ))}
                 </div>
               )}
               <div
@@ -1709,7 +1753,7 @@ export default function ChatInput({
                   onPaste={handlePaste}
                   onSelect={(event) => updateCaretFromTextarea(event.currentTarget)}
                   onScroll={(event) => setTextareaScrollTop(event.currentTarget.scrollTop)}
-                  placeholder="输入聊天内容..."
+                  placeholder={showSteerQueueHint ? "Ctrl/Cmd+Enter 插话发送全部排队消息" : "输入聊天内容..."}
                   className={`chat-composer__textarea hide-scrollbar${
                     showCommandTextDecoration ? " chat-composer__textarea--command-active" : ""
                   }`}
@@ -1945,20 +1989,7 @@ export default function ChatInput({
                   />
                 </div>
               )}
-              {isLoading ? (
-                <>
-                  {supportsGenerationInput && sessionId && (trimmedInput || images.length > 0 || attachments.length > 0) && (
-                    <button
-                      onClick={() => void handleSubmit()}
-                      disabled={isSendBlocked || isFollowUpSubmitting}
-                      className="chat-composer__submit"
-                      title={generationInputMode === "steer" ? "加入当前回答" : "排入下一轮"}
-                      aria-label={generationInputMode === "steer" ? "加入当前回答" : "排入下一轮"}
-                      type="button"
-                    >
-                      <Send className="chat-composer__submit-icon" size={18} strokeWidth={1.8} />
-                    </button>
-                  )}
+              {isLoading && (!canSendWhileRunning || !hasDraftContent || isFollowUpSubmitting) ? (
                   <button
                     onClick={onStop}
                     className="chat-composer__submit chat-composer__submit--stop"
@@ -1968,13 +1999,13 @@ export default function ChatInput({
                   >
                     <Square className="chat-composer__submit-icon" size={18} strokeWidth={1.8} fill="currentColor" />
                   </button>
-                </>
               ) : (
                 <button
                   onClick={() => void handleSubmit()}
-                  disabled={isSendBlocked || (!trimmedInput && images.length === 0 && attachments.length === 0)}
+                  disabled={isSendBlocked || !hasDraftContent}
                   className="chat-composer__submit"
-                  title={sendDisabledTitle}
+                  title={isLoading ? `${busySendLabel} · Ctrl/Cmd+Enter ${complementaryMode === "steer" ? "插话发送" : "排队发送"}` : sendDisabledTitle}
+                  aria-label={isLoading ? busySendLabel : sendDisabledTitle}
                   type="button"
                 >
                   <Send className="chat-composer__submit-icon" size={18} strokeWidth={1.8} />

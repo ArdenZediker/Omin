@@ -130,6 +130,29 @@ export type HostRequest =
   | {
       kind: "request";
       id: string;
+      command: "session.composer-input";
+      params: {
+        sessionId: AgentSessionId;
+        promptId: string;
+        content: string;
+        images?: AgentImage[];
+        model: AgentModelConfig;
+        expectedTurn?: number;
+      };
+    }
+  | {
+      kind: "request";
+      id: string;
+      command: "session.update-composer-queue";
+      params: {
+        sessionId: AgentSessionId;
+        promptId: string;
+        action: { kind: "edit"; content: string } | { kind: "steer"; expectedTurn: number };
+      };
+    }
+  | {
+      kind: "request";
+      id: string;
       command: "session.catalog-skills";
       params: { sessionId: AgentSessionId; catalogSkills?: import("../adapters/types").SkillUsageRecord[] };
     }
@@ -236,6 +259,8 @@ export type HostResult =
   | { sessionId: AgentSessionId }
   | { forkedSessionId: AgentSessionId }
   | { promptId: string }
+  | { mode: "steer" | "followup" }
+  | { updated: boolean }
   | { removed: boolean }
   | { running: boolean }
   | { events: AgentEvent[] }

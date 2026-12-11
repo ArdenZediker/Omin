@@ -3,6 +3,7 @@ import type { AgentEvent } from "../agent-core";
 import { ToolNotDispatchedError } from "../agent-core/tools";
 
 const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
   acknowledgeAgentHostClientToolCall: vi.fn(),
   readAgentHostClientToolDeliveries: vi.fn(),
   agentSessionStatus: vi.fn(),
@@ -30,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   subscribeAgentHostEvents: vi.fn(),
   waitAgentSessionIdle: vi.fn(),
 }));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 vi.mock("./sqliteStorage", () => ({
   readSqliteBackedJson: mocks.readSqliteBackedJson,
@@ -499,6 +502,7 @@ describe("deleteAgentHostSession", () => {
 describe("runAgentHostTurn", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.invoke.mockReset().mockResolvedValue(null);
     mocks.acknowledgeAgentHostClientToolCall.mockReset().mockResolvedValue("claim-token");
     mocks.readAgentHostClientToolDeliveries.mockReset().mockResolvedValue([]);
     mocks.readSqliteBackedJson.mockReturnValue({});
@@ -509,6 +513,35 @@ describe("runAgentHostTurn", () => {
       model: "mock-model",
     });
     mocks.waitAgentSessionIdle.mockResolvedValue(undefined);
+  });
+
+  it.each([true, false])("records workspace changes without blocking the reply when snapshots are available=%s", async (available) => {
+    let emit: ((message: unknown) => void) | undefined;
+    const changes = { workspacePath: "D:/workspace", files: [], total: 0, added: 0, deleted: 0, uncoveredPaths: [], truncated: false };
+    mocks.invoke.mockImplementation(async (command) => {
+      if (command === "begin_workspace_changes") {
+        if (!available) throw new Error("git unavailable");
+        return "snapshot-1";
+      }
+      return command === "finish_workspace_changes" ? changes : undefined;
+    });
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => { emit = listener; return () => undefined; });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => {
+        emit?.({ kind: "event", event: { seq: 1, sessionId: "host-new", at: 1, type: "assistant/message", payload: {
+          turn: 1, step: 1, message: { id: "answer", role: "assistant", createdAt: 1, content: [{ type: "text", text: "done" }] },
+        } } });
+        emit?.({ kind: "event", event: { seq: 2, sessionId: "host-new", at: 2, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } } });
+      });
+      return "prompt-1";
+    });
+    const result = await runAgentHostTurn({ omniSessionId: "omni-diff", cwd: "D:/workspace", history: [], prompt: "edit", modelId: "mock-model" });
+    expect(result.content).toBe("done");
+    expect(result.workspaceChanges).toEqual(available ? changes : undefined);
+    if (available) {
+      expect(mocks.invoke).toHaveBeenCalledWith("finish_workspace_changes", { snapshotId: "snapshot-1", observedPaths: [] });
+      expect(mocks.invoke).toHaveBeenCalledWith("discard_workspace_changes", { snapshotId: "snapshot-1" });
+    }
   });
 
   it("keeps the subscription until the aborted turn's tool receipts are projected", async () => {

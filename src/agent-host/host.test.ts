@@ -114,6 +114,63 @@ describe("AgentHost schedule restore", () => {
 });
 
 describe("AgentHost", () => {
+  it("moves one edited queue item into the active turn without resubmitting it", async () => {
+    let signalStarted!: () => void;
+    let releaseFirst!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const store = new InMemorySessionEventStore();
+    const model = { provider: "test", model: "test-model" };
+    const engine = new AgentRuntime({ store, tools: new AgentToolRegistry(), model: {
+      async *stream(request) {
+        if (request.turn === 1 && request.step === 1) {
+          signalStarted();
+          await first;
+        }
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "finish", reason: { kind: "stop" } };
+      },
+    } });
+    const host = new AgentHost(engine);
+    const sessionId = await engine.createSession({ cwd: "/workspace" });
+    const base = engine.prompt(sessionId, "start", { model });
+    await started;
+    try {
+      for (const promptId of ["leave-queued", "move-queued"]) {
+        await expect(host.handle(request(promptId, {
+          command: "session.composer-input", params: { sessionId, content: promptId, promptId, model },
+        }))).resolves.toMatchObject({ ok: true, result: { mode: "followup" } });
+      }
+      await expect(host.handle(request("edit", {
+        command: "session.update-composer-queue",
+        params: { sessionId, promptId: "move-queued", action: { kind: "edit", content: "edited" } },
+      }))).resolves.toMatchObject({ ok: true, result: { updated: true } });
+      await expect(host.handle(request("move", {
+        command: "session.update-composer-queue",
+        params: { sessionId, promptId: "move-queued", action: { kind: "steer", expectedTurn: 1 } },
+      }))).resolves.toMatchObject({ ok: true, result: { updated: true } });
+      await expect(host.handle(request("repeat", {
+        command: "session.update-composer-queue",
+        params: { sessionId, promptId: "move-queued", action: { kind: "steer", expectedTurn: 1 } },
+      }))).resolves.toMatchObject({ ok: true, result: { updated: false } });
+      const image = { src: "data:image/png;base64,AAAA", name: "shot.png" };
+      await expect(host.handle(request("steer", {
+        command: "session.composer-input",
+        params: { sessionId, content: "", images: [image], promptId: "image-steer", model, expectedTurn: 1 },
+      }))).resolves.toMatchObject({ ok: true, result: { mode: "steer" } });
+      const restored = await AgentInbox.load(sessionId, store);
+      expect(restored.nextStep).toMatchObject([{ id: "move-queued", content: "edited", steerTurn: 1 }, { id: "image-steer", images: [image], steerTurn: 1 }]);
+      expect(restored.nextTurn.map((prompt) => prompt.id)).toEqual(["leave-queued"]);
+    } finally {
+      releaseFirst();
+    }
+    await base;
+    await engine.whenIdle(sessionId);
+    const messages = (await store.read(sessionId)).filter((event) => event.type === "user/message");
+    expect(messages.slice(1).map(({ payload }) => [payload.turn, payload.step, payload.message.id])).toEqual([
+      [1, 2, "move-queued"], [1, 2, "image-steer"], [2, 1, "leave-queued"],
+    ]);
+  });
   it("returns only durable tool result receipts matching the requested call identity", async () => {
     const store = new InMemorySessionEventStore();
     const engine = new AgentRuntime({ store, model: oneTurnModel(), tools: new AgentToolRegistry() });
@@ -783,6 +840,108 @@ describe("HostStdioServer", () => {
       && message.ok)).toBe(true);
   });
 
+  it("accepts steering while an idle wait is pending and runs the queued prompt", async () => {
+    let signalStarted!: () => void;
+    let releaseFirst!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const store = new InMemorySessionEventStore();
+    const agentRuntime = new AgentRuntime({
+      store,
+      tools: new AgentToolRegistry(),
+      model: {
+        async *stream(request) {
+          if (request.turn === 1 && request.step === 1) {
+            signalStarted();
+            await first;
+          }
+          yield { type: "text-delta", text: `answer-${request.step}` };
+          yield { type: "finish", reason: { kind: "stop" } };
+        },
+      },
+    });
+    const idleWait = vi.spyOn(agentRuntime, "whenIdle");
+    const host = new AgentHost(agentRuntime);
+    const created = await host.handle(request("create", {
+      command: "session.create",
+      params: { cwd: "/workspace" },
+    }));
+    if (!created.ok || !("sessionId" in created.result)) throw new Error("session.create failed");
+    const { sessionId } = created.result;
+    const written: HostServerMessage[] = [];
+    const server = new HostStdioServer(host, (line) => {
+      written.push(JSON.parse(line) as HostServerMessage);
+    });
+    const input = createLineQueue();
+    const running = server.run(input);
+
+    input.push(JSON.stringify(request("prompt", {
+      command: "session.prompt",
+      params: { sessionId, content: "start", model: { provider: "test", model: "test-model" } },
+    })));
+    await started;
+    input.push(JSON.stringify(request("idle", {
+      command: "session.when-idle",
+      params: { sessionId },
+    })));
+    await vi.waitFor(() => expect(idleWait).toHaveBeenCalledWith(sessionId));
+    expect(written.some((message) => message.kind === "response" && message.id === "idle")).toBe(false);
+
+    input.push(JSON.stringify(request("queue", {
+      command: "session.composer-input",
+      params: {
+        sessionId,
+        promptId: "queued-prompt",
+        content: "insert this",
+        model: { provider: "test", model: "test-model" },
+      },
+    })));
+    await vi.waitFor(() => expect(written).toContainEqual(expect.objectContaining({
+      kind: "response", id: "queue", ok: true, result: { mode: "followup" },
+    })));
+
+    input.push(JSON.stringify(request("steer", {
+      command: "session.update-composer-queue",
+      params: { sessionId, promptId: "queued-prompt", action: { kind: "steer", expectedTurn: 1 } },
+    })));
+    await vi.waitFor(() => expect(written).toContainEqual(expect.objectContaining({
+      kind: "response", id: "steer", ok: true, result: { updated: true },
+    })));
+
+    input.push(JSON.stringify(request("followup", {
+      command: "session.composer-input",
+      params: {
+        sessionId,
+        promptId: "followup-prompt",
+        content: "answer next",
+        model: { provider: "test", model: "test-model" },
+      },
+    })));
+    await vi.waitFor(() => expect(written).toContainEqual(expect.objectContaining({
+      kind: "response", id: "followup", ok: true, result: { mode: "followup" },
+    })));
+
+    releaseFirst();
+    await vi.waitFor(async () => {
+      const events = await store.read(sessionId);
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "user/message",
+        payload: expect.objectContaining({ turn: 1, step: 2, message: expect.objectContaining({ id: "queued-prompt" }) }),
+      }));
+    });
+    input.close();
+    await running;
+    const events = await store.read(sessionId);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "user/message",
+      payload: expect.objectContaining({ turn: 2, step: 1, message: expect.objectContaining({ id: "followup-prompt" }) }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "assistant/message",
+      payload: expect.objectContaining({ turn: 2, step: 1 }),
+    }));
+  });
+
   it("returns a parse error and continues reading later requests", async () => {
     const host = new AgentHost(runtime());
     const written: HostServerMessage[] = [];
@@ -849,4 +1008,31 @@ describe("HostStdioServer", () => {
 
 async function* lines(values: string[]): AsyncIterable<string> {
   for (const value of values) yield value;
+}
+
+function createLineQueue() {
+  const values: string[] = [];
+  let closed = false;
+  let wake: (() => void) | undefined;
+  return {
+    push(value: string) {
+      values.push(value);
+      wake?.();
+    },
+    close() {
+      closed = true;
+      wake?.();
+    },
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        if (values.length > 0) {
+          yield values.shift()!;
+          continue;
+        }
+        if (closed) return;
+        await new Promise<void>((resolve) => { wake = resolve; });
+        wake = undefined;
+      }
+    },
+  };
 }

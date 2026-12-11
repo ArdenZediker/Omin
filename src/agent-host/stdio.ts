@@ -28,14 +28,22 @@ export class HostStdioServer {
   }
 
   async run(input: AsyncIterable<string>): Promise<void> {
+    const idleWaits = new Set<Promise<void>>();
     for await (const line of input) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      // Preserve command order on one connection. Commands that only enqueue
-      // work still return before the driver finishes; `when-idle` and
-      // cancellation remain safe to send after the enqueue response.
-      await this.handleLine(trimmed);
+      if (!this.isIdleWait(trimmed)) {
+        await this.handleLine(trimmed);
+        continue;
+      }
+      const idleWait = this.handleLine(trimmed);
+      idleWaits.add(idleWait);
+      void idleWait.then(
+        () => idleWaits.delete(idleWait),
+        () => idleWaits.delete(idleWait),
+      );
     }
+    await Promise.all(idleWaits);
     await this.writeTail;
   }
 
@@ -87,6 +95,15 @@ export class HostStdioServer {
     }
     const response: HostResponse = await this.host.handle(request);
     await this.send(response);
+  }
+
+  private isIdleWait(line: string): boolean {
+    try {
+      const request = JSON.parse(line) as Partial<HostRequest>;
+      return request.kind === "request" && request.command === "session.when-idle";
+    } catch {
+      return false;
+    }
   }
 
   private send(message: unknown): Promise<void> {

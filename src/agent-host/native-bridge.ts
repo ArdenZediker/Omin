@@ -7,6 +7,7 @@ import { ToolNotDispatchedError, ToolOutcomeUnknownError, checkToolDispatch } fr
 
 export interface NativeToolDescriptor extends AgentToolSchema {
   parallelSafe?: boolean;
+  timeoutMs?: number;
 }
 
 export interface NativeToolExecutionContext {
@@ -16,6 +17,7 @@ export interface NativeToolExecutionContext {
   step: number;
   modelCallId?: string;
   signal: AbortSignal;
+  timeoutMs?: number;
   /** Marks calls that cannot wait for a disconnected interactive client. */
   unattended?: boolean;
 }
@@ -117,11 +119,12 @@ export class NativeStdioBridge implements NativeToolBridge {
       }
     };
     const promise = new Promise<ToolExecutionResult>((resolve, reject) => {
+      const timeoutMs = context.timeoutMs && context.timeoutMs > 0 ? context.timeoutMs : this.timeoutMs;
       let timer = setTimeout(() => {
         this.takePending(id);
         sendCancel("tool response timed out", true);
         reject(new ToolOutcomeUnknownError(`工具「${tool}」等待执行端响应超时；执行结果未知，需要人工核对。`));
-      }, this.timeoutMs);
+      }, timeoutMs);
       const onAbort = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
@@ -314,7 +317,9 @@ export class NativeToolController {
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters,
+        ...(tool.timeoutMs && tool.timeoutMs > 0 ? { timeoutMs: tool.timeoutMs } : {}),
         executionMode: tool.parallelSafe === true ? "parallel" : "exclusive",
+        parallelSafe: tool.parallelSafe === true,
         execute: (context) => this.requireBridge().call(
           tool.name,
           context.call.arguments,
@@ -325,6 +330,7 @@ export class NativeToolController {
             step: context.step,
             modelCallId: context.call.id,
             signal: context.signal,
+            ...(tool.timeoutMs && tool.timeoutMs > 0 ? { timeoutMs: tool.timeoutMs } : {}),
             ...(context.unattended ? { unattended: true } : {}),
           },
         ),

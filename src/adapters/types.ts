@@ -1,6 +1,6 @@
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
 import type { Artifact } from "../chat/artifacts";
-import type { FileDiff } from "../chat/fileDiff";
+import type { FileDiff, WorkspaceChangesSummary } from "../chat/fileDiff";
 import type { ChatOptions, ReasoningEffort } from "./chatOptions";
 
 // Omni - 多模型适配层
@@ -85,6 +85,8 @@ export interface Message {
   reasoning?: string;
   /** 本轮 token 用量；estimated=true 表示模型未返回精确 usage，由本地规则估算。 */
   turnUsage?: ChatTurnUsage;
+  /** Agent Host 按本轮起止工作区快照计算出的净变更。 */
+  workspaceChanges?: WorkspaceChangesSummary;
   /** 该消息关联的产物（AI 生成的文件/网页/技能等），UI 渲染产物卡片 */
   artifacts?: Artifact[];
   /** 随本轮回复附带的上下文压缩轨迹；只记元数据，不保存被压缩正文。 */
@@ -311,6 +313,9 @@ export type SkillUsageRecord = {
 export interface ChatToolParam {
   name: string;
   description?: string;
+  /** Host execution policy; omitted values use the conservative exclusive default. */
+  parallelSafe?: boolean;
+  timeoutMs?: number;
   /** JSON Schema（OpenAI 兼容接口直接透传；Claude/Gemini 内部转换） */
   parameters?: Record<string, unknown>;
 }

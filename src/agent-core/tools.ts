@@ -75,7 +75,10 @@ export interface AgentToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** Optional per-tool wall clock limit, matching DSH timeout-policy semantics. */
+  timeoutMs?: number;
   executionMode?: ToolExecutionMode;
+  parallelSafe?: boolean;
   /**
    * Runtime classification based on parsed arguments. Returning exactly true
    * permits overlap with other parallel-safe calls; everything else is an
@@ -124,6 +127,8 @@ export class AgentToolRegistry {
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
+      ...(tool.timeoutMs && tool.timeoutMs > 0 ? { timeoutMs: tool.timeoutMs } : {}),
+      ...(tool.parallelSafe === true || tool.executionMode === "parallel" ? { parallelSafe: true } : {}),
     }));
   }
 

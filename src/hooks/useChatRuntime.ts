@@ -7,7 +7,7 @@ import { COMPACT_WINDOW_LABEL, CURRENT_MODEL_STORAGE_KEY, MAIN_WINDOW_LABEL, PET
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { loadBasicSettings } from "../app/settingsStore";
 import { snapshotAttachments } from "../app/outputStorage";
-import { cancelAgentHostTurn, getActiveAgentHostTurn, queueAgentHostFollowUp, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn } from "../app/agentHostRuntime";
+import { cancelAgentHostTurn, getActiveAgentHostTurn, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn, submitAgentHostComposerInput, updateAgentHostComposerQueue } from "../app/agentHostRuntime";
 import { upsertModelRetryStep } from "../chat/agentHostProjection";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
@@ -40,13 +40,13 @@ import { expertTeamRegistry } from "../plugins/expertTeams";
 import { requestConfirmation, type ConfirmationScope } from "../chat/confirmationGate";
 import { createPlanApprovalRun, PLAN_APPROVAL_TOOL, SUBMIT_PLAN_FOR_APPROVAL } from "../chat/planApproval";
 import { buildBuiltinSessionContext, migrateBuiltinSessionState, readBuiltinSessionState } from "../chat/builtinCommandState";
-import { promoteDraftPermissionMode } from "../chat/permissionMode";
+import { promoteDraftPermissionMode, setPermissionMode, type PermissionMode } from "../chat/permissionMode";
 import { CLARIFICATION_TOOL, clarificationStore, createClarificationHandler } from "../chat/clarification";
 import { CLARIFICATION_TOOL_NAME } from "../chat/clarificationProtocol";
 import { appendArtifact, notifyArtifactsChanged, NO_PROJECT_ARTIFACT_KEY, type Artifact } from "../chat/artifacts";
 import { executeMcpToolCall, isConnectorTrusted, listActiveMcpTools, listConnectedMcpServers } from "../plugins/mcp";
 import type { TaskExecutionResult, TaskRuntimeState } from "../chat/taskTypes";
-import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession, ScheduledTaskRecord } from "../chat/types";
+import type { Project, ChatExecutionResult, ChatSendOptions, ChatStep, ChatSession, ComposerFollowUp, ComposerQueueAction, ScheduledTaskRecord } from "../chat/types";
 import type { ProjectMemoryRecord, SessionSummaryRecord } from "../chat/types";
 import type { PetThoughtState } from "../app/types";
 import type { ViewMode } from "../app/types";
@@ -113,20 +113,15 @@ const ENABLE_AGENT_HOST_TURNS = resolveAgentHostTurnsEnabled(
   import.meta.env.VITE_OMNI_AGENT_HOST,
 );
 
-type PendingAgentHostFollowUp = {
-  id: string;
-  hostPromptId?: string;
-  mode: "steer" | "followup";
-  message: Message;
-};
+const EMPTY_FOLLOW_UPS: readonly ComposerFollowUp[] = [];
 
 function composeAgentHostTurnMessages(
   baseMessages: Message[],
-  pendingInputs: PendingAgentHostFollowUp[],
+  pendingInputs: readonly ComposerFollowUp[],
   turnReplies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>,
   artifacts: Artifact[],
 ): Message[] {
-  const pendingById = new Map(pendingInputs.map((item) => [item.hostPromptId ?? item.id, item.message]));
+  const pendingById = new Map(pendingInputs.map((item) => [item.id, item.message]));
   const messages = [...stripPendingPlaceholder(baseMessages)];
   for (const turn of turnReplies) {
     for (const promptId of turn.promptIds) {
@@ -237,7 +232,8 @@ export function useChatRuntime({
   const loadingSessionIdsRef = useRef<Set<string>>(new Set());
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const sessionRunIdsRef = useRef<Map<string, number>>(new Map());
-  const pendingAgentHostFollowUpsRef = useRef<Map<string, PendingAgentHostFollowUp[]>>(new Map());
+  const [composerFollowUps, setComposerFollowUps] = useState<ReadonlyMap<string, ComposerFollowUp[]>>(() => new Map());
+  const pendingAgentHostFollowUpsRef = useRef<Map<string, ComposerFollowUp[]>>(new Map());
   // 任务级隔离状态：当前 run 的 taskId、按工作区的写串行队列、当前写占用者（taskId）。
   const currentTaskIdRef = useRef<Map<string, string>>(new Map());
   const workspaceWriteQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -252,8 +248,6 @@ export function useChatRuntime({
    *
    * 停用即不可用：`listExperts()` 已按 enabled 过滤，若这里不判，被关掉的专家仍能通过
    * `@专家` 手动激活，与「开启才可用」的口径矛盾。
-   * 注意：**委派准入（项目绑定）不在这里** —— 手动 `@专家` 是用户本人显式选择，应当放行；
-   * 项目绑定只约束模型自动委派，那一道闸在 `chat/subAgent.ts` + `chat/expertDelegation.ts`。
    */
   const resolveExpertForSubAgent = useCallback((id: string) => {
     if (!pluginRegistry.isEnabled(id)) return null;
@@ -278,13 +272,37 @@ export function useChatRuntime({
     activeChatIdRef.current = activeChatId;
   }, [activeChatId]);
 
-  const takePendingAgentHostFollowUpEntries = useCallback((sessionId: string | null | undefined): PendingAgentHostFollowUp[] => {
+  const updateComposerFollowUps = useCallback((sessionId: string, update: (items: ComposerFollowUp[]) => ComposerFollowUp[]) => {
+    const current = pendingAgentHostFollowUpsRef.current;
+    const items = current.get(sessionId) ?? [];
+    const next = update(items);
+    if (items === next || (!items.length && !next.length)) return;
+    const pending = new Map(current);
+    if (next.length > 0) pending.set(sessionId, next);
+    else pending.delete(sessionId);
+    pendingAgentHostFollowUpsRef.current = pending;
+    setComposerFollowUps(pending);
+  }, []);
+
+  const takePendingAgentHostFollowUpEntries = useCallback((
+    sessionId: string | null | undefined,
+    promptIds: readonly string[],
+  ): readonly ComposerFollowUp[] => {
     if (!sessionId) return [];
     const pending = pendingAgentHostFollowUpsRef.current.get(sessionId);
     if (!pending?.length) return [];
-    pendingAgentHostFollowUpsRef.current.delete(sessionId);
-    return pending;
-  }, []);
+    const consumedIds = new Set(promptIds);
+    if (consumedIds.size === 0) return [];
+    const consumed = pending.filter((item) => consumedIds.has(item.id));
+    if (consumed.length === 0) return [];
+    updateComposerFollowUps(sessionId, (items) => items.filter((item) => !consumedIds.has(item.id)));
+    return consumed;
+  }, [updateComposerFollowUps]);
+
+  const clearPendingAgentHostFollowUpEntries = useCallback((sessionId: string | null | undefined) => {
+    if (!sessionId) return;
+    updateComposerFollowUps(sessionId, () => []);
+  }, [updateComposerFollowUps]);
 
   const setSessionLoading = useCallback((sessionId: string, loading: boolean) => {
     const next = new Set(loadingSessionIdsRef.current);
@@ -304,12 +322,18 @@ export function useChatRuntime({
   const handleRemovePendingAgentHostInput = useCallback(async (sessionId: string, promptId: string) => {
     const removed = await removePendingAgentHostInput(sessionId, promptId);
     if (!removed) return false;
-    const remaining = (pendingAgentHostFollowUpsRef.current.get(sessionId) ?? [])
-      .filter((item) => item.hostPromptId !== promptId);
-    if (remaining.length > 0) pendingAgentHostFollowUpsRef.current.set(sessionId, remaining);
-    else pendingAgentHostFollowUpsRef.current.delete(sessionId);
+    updateComposerFollowUps(sessionId, (items) => items.filter((item) => item.id !== promptId));
     return true;
-  }, []);
+  }, [updateComposerFollowUps]);
+
+  const handleUpdateComposerQueue = useCallback(async (sessionId: string, promptId: string, action: ComposerQueueAction) => {
+    const updated = await updateAgentHostComposerQueue(sessionId, promptId, action);
+    if (!updated) return false;
+    updateComposerFollowUps(sessionId, (items) => items.map((item) => item.id !== promptId ? item : action.kind === "steer"
+      ? { ...item, mode: "steer", deliveryMode: "steer" }
+      : { ...item, message: { ...item.message, content: action.content.trim() } }));
+    return true;
+  }, [updateComposerFollowUps]);
 
   const startSessionRun = useCallback(
     (sessionId: string | null | undefined, abortController: AbortController) => {
@@ -687,7 +711,7 @@ export function useChatRuntime({
             throw new Error("后台子 Agent 无权调用此工具。");
           }
           if (call.name.startsWith("mcp__")) {
-            return executeMcpToolCall(call.name, call.arguments, options.project?.allowedConnectorIds, undefined, signal);
+            return executeMcpToolCall(call.name, call.arguments, undefined, signal);
           }
           const { args, rawObject } = extractToolCallArgsDetailed(call.arguments);
           const result = await executeLocalTool({
@@ -1456,6 +1480,9 @@ export function useChatRuntime({
               ? { compactionTraces: taskResult.finalResult.compactionTraces }
               : {}),
             ...(turnUsage ? { turnUsage } : {}),
+            ...(taskResult.finalResult.workspaceChanges
+              ? { workspaceChanges: taskResult.finalResult.workspaceChanges }
+              : {}),
             ...(taskResult.finalResult.agentHost
               ? { agentHost: taskResult.finalResult.agentHost }
               : {}),
@@ -1527,9 +1554,9 @@ export function useChatRuntime({
       let streamedProjectReply = "";
       const streamedFilter = createStructuredOutputFilter();
       let streamedReasoning = "";
-      const updateStreamPreview = createPreviewThrottler(16, () => setLastProjectContent(sessionId, streamedFilter.getVisibleText()));
+      const updateStreamPreview = createPreviewThrottler(80, () => setLastProjectContent(sessionId, streamedFilter.getVisibleText()));
       const updateThoughtPreview = createPreviewThrottler(66, () => updatePetThought(petThoughtId, sessionId, conversationMessages, streamedFilter.getVisibleText()));
-      const updateReasoningPreview = createPreviewThrottler(33, () => setLastProjectReasoning(sessionId, streamedReasoning));
+      const updateReasoningPreview = createPreviewThrottler(80, () => setLastProjectReasoning(sessionId, streamedReasoning));
       // 推理增量合入时间线（WorkBuddy 式逐字上屏）：33ms 节流冲刷，避免每个网络分片触发一次 setState
       let pendingReasoningDelta = "";
       const flushReasoningDelta = createPreviewThrottler(33, () => {
@@ -1551,7 +1578,7 @@ export function useChatRuntime({
           resolveEnabledToolNames(executionProject);
 
         // 子 Agent 调度上下文：本轮任务运行期间允许主模型通过 agent 工具派出只读子 Agent
-        const runTools = [...buildChatTools(executionProject), ...listActiveMcpTools(executionProject?.allowedConnectorIds)];
+        const runTools = [...buildChatTools(executionProject), ...listActiveMcpTools()];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(sessionId, runId, abortController, step)) {
             updateExpertTeamParentStep(sessionId, step);
@@ -1568,17 +1595,16 @@ export function useChatRuntime({
           parentSessionId: sessionId ?? undefined,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
-          allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
           project: executionProject,
           signal: abortController.signal,
           tools: runTools,
-          executeToolCall: (call) => executeToolCall(call, executionProject?.allowedConnectorIds, undefined, undefined, undefined, sessionId, toolScope.signal, toolScope),
+          executeToolCall: (call) => executeToolCall(call, undefined, undefined, undefined, sessionId, toolScope.signal, toolScope),
           resolveExpert: resolveExpertForSubAgent,
           onToolStep: handleToolStep,
         };
         const turnSubAgentContext = subAgentContextRef.current;
         turnSubAgentContext.executeToolCall = (toolCall, callSignal) =>
-          executeToolCall(toolCall, executionProject?.allowedConnectorIds, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope, callSignal);
+          executeToolCall(toolCall, undefined, turnSubAgentContext, undefined, sessionId, toolScope.signal, toolScope, callSignal);
         turnSubAgentContext.manageBackgroundSubAgent = createBackgroundSubAgentManager(() => sessionId);
         turnSubAgentContext.signal = abortController.signal;
         if (ENABLE_AGENT_HOST_TURNS) {
@@ -1672,6 +1698,10 @@ export function useChatRuntime({
           toolOutput: taskResult.toolResult?.outputText,
         }, streamedProjectReply);
         if (!projectReply.trim() && !hasStructuredOutput) {
+          updateStreamPreview(true);
+          updateThoughtPreview(true);
+          updateReasoningPreview(true);
+          flushReasoningDelta(true);
           const emptyMessage = taskResult.error || "模型没有返回任何内容：请检查该模型的接口地址、密钥或额度后重试";
           setError(emptyMessage);
           // 注意：不回滚消息列表，保留流式期间已渲染的 partial 内容
@@ -1726,6 +1756,10 @@ export function useChatRuntime({
           return;
         }
 
+        updateStreamPreview(true);
+        updateThoughtPreview(true);
+        updateReasoningPreview(true);
+        flushReasoningDelta(true);
         setError(runError instanceof Error ? runError.message : "回复失败");
         // 注意：不回滚消息列表，保留流式期间已渲染的 partial 内容（模型/网络报错时 PRESERVE，而非 UNDO）
         if (isCurrentPetThought(petThoughtId, sessionId)) {
@@ -1847,18 +1881,11 @@ export function useChatRuntime({
   const executeToolCall = useCallback(
     async (
       toolCall: ChatToolCall,
-      /**
-       * 调用发生时所处项目的连接器白名单。**必须由调用方传入**，不能在这里读
-       * `resolvedActiveProject`：定时任务可以带着 `targetProject` 在后台跑，此刻 UI 的
-       * 活动项目可能是另一个 —— 读全局会拿错项目的白名单，把该项目本已放行的连接器
-       * 误判成「未启用」而拒掉一次合法调用。
-       */
-      allowedConnectorIds?: string[],
       /** 该次运行所属专家的技能边界；必须随调用传入，避免后台任务串用 UI 当前专家。 */
       allowedSkillIds?: readonly string[],
       /** Bind agent dispatch to the originating turn instead of the shared latest-run ref. */
       runSubAgentContext?: SubAgentRunContext,
-      /** 任务级连接器范围；undefined 表示沿用项目范围，空数组表示禁用连接器。 */
+      /** 任务级连接器范围；undefined 表示使用全局可用连接器，空数组表示禁用连接器。 */
       selectedConnectorIds?: string[],
       sessionId?: string | null,
       signal?: AbortSignal,
@@ -1885,7 +1912,7 @@ export function useChatRuntime({
       }
       // MCP 连接器工具：mcp__{serverId}__{toolName}
       if (toolCall.name.startsWith("mcp__")) {
-        return executeMcpToolCall(toolCall.name, toolCall.arguments, allowedConnectorIds, selectedConnectorIds, callSignal ?? toolRunScope?.signal ?? signal);
+        return executeMcpToolCall(toolCall.name, toolCall.arguments, selectedConnectorIds, callSignal ?? toolRunScope?.signal ?? signal);
       }
       // 校验用未经变换的原始对象：args 在上游被有意拆过（单字段拆成裸值、manifest 拆包），
       // 拿它比对 schema 会误判；执行仍用 args，行为完全不变。
@@ -1937,8 +1964,6 @@ export function useChatRuntime({
       sessionId: string | null | (() => string | null),
       taskId: string,
       workspacePath: string,
-      /** 该次运行所属项目的连接器白名单，原样透传给 executeToolCall 的 MCP 校验。 */
-      allowedConnectorIds?: string[],
       allowedSkillIds?: readonly string[],
       runSubAgentContext?: SubAgentRunContext,
       selectedConnectorIds?: string[],
@@ -1982,7 +2007,7 @@ export function useChatRuntime({
             .then(() => {
               checkToolDispatch(callSignal ?? scopedToolRun?.signal);
               workspaceWriteOwnerRef.current.set(wsKey, liveTaskId);
-              return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
+              return executeToolCall(toolCall, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
             });
           // A stopped queued call can report immediately, but it cannot let
           // the next call bypass the write that is still in progress.
@@ -1997,7 +2022,7 @@ export function useChatRuntime({
           workspaceWriteQueueRef.current.set(wsKey, tail);
           return run;
         }
-        return executeToolCall(toolCall, allowedConnectorIds, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
+        return executeToolCall(toolCall, allowedSkillIds, runSubAgentContext, selectedConnectorIds, currentSessionId, scopedToolRun?.signal, scopedToolRun, callSignal);
       },
     [executeToolCall, requestConfirmation]
   );
@@ -2009,6 +2034,7 @@ export function useChatRuntime({
       runId?: string;
       modelId?: string;
       projectId?: string;
+      permissionMode?: PermissionMode;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -2061,19 +2087,17 @@ export function useChatRuntime({
         const catalog = assembleSkillCatalog({ project: targetProject, expertSkillIds: enabledSkillIds });
         const usable = new Set([...catalog.modelEntries, ...catalog.userEntries].map((skill) => skill.id));
         const unavailable = enabledSkillIds.filter((id) => !usable.has(id));
-        if (unavailable.length) throw new ScheduledTaskSetupError(`定时任务选择的技能不可用：${unavailable.join("、")}。请检查任务和项目的技能设置。`);
+        if (unavailable.length) throw new ScheduledTaskSetupError(`定时任务选择的技能不可用：${unavailable.join("、")}。请检查任务的技能选择与扩展中心的启用状态。`);
       }
       if (options?.scheduledTaskRun && selectedConnectorIds?.length) {
         const connected = new Set(listConnectedMcpServers().map((server) => server.connectorId));
         const connectors = pluginRegistry.listEnabledConnectors();
-        const allowedProjectConnectors = targetProject?.allowedConnectorIds ?? [];
         const unavailable = selectedConnectorIds.filter((id) => {
           const manifest = connectors.find((connector) => connector.id === id);
-          const outsideProject = allowedProjectConnectors.length > 0 && !allowedProjectConnectors.includes(id);
-          return !manifest || !isConnectorTrusted(manifest) || !connected.has(id) || outsideProject;
+          return !manifest || !isConnectorTrusted(manifest) || !connected.has(id);
         });
         if (unavailable.length) {
-          throw new ScheduledTaskSetupError(`定时任务选择的连接器不可用或不在项目授权范围内：${unavailable.join("、")}。请检查连接器和项目设置。`);
+          throw new ScheduledTaskSetupError(`定时任务选择的连接器不可用：${unavailable.join("、")}。请检查连接器是否已启用、信任并连接。`);
         }
       }
       const systemPrompt = [
@@ -2124,6 +2148,9 @@ export function useChatRuntime({
         : getWorkspacePathForSession(session.id);
       const builtin = readBuiltinSessionState(session.id);
       const unattended = options?.background || options?.scheduledTaskRun;
+      if (options?.scheduledTaskRun && options.permissionMode) {
+        setPermissionMode(options.permissionMode, session.id);
+      }
       const toolScope: ToolRunScope = {
         sessionId: session.id,
         project: targetProject,
@@ -2141,9 +2168,9 @@ export function useChatRuntime({
       let streamedProjectReply = "";
       const streamedFilter = createStructuredOutputFilter();
       let streamedReasoning = "";
-      const updateStreamPreview = createPreviewThrottler(16, () => setLastProjectContent(session.id, streamedFilter.getVisibleText()));
+      const updateStreamPreview = createPreviewThrottler(80, () => setLastProjectContent(session.id, streamedFilter.getVisibleText()));
       const updateThoughtPreview = createPreviewThrottler(66, () => updatePetThought(petThoughtId, session.id, conversationMessagesForTask, streamedFilter.getVisibleText()));
-      const updateReasoningPreview = createPreviewThrottler(33, () => setLastProjectReasoning(session.id, streamedReasoning));
+      const updateReasoningPreview = createPreviewThrottler(80, () => setLastProjectReasoning(session.id, streamedReasoning));
       // 推理增量合入时间线：33ms 节流冲刷
       let pendingReasoningDelta = "";
       const flushReasoningDelta = createPreviewThrottler(33, () => {
@@ -2157,7 +2184,7 @@ export function useChatRuntime({
         // 子 Agent 调度上下文：本轮任务运行期间允许主模型通过 agent 工具派出只读子 Agent
         const runTools = [
           ...buildChatTools(targetProject).filter((tool) => !options?.scheduledTaskRun || tool.name !== "save_scheduled_task"),
-          ...listActiveMcpTools(targetProject?.allowedConnectorIds, selectedConnectorIds),
+          ...listActiveMcpTools(selectedConnectorIds),
         ];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(session.id, runId, abortController, step)) {
@@ -2171,7 +2198,7 @@ export function useChatRuntime({
           if (options?.scheduledTaskRun && toolCall.name === "save_scheduled_task") {
             throw new Error("这是一轮已存在定时任务的运行，不能在运行过程中再创建或修改定时任务。");
           }
-          return makeTaskToolExecutor(session.id, taskId, taskWs, targetProject?.allowedConnectorIds, enabledSkillIds, context, selectedConnectorIds, toolScope)(toolCall, callSignal);
+          return makeTaskToolExecutor(session.id, taskId, taskWs, enabledSkillIds, context, selectedConnectorIds, toolScope)(toolCall, callSignal);
         };
         contextSignalRef.current = abortController.signal;
         subAgentContextRef.current = {
@@ -2180,7 +2207,6 @@ export function useChatRuntime({
           parentSessionId: session.id,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
-          allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
           project: targetProject,
           signal: abortController.signal,
           tools: runTools,
@@ -2312,6 +2338,10 @@ export function useChatRuntime({
             return;
           }
 
+          updateStreamPreview(true);
+          updateThoughtPreview(true);
+          updateReasoningPreview(true);
+          flushReasoningDelta(true);
           setError(taskResult.error || "任务执行失败");
           // A failed model call can already have streamed text/tool steps. Keep
           // the persisted reply instead of replacing it with the input snapshot.
@@ -2373,6 +2403,10 @@ export function useChatRuntime({
           return;
         }
 
+        updateStreamPreview(true);
+        updateThoughtPreview(true);
+        updateReasoningPreview(true);
+        flushReasoningDelta(true);
         const message = replyError instanceof Error ? replyError.message : "发送消息失败";
         setError(message);
         setConversationMessagesForSession(sessionId, conversationMessagesForTask);
@@ -2441,6 +2475,7 @@ export function useChatRuntime({
       runId?: string;
       modelId?: string;
       projectId?: string;
+      permissionMode?: PermissionMode;
       skillIds?: string[];
       knowledgeCollectionId?: string | null;
       knowledgeCollectionName?: string | null;
@@ -2562,37 +2597,26 @@ export function useChatRuntime({
           ...(fileReferences.mentions.length ? { workspaceFileMentions: fileReferences.mentions } : {}),
         };
         const pendingId = generateTaskId();
-        const pending = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
-        pendingAgentHostFollowUpsRef.current.set(activeChatId, [...pending, { id: pendingId, mode, message: pendingMessage }]);
+        updateComposerFollowUps(activeChatId, (items) => [...items, { id: pendingId, mode, message: pendingMessage }]);
         try {
           const attachmentContext = await buildAttachmentContext(attachments);
           if (!isSessionLoading(activeChatId) || sessionRunIdsRef.current.get(activeChatId) !== generationRunId) {
             throw new Error("当前回答已结束，请将这条消息作为新消息发送。");
           }
-          const inputOptions = {
+          const acceptedMode = await submitAgentHostComposerInput({
             omniSessionId: activeChatId,
+            promptId: pendingId,
             content: [content, attachmentContext, fileReferences.context].filter(Boolean).join("\n\n"),
             images,
             modelId: executionModel,
-          };
-          const promptId = mode === "steer"
-            ? await steerAgentHostTurn({ ...inputOptions, expected })
-            : await queueAgentHostFollowUp(inputOptions);
-          const current = pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [];
-          const pendingIndex = current.findIndex((item) => item.id === pendingId);
-          if (pendingIndex >= 0) {
-            const confirmed = [...current];
-            confirmed[pendingIndex] = { ...confirmed[pendingIndex], hostPromptId: promptId };
-            pendingAgentHostFollowUpsRef.current.set(activeChatId, confirmed);
-          }
-          return promptId;
+            expected: mode === "steer" ? expected : undefined,
+          });
+          updateComposerFollowUps(activeChatId, (items) => items.map((item) => item.id === pendingId
+            ? { ...item, deliveryMode: acceptedMode, ready: true }
+            : item));
+          return pendingId;
         } catch (steerError) {
-          const remaining = (pendingAgentHostFollowUpsRef.current.get(activeChatId) ?? [])
-            .filter((item) => item.id !== pendingId);
-          if (remaining.length > 0) pendingAgentHostFollowUpsRef.current.set(activeChatId, remaining);
-          else pendingAgentHostFollowUpsRef.current.delete(activeChatId);
-          const message = steerError instanceof Error ? steerError.message : "追加消息失败";
-          setError(message);
+          updateComposerFollowUps(activeChatId, (items) => items.filter((item) => item.id !== pendingId));
           throw steerError;
         }
         return;
@@ -2638,14 +2662,14 @@ export function useChatRuntime({
       let streamedProjectReply = "";
       const streamedFilter = createStructuredOutputFilter();
       let streamedReasoning = "";
-      const updateStreamPreview = createPreviewThrottler(16, () => setLastProjectContent(sessionId, streamedFilter.getVisibleText()));
+      const updateStreamPreview = createPreviewThrottler(80, () => setLastProjectContent(sessionId, streamedFilter.getVisibleText()));
       const updateThoughtPreview = createPreviewThrottler(66, () => {
         if (!hasPetThought) {
           return;
         }
         updatePetThought(petThoughtId, sessionId, conversationMessagesForTask, streamedFilter.getVisibleText());
       });
-      const updateReasoningPreview = createPreviewThrottler(33, () => setLastProjectReasoning(sessionId, streamedReasoning));
+      const updateReasoningPreview = createPreviewThrottler(80, () => setLastProjectReasoning(sessionId, streamedReasoning));
       // 推理增量合入时间线：sessionId 可能在 onPrepareConversation 中才确定，闭包读取当时的值
       let pendingReasoningDelta = "";
       const flushReasoningDelta = createPreviewThrottler(33, () => {
@@ -2701,7 +2725,7 @@ export function useChatRuntime({
             }
           : selectedExpertId ? resolveExpertForSubAgent(selectedExpertId) : null;
         // 子 Agent 也继承本轮可用工具；执行层继续应用项目范围、MCP 信任及写操作确认门。
-        const runTools = [...buildChatTools(activeProject), ...listActiveMcpTools(activeProject?.allowedConnectorIds)];
+        const runTools = [...buildChatTools(activeProject), ...listActiveMcpTools()];
         const handleToolStep = (step: ChatStep) => {
           if (!canAppendRunStep(sessionId, runId, abortController, step)) {
             updateExpertTeamParentStep(sessionId, step);
@@ -2717,7 +2741,6 @@ export function useChatRuntime({
           parentSessionId: sessionId ?? undefined,
           capableModel: subAgentSettings.subAgentModel?.trim() || undefined,
           fastModel: subAgentSettings.subAgentFastModel?.trim() || undefined,
-          allowAnyExpertDelegation: subAgentSettings.allowAnyExpertDelegation === true,
           project: activeProject,
           signal: abortController.signal,
           tools: runTools,
@@ -2725,7 +2748,6 @@ export function useChatRuntime({
             () => sessionId,
             taskId,
             taskWs,
-            activeProject?.allowedConnectorIds,
             activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
             undefined, undefined, toolScope,
           ),
@@ -2742,7 +2764,6 @@ export function useChatRuntime({
           () => sessionId,
           taskId,
           taskWs,
-          activeProject?.allowedConnectorIds,
           activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
           turnSubAgentContext,
           undefined, toolScope,
@@ -2763,14 +2784,6 @@ export function useChatRuntime({
           teamSubAgentContext.runExpertTeam = async (teamId, memberIds, task, workflowId) => {
             if (teamId !== activeExpertTeam.id) throw new Error("只能运行本轮已选择的专家团");
             const selectedMembers = activeExpertTeam.members.filter((member) => memberIds.includes(member.id));
-            const memberExpertIds = selectedMembers.map((member) => member.expertId);
-            const teamContext: SubAgentRunContext = {
-              ...teamSubAgentContext,
-              allowAnyExpertDelegation: true,
-              project: teamSubAgentContext.project
-                ? { ...teamSubAgentContext.project, boundExpertIds: [...new Set([...(teamSubAgentContext.project.boundExpertIds ?? []), ...memberExpertIds])] }
-                : teamSubAgentContext.project,
-            };
             let result: Awaited<ReturnType<typeof runExpertTeamRound>>;
             try {
               result = await runExpertTeamRound({
@@ -2794,7 +2807,7 @@ export function useChatRuntime({
                       tier: "capable" as const,
                     };
                   }),
-                  context: teamContext,
+                  context: teamSubAgentContext,
                 }),
               });
             } catch (error) {
@@ -2873,12 +2886,27 @@ export function useChatRuntime({
           () => sessionId,
           taskId,
           taskWs,
-          activeProject?.allowedConnectorIds,
           activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
           turnSubAgentContext,
           undefined, toolScope,
         );
         const fileReferences = buildWorkspaceFileMentions(content, taskWs);
+        const runtimeAgentHostOptions = agentHostOptions && Object.assign(agentHostOptions, {
+          onPromptAdmitted: (promptId: string) => {
+            if (!sessionId || sessionRunIdsRef.current.get(sessionId) !== runId) return;
+            updateComposerFollowUps(sessionId, (items) => items.map((item) => item.id === promptId && !item.admitted
+              ? { ...item, admitted: true }
+              : item));
+          },
+          onInterruptedTurn: (turn: Parameters<typeof markInterruptedHostTurn>[2]) => markInterruptedHostTurn(sessionId, runId, turn),
+          onInterruptedQueue: (replies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>) => {
+            if (!sessionId || sessionRunIdsRef.current.get(sessionId) !== runId) return;
+            const promptIds = replies.flatMap((reply) => reply.promptIds);
+            const pendingInputs = takePendingAgentHostFollowUpEntries(sessionId, promptIds);
+            const messages = composeAgentHostTurnMessages(conversationMessagesForTask, pendingInputs, replies, pendingArtifactsRef.current);
+            setConversationMessagesForSession(sessionId, messages);
+          },
+        });
         const taskResult = await executeInputTask({
           input: content,
           onTaskState: (task) => persistTaskState(task, sessionId),
@@ -2947,16 +2975,7 @@ export function useChatRuntime({
           tools: [...runTools, ...(canAsk ? [CLARIFICATION_TOOL] : []), ...(planning ? [PLAN_APPROVAL_TOOL] : [])],
           executeToolCall: (toolCall, signal) => toolCall.name === CLARIFICATION_TOOL_NAME ? ask(toolCall, signal) : runTool(toolCall, signal),
           enabledSkillIds: activeExpert ? activeExpert.defaultSkillIds ?? [] : undefined,
-          agentHost: agentHostOptions && {
-            ...agentHostOptions,
-            onInterruptedTurn: (turn) => markInterruptedHostTurn(sessionId, runId, turn),
-            onInterruptedQueue: (replies) => {
-              if (!sessionId || sessionRunIdsRef.current.get(sessionId) !== runId) return;
-              const pendingInputs = takePendingAgentHostFollowUpEntries(sessionId);
-              const messages = composeAgentHostTurnMessages(conversationMessagesForTask, pendingInputs, replies, pendingArtifactsRef.current);
-              setConversationMessagesForSession(sessionId, messages);
-            },
-          },
+          agentHost: runtimeAgentHostOptions,
         });
 
         if (!isCurrentSessionRun(sessionId, runId, abortController)) {
@@ -3006,6 +3025,10 @@ export function useChatRuntime({
             return;
           }
 
+          updateStreamPreview(true);
+          updateThoughtPreview(true);
+          updateReasoningPreview(true);
+          flushReasoningDelta(true);
           setError(taskResult.error || "任务执行失败");
           setConversationMessagesForSession(sessionId, (prev) =>
             prev.filter((message, index) => index < conversationMessages.length || !isPendingProjectPlaceholder(message))
@@ -3029,12 +3052,14 @@ export function useChatRuntime({
           finalResult: taskResult.finalResult,
           toolOutput: taskResult.toolResult?.outputText,
         }, streamedProjectReply);
-        const pendingHostInputs = takePendingAgentHostFollowUpEntries(sessionId);
-        const completedConversationMessages = taskResult.finalResult.agentHostTurnReplies?.length
+        const finalTurnReplies = taskResult.finalResult.agentHostTurnReplies ?? [];
+        const completedPromptIds = finalTurnReplies.flatMap((turn) => turn.promptIds);
+        const pendingHostInputs = takePendingAgentHostFollowUpEntries(sessionId, completedPromptIds);
+        const completedConversationMessages = finalTurnReplies.length > 0
           ? composeAgentHostTurnMessages(
               conversationMessages,
               pendingHostInputs,
-              taskResult.finalResult.agentHostTurnReplies,
+              finalTurnReplies,
               pendingArtifactsRef.current,
             )
           : conversationMessages;
@@ -3054,7 +3079,7 @@ export function useChatRuntime({
           replyTask,
           sessionId,
           conversationMessages,
-          taskResult.finalResult.agentHostTurnReplies?.length ? completedConversationMessages : undefined,
+          finalTurnReplies.length > 0 ? completedConversationMessages : undefined,
         );
       } catch (sendError) {
         // 同主发送流程：不能用 isCurrentSessionRun 守卫——abort 后它恒为 false，
@@ -3071,6 +3096,10 @@ export function useChatRuntime({
           }
           return;
         }
+        updateStreamPreview(true);
+        updateThoughtPreview(true);
+        updateReasoningPreview(true);
+        flushReasoningDelta(true);
         setError(sendError instanceof Error ? sendError.message : "发送消息失败");
         if (hasPetThought) {
           const responseCount = resolvePetThoughtResponseCount(sessionId);
@@ -3090,7 +3119,7 @@ export function useChatRuntime({
         // 统一清理可能残留的空 assistant 占位消息：流式成功时内容已填充不会被误删；
         // 失败/中止时删除占位，避免当前会话或重启后 UI 认为仍在流式中而锁死输入框；
         // 同时把遗留的 running 过渡态步骤定案为 interrupted（中断信息随消息持久化）。
-        takePendingAgentHostFollowUpEntries(sessionId);
+        if (abortController.signal.aborted) clearPendingAgentHostFollowUpEntries(sessionId);
         setConversationMessagesForSession(sessionId, (prev) => settleInterruptedSteps(stripPendingPlaceholder(prev)));
       }
     },
@@ -3126,6 +3155,8 @@ export function useChatRuntime({
       startSessionRun,
       startPetThought,
       takePendingAgentHostFollowUpEntries,
+      clearPendingAgentHostFollowUpEntries,
+      updateComposerFollowUps,
       updatePetThought,
       view,
     ]
@@ -3296,6 +3327,8 @@ export function useChatRuntime({
     handleRegenerateMessage,
     handleSend,
     handleRemovePendingAgentHostInput,
+    handleUpdateComposerQueue,
+    followUpInputs: (activeChatId && composerFollowUps.get(activeChatId)) || EMPTY_FOLLOW_UPS,
     runScheduledSessionTurn,
     handlePetThoughtReply,
     handleStop,

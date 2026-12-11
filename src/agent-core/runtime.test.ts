@@ -820,6 +820,41 @@ describe("AgentRuntime", () => {
       .toEqual(["start"]);
   });
 
+  it("preserves queued inputs when steering closes and sends late composer input next", async () => {
+    const store = new InMemorySessionEventStore();
+    const started = deferred();
+    const release = deferred();
+    const runtime = new AgentRuntime({
+      store,
+      maxStepsPerTurn: 1,
+      model: {
+        async *stream(request) {
+          if (request.turn === 1) {
+            started.resolve();
+            await release.promise;
+          }
+          yield { type: "text-delta", text: "answer" };
+          yield { type: "finish", reason: { kind: "stop" } };
+        },
+      },
+      tools: new AgentToolRegistry(),
+    });
+    const sessionId = await runtime.createSession({ cwd: "/workspace" });
+    const result = runtime.prompt(sessionId, "start", { model: MODEL });
+    await started.promise;
+    try {
+      await expect(runtime.submitComposerInput(sessionId, "queued", "next", { model: MODEL })).resolves.toBe("followup");
+      await expect(runtime.updateComposerQueue(sessionId, "queued", { kind: "steer", expectedTurn: 1 })).resolves.toBe(false);
+      await expect(runtime.submitComposerInput(sessionId, "late-steer", "late", { model: MODEL }, 1)).resolves.toBe("followup");
+    } finally {
+      release.resolve();
+    }
+    await result;
+    await runtime.whenIdle(sessionId);
+    const messages = (await store.read(sessionId)).filter((event) => event.type === "user/message");
+    expect(messages.map(({ payload }) => [payload.turn, textBlocks(payload.message)])).toEqual([[1, "start"], [2, "next"], [3, "late"]]);
+  });
+
   it("does not carry steering from a stopped turn into the next question", async () => {
     const store = new InMemorySessionEventStore();
     const started = deferred();

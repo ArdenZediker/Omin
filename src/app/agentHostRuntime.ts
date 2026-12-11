@@ -6,6 +6,7 @@ import type {
   AgentRunIdentity,
   AgentUsage,
 } from "../agent-core";
+import { invoke } from "@tauri-apps/api/core";
 import { checkToolDispatch, ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
 import {
   addAgentUsage,
@@ -30,6 +31,7 @@ import type {
   ChatStep,
   ChatToolCallResult,
 } from "../chat/types";
+import type { WorkspaceChangesSummary } from "../chat/fileDiff";
 import type { ToolCallOutcome } from "../chat/engine";
 import { compactHistoryNow } from "../chat/engine";
 import type { CompactionTrace } from "../chat/compactionTrace";
@@ -60,7 +62,6 @@ import {
   createAgentModelConfig,
   createAgentSession,
   deleteAgentSession,
-  followupAgentSession,
   forkAgentSession,
   ensureAgentHost,
   failAgentHostClientToolCall,
@@ -423,6 +424,7 @@ export interface AgentHostTurnOptions {
   onToolStep?: (step: ChatStep) => void;
   onInterruptedTurn?: (turn: AgentHostTurnMetadata) => void;
   onInterruptedQueue?: (replies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>) => void;
+  onPromptAdmitted?: (promptId: string) => void;
   onPromptQueued?: (sessionId: string, promptId: string) => void;
 }
 
@@ -444,14 +446,13 @@ export function getActiveAgentHostTurn(omniSessionId: string) {
   return activeHostTurns.get(omniSessionId);
 }
 
-export interface AgentHostFollowUpOptions {
+interface AgentHostComposerInputOptions {
   omniSessionId: string;
+  promptId: string;
   content: string;
   images?: AgentImage[];
   modelId: string;
-  system?: string;
-  /** Content-free catalog-visible skills for the queued next turn. */
-  skillUsage?: SkillUsageRecord[];
+  expected?: AgentHostSteerOptions["expected"];
 }
 
 function readSessionMap(): SessionMap {
@@ -600,7 +601,7 @@ function eventMessageText(event: Extract<AgentEvent, { type: "tool/result" }>): 
  * Omni chat result contract. The Host remains the owner of turn state and tool
  * scheduling; this function is only an event adapter for the React UI.
  */
-export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<ChatExecutionResult> {
+async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<ChatExecutionResult> {
   if (options.signal?.aborted) {
     throw new DOMException("Request aborted", "AbortError");
   }
@@ -910,6 +911,9 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
       if (event.type !== "assistant/chunk") turnEvents.push(event);
 
       switch (event.type) {
+        case "user/message":
+          options.onPromptAdmitted?.(event.payload.message.id);
+          break;
         case "turn/started":
           activeTurn = { sessionId: hostSessionId, turn: event.payload.turn };
           if (omniSessionId) activeHostTurns.set(omniSessionId, activeTurn);
@@ -1080,6 +1084,50 @@ export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<C
   return resultPromise;
 }
 
+export async function runAgentHostTurn(options: AgentHostTurnOptions): Promise<ChatExecutionResult> {
+  if (options.runIdentity?.source === "subagent") return runAgentHostTurnCore(options);
+  let snapshotId: string | null = null;
+  try {
+    snapshotId = await invoke<string | null>("begin_workspace_changes", { workspacePath: options.cwd });
+  } catch {
+    return runAgentHostTurnCore(options);
+  }
+
+  try {
+    const result = await runAgentHostTurnCore(options);
+    if (!snapshotId) return result;
+    const observedPaths = new Set<string>();
+    for (const tool of result.toolCallResults ?? []) if (tool.path) observedPaths.add(tool.path);
+    for (const reply of result.agentHostTurnReplies ?? []) {
+      for (const tool of reply.message.toolCallResults ?? []) if (tool.path) observedPaths.add(tool.path);
+    }
+    try {
+      const workspaceChanges = await invoke<WorkspaceChangesSummary | null>("finish_workspace_changes", {
+        snapshotId,
+        observedPaths: [...observedPaths],
+      });
+      if (!workspaceChanges) return result;
+      return {
+        ...result,
+        workspaceChanges,
+        ...(result.agentHostTurnReplies?.length
+          ? {
+              agentHostTurnReplies: result.agentHostTurnReplies.map((reply, index, replies) =>
+                index === replies.length - 1
+                  ? { ...reply, message: { ...reply.message, workspaceChanges } }
+                  : reply,
+              ),
+            }
+          : {}),
+      };
+    } catch {
+      return result;
+    }
+  } finally {
+    if (snapshotId) void invoke("discard_workspace_changes", { snapshotId }).catch(() => undefined);
+  }
+}
+
 /**
  * Adds user input to the active Host turn. Unlike a follow-up prompt, `steer`
  * is claimed at the next model step boundary, so the current answer can take
@@ -1126,23 +1174,38 @@ export async function steerAgentHostTurn(
   );
 }
 
-/** Queue input for the next turn without interrupting or changing the active turn. */
-export async function queueAgentHostFollowUp(
-  options: AgentHostFollowUpOptions,
-): Promise<string> {
+export async function submitAgentHostComposerInput(options: AgentHostComposerInputOptions) {
   await ensureAgentHost();
-  const hostSessionId = readSessionMap()[options.omniSessionId]?.hostSessionId;
+  const hostSessionId = options.expected?.sessionId ?? readSessionMap()[options.omniSessionId]?.hostSessionId;
   if (!hostSessionId) {
     throw new Error("当前会话尚未连接到 Agent Host，无法排入下一轮");
   }
-  return followupAgentSession(
-    hostSessionId,
-    options.content,
-    createAgentModelConfig(options.modelId),
-    options.system,
-    options.images,
-    options.skillUsage,
-  );
+  const { mode } = await requestAgentHost<{ mode: "steer" | "followup" }>("session.composer-input", {
+    sessionId: hostSessionId,
+    promptId: options.promptId,
+    content: options.content,
+    model: createAgentModelConfig(options.modelId),
+    ...(options.images?.length ? { images: options.images } : {}),
+    ...(options.expected ? { expectedTurn: options.expected.turn } : {}),
+  });
+  return mode;
+}
+
+export async function updateAgentHostComposerQueue(
+  omniSessionId: string,
+  promptId: string,
+  action: import("../chat/types").ComposerQueueAction,
+): Promise<boolean> {
+  const expected = getActiveAgentHostTurn(omniSessionId);
+  if (action.kind === "steer" && !expected) return false;
+  const sessionId = expected?.sessionId ?? readSessionMap()[omniSessionId]?.hostSessionId;
+  if (!sessionId) return false;
+  const { updated } = await requestAgentHost<{ updated: boolean }>("session.update-composer-queue", {
+    sessionId,
+    promptId,
+    action: action.kind === "steer" ? { ...action, expectedTurn: expected?.turn } : action,
+  });
+  return updated;
 }
 
 /** Remove a prompt only while it remains in the Host inbox; admitted input is immutable. */

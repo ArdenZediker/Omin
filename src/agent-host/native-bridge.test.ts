@@ -182,6 +182,7 @@ describe("NativeToolController", () => {
       name: "read_file",
       description: "Read a file",
       parameters: { type: "object" },
+      parallelSafe: true,
     }]);
     await expect(registry.get("read_file")?.execute({
       sessionId: "session-1",

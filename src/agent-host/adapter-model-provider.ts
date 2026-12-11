@@ -239,11 +239,12 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
       );
     }
 
-    const retryBudget = createModelRetryBudget();
+    const retryBudget = createModelRetryBudget(5);
     const runAttempt = async function* (): AsyncGenerator<ModelStreamEvent> {
       const queue: QueueItem[] = [];
       let wake: (() => void) | undefined;
       let failure: unknown;
+      let emittedOutput = false;
       const notify = () => {
         const resolve = wake;
         wake = undefined;
@@ -256,17 +257,33 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
       const completion = registration.adapter.chatStream(
         toChatRequest(request, retryBudget),
         (chunk: StreamChunk) => {
-          if (chunk.reasoning) emit({ type: "reasoning-delta", text: chunk.reasoning });
-          if (chunk.content) emit({ type: "text-delta", text: chunk.content });
+          if (chunk.reasoning) {
+            emittedOutput = true;
+            emit({ type: "reasoning-delta", text: chunk.reasoning });
+          }
+          if (chunk.content) {
+            emittedOutput = true;
+            emit({ type: "text-delta", text: chunk.content });
+          }
         },
       ).then((response) => {
-        const usage = toUsage(response.usage);
-        if (usage) emit({ type: "usage", usage });
         const calls: AgentToolCall[] = (response.toolCalls ?? []).map((call) => ({
           id: call.id || crypto.randomUUID(),
           name: call.name,
           arguments: call.arguments,
         }));
+        if (!emittedOutput && !response.content.trim() && !response.reasoning?.trim() && calls.length === 0) {
+          throw new Error("empty response from model provider");
+        }
+        for (const call of calls) {
+          try {
+            JSON.parse(call.arguments || "{}");
+          } catch {
+            throw new Error(`invalid tool arguments returned for ${call.name}`);
+          }
+        }
+        const usage = toUsage(response.usage);
+        if (usage) emit({ type: "usage", usage });
         emit({
           type: "finish",
           reason: calls.length > 0 ? { kind: "tool-calls", calls } : { kind: "stop" },

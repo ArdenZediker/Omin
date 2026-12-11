@@ -150,6 +150,7 @@ export async function executeTask(options: {
     resumeQueuedRun?: { promptId: string; runId: string };
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
     onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
+    onPromptAdmitted?: AgentHostTurnOptions["onPromptAdmitted"];
   };
 }): Promise<TaskExecutionResult> {
   const { model, messages, signal, systemPrompt, project, relatedContext, enabledToolNames, onChunk, onReasoning, onToolStep, knowledgeCollectionId } = options;
@@ -401,6 +402,7 @@ export async function executeInputTask(options: {
     resumeQueuedRun?: { promptId: string; runId: string };
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
     onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
+    onPromptAdmitted?: AgentHostTurnOptions["onPromptAdmitted"];
   };
 }): Promise<TaskExecutionResult> {
   const {
@@ -457,9 +459,6 @@ export async function executeInputTask(options: {
 
   if (localCommand) {
     if (localCommand.kind === "skill") {
-      // User and model invocation resolve the same catalog. Installed skills
-      // remain globally available; bundled skills stay project-curated; an
-      // active expert narrows both through enabledSkillIds.
       const skillCatalog = assembleSkillCatalog({
         project,
         expertSkillIds: options.enabledSkillIds,

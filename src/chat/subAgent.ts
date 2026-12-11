@@ -4,7 +4,6 @@ import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamTasks, type ExpertTeamRun, type ExpertTeamTask } from "../plugins/expertTeams";
-import { canDelegateExpert } from "./expertDelegation";
 import { headTailClip } from "./textClip";
 
 /**
@@ -318,12 +317,6 @@ export type SubAgentRunContext = {
     /** Wait cancellation; supplied by the interactive parent context when available. */
     signal?: AbortSignal;
   }) => Promise<string>;
-  /**
-   * 全局放宽开关（设置 → 子 Agent 模型 → 允许模型指派任意专家）。
-   * 缺省 false = 只允许委派**当前项目绑定**的专家 —— 专家是项目级工作角色，
-   * 与技能/MCP 的「安装 + 开启即可用」口径刻意不同（见 chat/expertDelegation.ts）。
-   */
-  allowAnyExpertDelegation?: boolean;
   signal?: AbortSignal;
   onToolStep?: (step: ChatStep) => void;
 };
@@ -351,22 +344,6 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
     const resolved = context.resolveExpert(expertId);
     if (!resolved || resolved.kind !== "expert") {
       return { status: "rejected", outputText: `专家「${expertId}」不存在或不是有效的专家定义，请改用通用只读调研（省略 expertId）。` };
-    }
-    // 委派准入：默认只放行**当前项目绑定**的专家（手动 @专家 不走这条路径）。
-    // 拒绝时把原因说清楚，避免模型换个 id 反复重试。
-    if (
-      !canDelegateExpert({
-        expertId: resolved.id,
-        project: context.project,
-        allowAnyExpert: context.allowAnyExpertDelegation === true,
-      })
-    ) {
-      return {
-        status: "rejected",
-        outputText:
-          `专家「${expertId}」未绑定到当前项目，无法委派。` +
-          "请改用通用只读调研（省略 expertId），或让用户在项目设置里绑定该专家。",
-      };
     }
     expert = resolved;
   }
@@ -659,13 +636,6 @@ export async function runSubAgent(options: {
     context.dispatchBudget.used += dispatchCount;
     if (parsed.background && !parsed.workflowId) {
       const startBackgroundSubAgent = context.startBackgroundSubAgent!;
-      const teamContext: SubAgentRunContext = {
-        ...context,
-        allowAnyExpertDelegation: true,
-        project: context.project
-          ? { ...context.project, boundExpertIds: [...new Set([...(context.project.boundExpertIds ?? []), ...selectedMembers.map((member) => member.expertId)])] }
-          : context.project,
-      };
       const queued: string[] = [];
       const teamRunStartedAt = Date.now();
       const teamRunId = `team-run-${teamRunStartedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -733,7 +703,7 @@ export async function runSubAgent(options: {
         // Keep durable dispatches usable when the UI-side ledger is stale.
       }
       for (const member of selectedMembers) {
-        const expert = teamContext.resolveExpert ? teamContext.resolveExpert(member.expertId) : null;
+        const expert = context.resolveExpert ? context.resolveExpert(member.expertId) : null;
         if (!expert || expert.kind !== "expert") {
           context.dispatchBudget.used -= dispatchCount;
           return { status: "rejected", outputText: `专家「${member.expertId}」不存在或未启用，后台团队未派遣。` };
@@ -782,7 +752,7 @@ export async function runSubAgent(options: {
         } catch {
           // The member can still run even if a ledger update races recovery.
         }
-        const model = resolveSubAgentModel(teamContext, { task: memberTask, expertId: expert.id, tier: "capable" });
+        const model = resolveSubAgentModel(context, { task: memberTask, expertId: expert.id, tier: "capable" });
         const subSteps: ChatStep[] = [];
         const publish = (status: "running" | "completed" | "interrupted", detail: string) => {
           context.onToolStep?.({
@@ -810,7 +780,7 @@ export async function runSubAgent(options: {
               expert.instruction?.trim() ? `当前项目指令：\n${expert.instruction.trim()}` : "",
               SUB_AGENT_EXPERT_RULES,
             ].filter(Boolean).join("\n\n"),
-            tools: teamContext.tools,
+            tools: context.tools,
             expertId: expert.id,
             expertName: expert.name,
             teamMemberId: member.id,
@@ -919,14 +889,6 @@ export async function runSubAgent(options: {
         if (!resolved || resolved.kind !== "expert") {
           context.dispatchBudget.used -= specs.length;
           return { status: "rejected", outputText: `专家「${spec.expertId}」不存在或不是有效的专家定义，后台未派遣。` };
-        }
-        if (!canDelegateExpert({
-          expertId: resolved.id,
-          project: context.project,
-          allowAnyExpert: context.allowAnyExpertDelegation === true,
-        })) {
-          context.dispatchBudget.used -= specs.length;
-          return { status: "rejected", outputText: `专家「${resolved.name}」未绑定到当前项目，无法后台派遣。请改用通用只读子 Agent，或在项目设置里绑定该专家。` };
         }
         expert = resolved;
       }

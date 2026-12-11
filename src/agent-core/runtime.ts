@@ -12,6 +12,7 @@ import type { SessionEventStore } from "./event-store";
 import { AgentInbox, type AgentInboxTarget } from "./inbox";
 import { REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "./tool-repeat-guard";
 import { latestTurn, projectMessages } from "./message-projection";
+import { prepareAgentContext, type AgentContextUsageAnchor } from "./context";
 import {
   findAgentRunByPrompt,
   findAgentRun,
@@ -128,6 +129,8 @@ interface Deferred<T> {
 interface SessionState {
   sessionId: AgentSessionId;
   cwd: string;
+  messages: AgentMessage[];
+  contextUsageAnchor?: AgentContextUsageAnchor;
   inbox: AgentInbox;
   lastTurn: number;
   acceptingSteerTurn?: number;
@@ -385,6 +388,39 @@ export class AgentRuntime {
     return prompt.id;
   }
 
+  async submitComposerInput(
+    sessionId: AgentSessionId,
+    promptId: string,
+    content: string,
+    options: PromptOptions,
+    expectedTurn?: number,
+  ): Promise<"steer" | "followup"> {
+    const state = await this.requireState(sessionId);
+    const prompt = { ...this.createPrompt(content, options), id: promptId };
+    const target = await state.inbox.appendComposerInput(prompt, () => this.getSteerTurn(state, expectedTurn));
+    if (target === "next-step") return "steer";
+    await this.wakeDriver(state);
+    return "followup";
+  }
+
+  async updateComposerQueue(
+    sessionId: AgentSessionId,
+    promptId: string,
+    action: { kind: "edit"; content: string } | { kind: "steer"; expectedTurn: number },
+  ): Promise<boolean> {
+    const state = await this.requireState(sessionId);
+    return state.inbox.updateComposerQueue(promptId, action.kind === "edit" ? action : {
+      kind: "steer",
+      activeTurn: () => this.getSteerTurn(state, action.expectedTurn),
+    });
+  }
+
+  private getSteerTurn(state: SessionState, expectedTurn?: number): number | undefined {
+    return expectedTurn !== undefined && state.acceptingSteerTurn === expectedTurn && !state.controller?.signal.aborted
+      ? expectedTurn
+      : undefined;
+  }
+
   async cancel(
     sessionId: AgentSessionId,
     options: CancelOptions = {},
@@ -626,7 +662,7 @@ export class AgentRuntime {
     tools = this.tools,
   ): AgentPrompt {
     const normalized = content.trim();
-    if (!normalized) throw new Error("Agent prompt cannot be empty");
+    if (!normalized && !options.images?.length) throw new Error("Agent prompt cannot be empty");
     const id = this.idFactory();
     return {
       id,
@@ -748,6 +784,25 @@ export class AgentRuntime {
         if (!turnConfig) {
           throw new Error(`Agent turn ${turn} has no prompt model configuration`);
         }
+        const projectedMessages = state.messages;
+        const pendingMessages: AgentMessage[] = stepPrompts.map((prompt) => ({
+          id: prompt.id,
+          role: "user",
+          content: [
+            ...(prompt.images?.length
+              ? prompt.images.map((image) => ({ type: "image" as const, image }))
+              : []),
+            ...(prompt.content ? [{ type: "text" as const, text: prompt.content }] : []),
+          ],
+          createdAt: this.now(),
+        }));
+        const context = prepareAgentContext({
+          messages: [...projectedMessages, ...pendingMessages],
+          system: turnSystem,
+          tools: stepTools.schemas(),
+          contextWindow: turnConfig.maxContextWindow,
+          usageAnchor: state.contextUsageAnchor,
+        });
         await this.appendEvent(state.sessionId, {
           type: "request/header",
           payload: {
@@ -756,6 +811,13 @@ export class AgentRuntime {
             ...(turnSystem ? { system: turnSystem } : {}),
             ...(promptCatalogSkills.length ? { catalogSkills: promptCatalogSkills } : {}),
             tools: stepTools.schemas().map((tool) => tool.name),
+            context: {
+              estimatedTokens: context.estimatedTokens,
+              heuristicTokens: context.heuristicTokens,
+              budgetTokens: context.budgetTokens,
+              prunedToolResults: context.prunedResults,
+              droppedMessages: context.droppedMessages,
+            },
           },
         });
         await this.appendEvent(state.sessionId, {
@@ -778,7 +840,7 @@ export class AgentRuntime {
                         image,
                       }))
                     : []),
-                  { type: "text", text: prompt.content },
+                  ...(prompt.content ? [{ type: "text" as const, text: prompt.content }] : []),
                 ],
                 createdAt: this.now(),
               },
@@ -805,13 +867,19 @@ export class AgentRuntime {
             sessionId: state.sessionId,
             turn,
             step,
-            messages: projectMessages(events),
+            messages: context.messages,
             system: turnSystem,
             config: turnConfig,
             signal,
             tools: stepTools,
           });
           addAgentUsage(usage, collected.rawUsage);
+          if (collected.rawUsage?.promptTokens !== undefined) {
+            state.contextUsageAnchor = {
+              promptTokens: collected.rawUsage.promptTokens,
+              estimatedTokens: context.heuristicTokens,
+            };
+          }
           await this.appendEvent(state.sessionId, {
             type: "assistant/message",
             payload: {
@@ -939,7 +1007,11 @@ export class AgentRuntime {
       }
     } finally {
       state.acceptingSteerTurn = undefined;
-      await state.inbox.discardSteering(turn);
+      if (turnReason.kind === "failed") {
+        await state.inbox.preserveSteeringAsFollowup(turn);
+      } else {
+        await state.inbox.discardSteering(turn);
+      }
       await this.appendEvent(state.sessionId, {
         type: "turn/completed",
         payload: { turn, reason: turnReason },
@@ -1000,7 +1072,7 @@ export class AgentRuntime {
       state.waiters.delete(prompt.id);
       waiter.resolve(result);
     }
-    return true;
+    return turnReason.kind !== "failed";
   }
 
   private async restoreClaimedPrompts(
@@ -1367,15 +1439,37 @@ export class AgentRuntime {
       };
     }
     try {
-      const result = await tool.execute({
+      const toolController = new AbortController();
+      const abortTool = () => toolController.abort(options.signal.reason);
+      options.signal.addEventListener("abort", abortTool, { once: true });
+      if (options.signal.aborted) abortTool();
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const execution = tool.execute({
         sessionId: options.sessionId,
         cwd: this.sessions.get(options.sessionId)?.cwd,
         turn: options.turn,
         step: options.step,
         call: options.call,
-        signal: options.signal,
+        signal: toolController.signal,
         ...(options.unattended ? { unattended: true } : {}),
       });
+      const timeout = tool.timeoutMs && tool.timeoutMs > 0
+        ? new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              toolController.abort(new Error("tool timeout"));
+              reject(new ToolOutcomeUnknownError(
+                `TOOL_TIMEOUT: ${options.call.name} exceeded ${tool.timeoutMs}ms; execution outcome is unknown.`,
+              ));
+            }, tool.timeoutMs);
+          })
+        : undefined;
+      let result: ToolExecutionResult;
+      try {
+        result = await (timeout ? Promise.race([execution, timeout]) : execution);
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        options.signal.removeEventListener("abort", abortTool);
+      }
       return { kind: "result", result };
     } catch (error: unknown) {
       if (error instanceof ToolNotDispatchedError) return { kind: "not-dispatched" };
@@ -1449,7 +1543,7 @@ export class AgentRuntime {
     await inbox.recoverInterrupted();
     await inbox.discardSteering();
     await this.recoverInterruptedExecution(sessionId, events);
-    return this.createState(sessionId, events, inbox);
+    return this.createState(sessionId, await this.store.read(sessionId), inbox);
   }
 
   /** Close an interrupted execution without replaying any tool whose side effect may have happened. */
@@ -1631,9 +1725,12 @@ export class AgentRuntime {
     restoredInbox?: AgentInbox,
   ): Promise<SessionState> {
     const created = events.find((event) => event.type === "session/created");
+    const contextUsageAnchor = this.findContextUsageAnchor(events);
     return {
       sessionId,
       cwd: created?.payload.cwd ?? "",
+      messages: projectMessages(events),
+      ...(contextUsageAnchor ? { contextUsageAnchor } : {}),
       inbox: restoredInbox ?? await AgentInbox.load(sessionId, this.store),
       lastTurn: latestTurn(events),
       running: false,
@@ -1644,6 +1741,24 @@ export class AgentRuntime {
     };
   }
 
+  private findContextUsageAnchor(events: readonly AgentEvent[]): AgentContextUsageAnchor | undefined {
+    for (let assistantIndex = events.length - 1; assistantIndex >= 0; assistantIndex -= 1) {
+      const assistant = events[assistantIndex];
+      if (assistant?.type !== "assistant/message" || !assistant.payload.usage) continue;
+      for (let headerIndex = assistantIndex - 1; headerIndex >= 0; headerIndex -= 1) {
+        const header = events[headerIndex];
+        if (header?.type === "request/header" && header.payload.turn === assistant.payload.turn
+          && header.payload.context?.estimatedTokens !== undefined) {
+          return {
+            promptTokens: assistant.payload.usage.promptTokens,
+            estimatedTokens: header.payload.context.heuristicTokens ?? header.payload.context.estimatedTokens,
+          };
+        }
+      }
+    }
+    return undefined;
+  }
+
   private async appendEvent<TType extends AgentEventType>(
     sessionId: AgentSessionId,
     draft: AgentEventDraft<TType>,
@@ -1652,6 +1767,12 @@ export class AgentRuntime {
       ...draft,
       at: draft.at ?? this.now(),
     });
+    const state = this.sessions.get(sessionId);
+    if (state) {
+      if (event.type === "user/message" || event.type === "assistant/message" || event.type === "tool/result") {
+        state.messages.push((event as AgentEventOf<"user/message"> | AgentEventOf<"assistant/message"> | AgentEventOf<"tool/result">).payload.message);
+      }
+    }
     for (const listener of this.listeners.get(sessionId) ?? []) {
       try {
         listener(event);

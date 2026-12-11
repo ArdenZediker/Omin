@@ -33,6 +33,8 @@ export interface AgentToolSchema {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  timeoutMs?: number;
+  parallelSafe?: boolean;
 }
 
 export interface AgentTokenUsage {
@@ -46,6 +48,8 @@ export interface AgentTokenUsage {
 export interface AgentModelConfig {
   provider: string;
   model: string;
+  /** Model context window used by Agent Core to budget messages and tool schemas. */
+  maxContextWindow?: number;
   reasoningEffort?: "off" | "low" | "medium" | "high" | "xhigh" | "max";
   maxTokens?: number;
   temperature?: number;

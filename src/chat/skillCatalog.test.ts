@@ -30,12 +30,10 @@ function provider(
   name: string,
   rank: number,
   skills: PluginManifest[],
-  projectScoped = false,
 ): SkillProvider {
   return {
     name,
     rank,
-    projectScoped,
     list: () => skills,
   };
 }
@@ -59,17 +57,20 @@ function project(allowedSkillIds: string[]): Project {
 }
 
 describe("assembleSkillCatalog", () => {
-  it("keeps the system-level expert workflow available outside a project skill whitelist", () => {
+  it("keeps every enabled skill available to a space without a local skill allowlist", () => {
     const catalog = assembleSkillCatalog({ project: project([]) });
 
     expect(catalog.getUserSkill("/expert-manager")).toBeDefined();
+    expect(catalog.modelEntries.length).toBeGreaterThan(1);
   });
 
   it("exposes system-level and bundled WorkDSH skills in the default project", () => {
     const catalog = assembleSkillCatalog({ project: createDefaultProject() });
 
     expect(catalog.modelEntries.map((entry) => entry.id)).toEqual([
+      "code-review",
       "expert-manager",
+      "plan",
       "workdsh-excel-design",
       "workdsh-ppt-design",
       "workdsh-skill-creator",
@@ -82,7 +83,7 @@ describe("assembleSkillCatalog", () => {
   it("merges providers by DSH-style rank; the installed skill shadows bundled", () => {
     const catalog = assembleSkillCatalog({
       providers: [
-        provider("bundled", 600, [skill("weather", { systemPrompt: "bundled body" })], true),
+        provider("bundled", 600, [skill("weather", { systemPrompt: "bundled body" })]),
         provider("installed", 300, [skill("weather", { systemPrompt: "installed body" })]),
       ],
     });
@@ -95,16 +96,16 @@ describe("assembleSkillCatalog", () => {
     });
   });
 
-  it("keeps installed skills global while curating bundled skills by project", () => {
+  it("keeps every enabled skill available regardless of the project", () => {
     const catalog = assembleSkillCatalog({
       project: project([]),
       providers: [
         provider("installed", 300, [skill("custom")]),
-        provider("bundled", 600, [skill("plan")], true),
+        provider("bundled", 600, [skill("plan")]),
       ],
     });
 
-    expect(catalog.entries.map((entry) => entry.id)).toEqual(["custom"]);
+    expect(catalog.entries.map((entry) => entry.id)).toEqual(["custom", "plan"]);
   });
 
   it("narrows every provider through the active expert skill ids", () => {

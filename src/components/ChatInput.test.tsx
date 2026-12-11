@@ -6,7 +6,6 @@ import { BUILTIN_SESSION_STATE_KEY } from "../chat/builtinCommandState";
 import { modelRegistry } from "../adapters/registry";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
-import { setPermissionMode } from "../chat/permissionMode";
 import { clarificationStore } from "../chat/clarification";
 import { invoke } from "@tauri-apps/api/core";
 import { type SessionMessageReference } from "../chat/sessionMessageReference";
@@ -33,6 +32,8 @@ const knowledgeCollections: KnowledgeCollection[] = [
   },
 ];
 
+let draftScopeSeed = 0;
+
 function renderChatInput(
   onSend = vi.fn(),
   experts: Parameters<typeof ChatInput>[0]["experts"] = [],
@@ -42,6 +43,7 @@ function renderChatInput(
     <ChatInput
       knowledgeCollections={knowledgeCollections}
       experts={experts}
+      draftScopeKey={`permission-test-${++draftScopeSeed}`}
       currentModel={currentModel}
       onSend={onSend}
       isLoading={false}
@@ -55,7 +57,6 @@ describe("ChatInput", () => {
   beforeEach(() => {
     localStorage.removeItem(BUILTIN_SESSION_STATE_KEY);
     localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY);
-    setPermissionMode("default", "draft:default");
   });
 
   it("routes path queries to workspace autocomplete and lets the keyboard select or dismiss results", async () => {
@@ -271,19 +272,19 @@ describe("ChatInput", () => {
     fireEvent.change(textarea, { target: { value: "/per", selectionStart: 4 } });
     fireEvent.click(screen.getByRole("option", { name: /\/权限/ }));
 
-    expect(screen.getByText("操作确认")).toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "会话权限模式" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: /仅可查看/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: /工作区内修改/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: /完全权限/ })).toBeInTheDocument();
     expect(textarea).toHaveValue("");
   });
 
-  it("操作确认面板区分确认方式与文件沙箱，并同步设置变化", () => {
+  it("权限菜单展示三档模式，并同步新会话默认权限变化", () => {
     localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, JSON.stringify({ sandboxMode: "read-only" }));
     renderChatInput();
 
-    fireEvent.click(screen.getByRole("button", { name: /按需确认/ }));
-
-    expect(screen.getByText("危险或写入操作会请求确认；文件访问范围由下方的文件沙箱决定。")).toBeInTheDocument();
-    expect(screen.getByText("文件访问范围")).toBeInTheDocument();
-    expect(screen.getByText("只读")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /仅可查看/ }));
+    expect(screen.getByRole("menuitemradio", { name: /仅可查看/ })).toHaveAttribute("aria-checked", "true");
 
     const nextSettings = JSON.stringify({ sandboxMode: "workspace-write" });
     localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, nextSettings);
@@ -292,7 +293,7 @@ describe("ChatInput", () => {
       newValue: nextSettings,
     }));
 
-    expect(screen.getByText("工作区写入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /工作区内修改/ })).toBeInTheDocument();
   });
 
   it("压缩指令会调用真实压缩流程并替换当前会话消息", async () => {
@@ -502,19 +503,11 @@ describe("ChatInput", () => {
     );
   });
 
-  it("生成中回车默认排入下一轮，并用 Host 回执撤回", async () => {
+  it("设置为排队时，生成中回车排队且已入队消息可移除", async () => {
     const onSend = vi.fn().mockResolvedValue("host-prompt-1");
     const onCancelPendingInput = vi.fn().mockResolvedValue(true);
-    render(
-      <ChatInput
-        onSend={onSend}
-        onCancelPendingInput={onCancelPendingInput}
-        sessionId="chat-a"
-        supportsGenerationInput
-        isLoading
-        onStop={vi.fn()}
-      />
-    );
+    const props = { onSend, onCancelPendingInput, sessionId: "chat-a", supportsGenerationInput: true, isLoading: true, onStop: vi.fn() };
+    const { rerender } = render(<ChatInput {...props} busyEnterBehavior="followup" />);
     const textarea = screen.getByPlaceholderText("输入聊天内容...");
 
     expect(textarea).toBeEnabled();
@@ -529,11 +522,29 @@ describe("ChatInput", () => {
       );
     });
     expect(textarea).toHaveValue("");
-    expect(screen.getByText("下一轮: 补充一点背景")).toBeInTheDocument();
+    rerender(<ChatInput {...props} queuedInputs={[
+      { id: "host-prompt-1", ready: true, mode: "followup", message: { role: "user", content: "补充一点背景" } },
+    ]} />);
+    expect(screen.getByRole("list", { name: "排队消息" })).toHaveTextContent("补充一点背景");
     expect(screen.getByTitle("停止生成")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "撤回待发送消息" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除排队消息" }));
     expect(onCancelPendingInput).toHaveBeenCalledWith("chat-a", "host-prompt-1");
-    await waitFor(() => expect(screen.queryByText("下一轮: 补充一点背景")).not.toBeInTheDocument());
+    rerender(<ChatInput {...props} />);
+    expect(screen.queryByRole("list", { name: "排队消息" })).not.toBeInTheDocument();
+  });
+
+  it("生成中回车默认插话发送", async () => {
+    const onSend = vi.fn().mockResolvedValue("host-steer-1");
+    render(<ChatInput onSend={onSend} isLoading onStop={vi.fn()} supportsGenerationInput sessionId="chat-a" />);
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    fireEvent.change(textarea, { target: { value: "请先回答这个追问" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(
+      "请先回答这个追问",
+      undefined,
+      expect.objectContaining({ generationInputMode: "steer" }),
+    ));
   });
 
   it("追加失败时保留草稿且不显示已追加状态", async () => {
@@ -556,22 +567,65 @@ describe("ChatInput", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
     expect(textarea).toHaveValue("这条不能丢");
     expect(await screen.findByText("追加失败")).toBeInTheDocument();
-    expect(screen.queryByText("下一轮: 这条不能丢")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "排队消息" })).not.toBeInTheDocument();
   });
 
-  it("按所选路由追加，并将排队提示留在原会话", async () => {
+  it.each([{ ctrlKey: true }, { metaKey: true }])("按 Ctrl/Cmd+Enter 排队，不在输入区留下状态标签 (%j)", async (modifier) => {
     const onSend = vi.fn().mockResolvedValue("host-steer-1");
-    const props = { onSend, isLoading: true, onStop: vi.fn(), supportsGenerationInput: true };
-    const { rerender } = render(<ChatInput {...props} sessionId="chat-a" />);
-    fireEvent.change(screen.getByPlaceholderText("输入聊天内容..."), { target: { value: "限制输出范围" } });
-    fireEvent.click(screen.getByRole("button", { name: /^当前回答$/ }));
-    fireEvent.click(screen.getByRole("button", { name: "加入当前回答" }));
-    expect(onSend).toHaveBeenCalledWith("限制输出范围", undefined, expect.objectContaining({ generationInputMode: "steer" }));
-    expect(await screen.findByText("当前回答: 限制输出范围")).toBeInTheDocument();
-    rerender(<ChatInput {...props} sessionId="chat-b" />);
-    expect(screen.queryByText("当前回答: 限制输出范围")).not.toBeInTheDocument();
-    rerender(<ChatInput {...props} sessionId="chat-a" />);
-    expect(screen.getByText("当前回答: 限制输出范围")).toBeInTheDocument();
+    render(<ChatInput onSend={onSend} isLoading onStop={vi.fn()} supportsGenerationInput sessionId="chat-a" />);
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    fireEvent.change(textarea, { target: { value: "限制输出范围" } });
+    expect(screen.queryByRole("button", { name: "停止生成" })).not.toBeInTheDocument();
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(textarea, { key: "Enter", ...modifier });
+    expect(onSend).toHaveBeenCalledWith("限制输出范围", undefined, expect.objectContaining({ generationInputMode: "followup" }));
+    await waitFor(() => expect(textarea).toHaveValue(""));
+    expect(screen.queryByRole("list", { name: "排队消息" })).not.toBeInTheDocument();
+  });
+
+  it("允许将发送按钮设为插话，组合键则排队", async () => {
+    const onSend = vi.fn().mockResolvedValue("prompt-id");
+    render(<ChatInput onSend={onSend} isLoading onStop={vi.fn()} supportsGenerationInput sessionId="chat-a" busyEnterBehavior="steer" />);
+    const textarea = screen.getByPlaceholderText("输入聊天内容...");
+    fireEvent.change(textarea, { target: { value: "第一条" } });
+    fireEvent.click(screen.getByRole("button", { name: "插话发送" }));
+    await waitFor(() => expect(textarea).toHaveValue(""));
+    fireEvent.change(textarea, { target: { value: "第二条" } });
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(textarea).toHaveValue(""));
+    expect(onSend.mock.calls.map((call) => call[2].generationInputMode)).toEqual(["steer", "followup"]);
+  });
+
+  it("队列编辑或插话未被 Host 接受时显示提示并保留原消息", async () => {
+    const onUpdateComposerQueue = vi.fn().mockResolvedValue(false);
+    render(<ChatInput onSend={vi.fn()} onUpdateComposerQueue={onUpdateComposerQueue} isLoading onStop={vi.fn()} supportsGenerationInput sessionId="chat-a"
+      queuedInputs={[{ id: "queued-id", ready: true, mode: "followup", message: { role: "user", content: "原消息" } }]}
+    />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑排队消息" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "编辑排队消息" }), { target: { value: "编辑后" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存编辑" }));
+    expect(onUpdateComposerQueue).toHaveBeenCalledWith("chat-a", "queued-id", { kind: "edit", content: "编辑后" });
+    expect(await screen.findByText("编辑失败，请重试。")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "编辑排队消息" })).toHaveValue("编辑后");
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+    const steerButton = await screen.findByRole("button", { name: "插话发送" });
+    await waitFor(() => expect(steerButton).toBeEnabled());
+    fireEvent.click(steerButton);
+    expect(onUpdateComposerQueue).toHaveBeenCalledWith("chat-a", "queued-id", { kind: "steer" });
+    await waitFor(() => expect(steerButton).toBeEnabled());
+    expect(screen.getByRole("list", { name: "排队消息" })).toHaveTextContent("原消息");
+    expect(await screen.findByText("当前无法插话，消息可能已发送或仍在队列中。")).toBeInTheDocument();
+  });
+
+  it("批量插话遇到未接受的消息时停止并提示", async () => {
+    const onUpdateComposerQueue = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    render(<ChatInput onSend={vi.fn()} onUpdateComposerQueue={onUpdateComposerQueue} isLoading onStop={vi.fn()} supportsGenerationInput sessionId="chat-a"
+      queuedInputs={["first", "second", "third"].map((id) => ({ id, ready: true, mode: "followup" as const, message: { role: "user" as const, content: id } }))}
+    />);
+    fireEvent.keyDown(screen.getByPlaceholderText("Ctrl/Cmd+Enter 插话发送全部排队消息"), { key: "Enter", ctrlKey: true });
+    expect(await screen.findByText("当前无法插话，消息可能已发送或仍在队列中。")).toBeInTheDocument();
+    expect(onUpdateComposerQueue.mock.calls.map((call) => call[1])).toEqual(["first", "second"]);
   });
 
   it("selects a knowledge collection with @ and sends the collection id without the mention text", () => {
@@ -607,7 +661,7 @@ describe("ChatInput", () => {
       expertName: null,
       selectedMode: null,
       attachments: undefined,
-      permissionDraftScope: "draft:default",
+      permissionDraftScope: expect.stringMatching(/^draft:permission-test-/),
     });
   });
 
@@ -767,13 +821,14 @@ describe("ChatInput", () => {
       expertName: "写作专家",
       selectedMode: null,
       attachments: undefined,
-      permissionDraftScope: "draft:default",
+      permissionDraftScope: expect.stringMatching(/^draft:permission-test-/),
     });
   });
 
   it("shows explicit session message references and sends their stable anchors", () => {
     const onSend = vi.fn();
     const onRemoveSessionMessageReference = vi.fn();
+    const onJumpToMessageAnchor = vi.fn();
     const onSessionMessageReferencesConsumed = vi.fn();
     const reference: SessionMessageReference = {
       sessionId: "source-session",
@@ -789,12 +844,17 @@ describe("ChatInput", () => {
         onStop={vi.fn()}
         sessionMessageReferences={[reference]}
         onRemoveSessionMessageReference={onRemoveSessionMessageReference}
+        onJumpToMessageAnchor={onJumpToMessageAnchor}
         onSessionMessageReferencesConsumed={onSessionMessageReferencesConsumed}
       />,
     );
 
-    const chip = screen.getByTitle("先按模块拆分 API");
-    expect(chip).toHaveTextContent("引用 架构讨论 · #2");
+    const card = screen.getByRole("button", { name: "定位原消息：先按模块拆分 API" });
+    expect(card).toHaveTextContent("引用我的提问");
+    expect(card).toHaveTextContent("架构讨论");
+    expect(card).toHaveTextContent("先按模块拆分 API");
+    fireEvent.click(card);
+    expect(onJumpToMessageAnchor).toHaveBeenCalledWith("source-session:message:1");
 
     fireEvent.click(screen.getByRole("button", { name: "移除历史消息引用" }));
     expect(onRemoveSessionMessageReference).toHaveBeenCalledWith("source-session:message:1");

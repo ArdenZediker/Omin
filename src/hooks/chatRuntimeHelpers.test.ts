@@ -13,7 +13,6 @@ import {
 } from "./chatRuntimeHelpers";
 import { BUILTIN_TOOL_IDS, DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from "../config/manifests/tools";
 import type { Project } from "../chat/types";
-import { BASIC_SETTINGS_STORAGE_KEY } from "../app/constants";
 import { pluginRegistry } from "../plugins/registry";
 import type { PluginManifest } from "../plugins/types";
 
@@ -318,37 +317,15 @@ describe("buildExpertAgentHint（agent 工具的动态专家名册）", () => {
   });
 
   afterEach(() => {
-    localStorage.removeItem(BASIC_SETTINGS_STORAGE_KEY);
     for (const manifest of fixtures) {
       pluginRegistry.uninstall(manifest.id);
     }
   });
 
-  // 口径：专家是「本项目可指派的工作角色」，与技能/MCP 的「安装 + 开启即可用」刻意不同 ——
-  // 默认只有项目绑定过的专家才进模型的可委派名册。
-  it("没绑定专家时名册为空，并说明专家是项目级的", () => {
-    expect(buildExpertAgentHint(null)).toContain("none available");
-    expect(buildExpertAgentHint(null)).toContain("project-scoped");
-    expect(buildExpertAgentHint(null)).not.toContain("AVAILABLE EXPERTS");
+  // 专家与技能/MCP 同口径：扩展中心已启用即进入可委派名册。
+  it("lists every enabled expert without a space-level selection", () => {
+    const hint = buildExpertAgentHint();
 
-    const unbound = { boundExpertIds: [] } as unknown as Project;
-    expect(buildExpertAgentHint(unbound)).not.toContain("AVAILABLE EXPERTS");
-  });
-
-  it("项目绑定专家时只暴露绑定集；绑定的专家不存在则回退到无专家提示", () => {
-    const bound = { boundExpertIds: ["dev-expert"] } as unknown as Project;
-    const hint = buildExpertAgentHint(bound);
-    expect(hint).toContain("AVAILABLE EXPERTS");
-    expect(hint).toContain("dev-expert");
-    expect(hint).not.toContain("writer-expert");
-
-    const boundMissing = { boundExpertIds: ["ghost-expert"] } as unknown as Project;
-    expect(buildExpertAgentHint(boundMissing)).toContain("none available");
-  });
-
-  it("打开「允许模型指派任意专家」后，未绑定项目也能看到全部已启用专家", () => {
-    localStorage.setItem(BASIC_SETTINGS_STORAGE_KEY, JSON.stringify({ allowAnyExpertDelegation: true }));
-    const hint = buildExpertAgentHint(null);
     expect(hint).toContain("AVAILABLE EXPERTS");
     expect(hint).toContain("dev-expert");
     expect(hint).toContain("writer-expert");
@@ -373,10 +350,11 @@ describe("buildExpertAgentHint（agent 工具的动态专家名册）", () => {
     }
   });
 
-  it("agent 工具描述自动追加专家名册（未绑定项目时为兜底文案）", () => {
+  it("agent 工具描述自动追加全部已启用专家", () => {
     const agentTool = buildChatTools(null).find((t) => t.name === "agent");
     expect(agentTool).toBeDefined();
-    expect(agentTool!.description).toContain("none available");
+    expect(agentTool!.description).toContain("dev-expert");
+    expect(agentTool!.description).toContain("writer-expert");
     expect(agentTool!.description).toContain("answer simple questions yourself");
     expect(agentTool!.description).toContain("shared total budget of 5");
     expect(agentTool!.parameters?.properties).toHaveProperty("teamId");

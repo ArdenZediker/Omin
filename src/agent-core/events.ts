@@ -79,6 +79,7 @@ export type AgentEvent =
       removedPromptIds?: string[];
       inserted: AgentPrompt[];
       outcome?: "claimed" | "cancelled";
+      steerTurn?: number;
     }>
   | AgentEventBase<"agent/inbox/cleared", { promptIds?: string[] }>
   | AgentEventBase<"agent/inbox/recovered", {
@@ -114,6 +115,13 @@ export type AgentEvent =
       turn: number;
       config: AgentModelConfig;
       system?: string;
+      context?: {
+        estimatedTokens: number;
+        heuristicTokens?: number;
+        budgetTokens: number;
+        prunedToolResults: number;
+        droppedMessages?: number;
+      };
       /** Content-free catalog-visible skill evidence for this turn. */
       catalogSkills?: import("../adapters/types").SkillUsageRecord[];
       tools: string[];

@@ -12,3 +12,23 @@ export interface FileDiff {
   diffContent: string;
 }
 
+export interface WorkspaceChangeFile {
+  path: string;
+  absolutePath: string;
+  status: "added" | "modified" | "deleted" | "typeChanged" | string;
+  additions: number;
+  deletions: number;
+  diffContent?: string | null;
+  unavailableReason?: "binary" | "oversized" | "diffLimit" | string | null;
+}
+
+export interface WorkspaceChangesSummary {
+  workspacePath: string;
+  files: WorkspaceChangeFile[];
+  total: number;
+  added: number;
+  deleted: number;
+  uncoveredPaths: string[];
+  truncated: boolean;
+}
+

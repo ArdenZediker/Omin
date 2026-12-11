@@ -270,7 +270,7 @@ describe("AdapterModelProvider", () => {
     expect(events).toEqual([{ type: field === "content" ? "text-delta" : "reasoning-delta", text: "partial" }]);
   });
 
-  it("stops after two retries across mixed transient failures", async () => {
+  it("stops after five retries across mixed transient failures", async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0);
     const fake = new FakeAdapter({ apiKey: "secret" });
@@ -287,11 +287,11 @@ describe("AdapterModelProvider", () => {
     await vi.runAllTimersAsync();
     await result;
 
-    expect(chatStream).toHaveBeenCalledTimes(3);
+    expect(chatStream).toHaveBeenCalledTimes(6);
     const retries = events.filter((event) => event.type === "retry");
     expect(retries.filter((event) => event.phase === "scheduled").map((event) => event.reason))
-      .toEqual(["first-byte-timeout", "network-error"]);
-    expect(retries[retries.length - 1]).toMatchObject({ attempt: 2, phase: "failed" });
+      .toEqual(["first-byte-timeout", "network-error", "server-error", "server-error", "server-error"]);
+    expect(retries[retries.length - 1]).toMatchObject({ attempt: 5, phase: "failed" });
   });
 
   it.each([

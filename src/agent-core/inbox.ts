@@ -12,6 +12,7 @@ type InboxSplice = {
   removedPromptIds?: string[];
   inserted: AgentPrompt[];
   outcome?: "claimed" | "cancelled";
+  steerTurn?: number;
 };
 
 /**
@@ -98,6 +99,39 @@ export class AgentInbox {
     });
   }
 
+  appendComposerInput(prompt: AgentPrompt, activeTurn: () => number | undefined): Promise<AgentInboxTarget> {
+    return this.serialize(async () => {
+      const steerTurn = activeTurn();
+      if (steerTurn === undefined) {
+        await this.splice("next-turn", this.nextTurn.length, 0, [prompt]);
+        return "next-turn";
+      }
+      await this.splice("next-step", this.nextStep.length, 0, [{ ...prompt, steerTurn }]);
+      return "next-step";
+    });
+  }
+
+  updateComposerQueue(
+    promptId: string,
+    action: { kind: "edit"; content: string } | { kind: "steer"; activeTurn: () => number | undefined },
+  ): Promise<boolean> {
+    return this.serialize(async () => {
+      const index = this.nextTurn.findIndex((prompt) => prompt.id === promptId);
+      const prompt = this.nextTurn[index];
+      if (!prompt || prompt.run || prompt.steerTurn !== undefined) return false;
+      if (action.kind === "edit") {
+        const content = action.content.trim();
+        if (!content || prompt.images?.length) return false;
+        await this.splice("next-turn", index, 1, [{ ...prompt, content }]);
+      } else {
+        const steerTurn = action.activeTurn();
+        if (steerTurn === undefined) return false;
+        await this.splice("next-turn", index, 1, [], undefined, steerTurn);
+      }
+      return true;
+    });
+  }
+
   hasNextStepOrClose(close: () => void): Promise<boolean> {
     return this.serialize(async () => {
       if (this.nextStep.length > 0) return true;
@@ -115,6 +149,22 @@ export class AgentInbox {
             await this.splice(target, index, 1, [], "cancelled");
           }
         }
+      }
+    });
+  }
+
+  preserveSteeringAsFollowup(turn: number): Promise<void> {
+    return this.serialize(async () => {
+      const prompts = this.nextStep.filter((prompt) => prompt.steerTurn === turn);
+      for (let index = this.state["next-step"].length - 1; index >= 0; index -= 1) {
+        if (this.state["next-step"][index].steerTurn === turn) {
+          await this.splice("next-step", index, 1, [], "cancelled");
+        }
+      }
+      for (const prompt of prompts) {
+        const followup = { ...prompt };
+        delete followup.steerTurn;
+        await this.splice("next-turn", this.nextTurn.length, 0, [followup]);
       }
     });
   }
@@ -187,6 +237,7 @@ export class AgentInbox {
     requestedDeleteCount: number,
     inserted: AgentPrompt[],
     outcome?: InboxSplice["outcome"],
+    steerTurn?: number,
   ): Promise<AgentPrompt[]> {
     const inbox = this.state[target];
     const start = Math.min(Math.max(0, Math.trunc(requestedStart)), inbox.length);
@@ -203,6 +254,7 @@ export class AgentInbox {
       ...(outcome === "cancelled" ? { removedPromptIds: inbox.slice(start, start + removedCount).map((prompt) => prompt.id) } : {}),
       inserted,
       ...(outcome === undefined ? {} : { outcome }),
+      ...(steerTurn === undefined ? {} : { steerTurn }),
     };
     this.validate(splice);
     const event = await this.store.append<"agent/inbox/spliced">(this.sessionId, {
@@ -221,6 +273,9 @@ export class AgentInbox {
     );
     if (splice.outcome === "claimed") {
       for (const prompt of removed) this.claimed.set(prompt.id, prompt);
+    }
+    if (splice.steerTurn !== undefined) {
+      this.state["next-step"].push(...removed.map((prompt) => ({ ...prompt, steerTurn: splice.steerTurn })));
     }
     // The splice is both the accepted receipt and the queue write.
     for (const prompt of splice.inserted) {
@@ -255,6 +310,14 @@ export class AgentInbox {
       || !Number.isSafeInteger(removedCount)
       || removedCount < 0
       || splice.start + removedCount > inbox.length
+      || (splice.steerTurn !== undefined && (
+        !Number.isSafeInteger(splice.steerTurn)
+        || splice.steerTurn < 1
+        || splice.target !== "next-turn"
+        || removedCount !== 1
+        || splice.inserted.length !== 0
+        || splice.outcome !== undefined
+      ))
     ) {
       throw new Error("invalid agent inbox splice");
     }

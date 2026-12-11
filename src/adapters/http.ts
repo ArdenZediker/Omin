@@ -36,9 +36,9 @@ export interface ModelRetryBudget {
   claim(): number | undefined;
 }
 
-export function createModelRetryBudget(): ModelRetryBudget {
+export function createModelRetryBudget(limit = MODEL_RETRY_LIMIT): ModelRetryBudget {
   let used = 0;
-  return { claim: () => (used < MODEL_RETRY_LIMIT ? ++used : undefined) };
+  return { claim: () => (used < Math.max(0, Math.floor(limit)) ? ++used : undefined) };
 }
 
 export class HttpResponseError extends Error {
@@ -63,6 +63,12 @@ export function classifyModelRetry(error: unknown): ModelRetryReason | null {
   }
   if (error instanceof Error && /^(fetch failed|failed to fetch|networkerror when attempting to fetch resource|network (error|failed|unavailable)|connection reset|connection refused|socket hang up|terminated)\b/i.test(error.message)) {
     return "network-error";
+  }
+  if (error instanceof Error && /empty response|no response|without a finish event/i.test(error.message)) {
+    return "empty-response";
+  }
+  if (error instanceof Error && /invalid tool arguments|invalid function arguments|tool arguments.*invalid/i.test(error.message)) {
+    return "invalid-tool-arguments";
   }
   return null;
 }

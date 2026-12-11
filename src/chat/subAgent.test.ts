@@ -253,10 +253,9 @@ describe("runSubAgent", () => {
     defaultSkillIds: ["weekly-report"],
   };
 
-  /** 专家委派默认受「项目绑定」约束：给一个绑定了 writer-expert 的项目 = 生产默认口径。 */
   function makeExpertContext(expert: PluginManifest | null, overrides?: Partial<SubAgentRunContext>): SubAgentRunContext {
     return makeContext({
-      project: { id: "project-1", boundExpertIds: ["writer-expert"] } as unknown as Project,
+      project: { id: "project-1" } as unknown as Project,
       resolveExpert: (id) => (expert && id === expert.id ? expert : null),
       ...overrides,
     });
@@ -310,37 +309,20 @@ describe("runSubAgent", () => {
     expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
   });
 
-  // 专家是「本项目可指派的工作角色」：未绑定即不可被模型委派（技能/MCP 不适用此口径）。
-  it("未绑定到当前项目的专家被拒绝委派，且明确说明原因", async () => {
-    const { outputText } = await runSubAgent({
-      args: JSON.stringify({ task: "写周报", expertId: "writer-expert" }),
-      context: makeExpertContext(expertManifest, {
-        project: { id: "project-2", boundExpertIds: ["dev-expert"] } as unknown as Project,
-      }),
-    });
-    expect(outputText).toContain("未绑定到当前项目");
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
-  });
-
-  it("无项目（临时会话）默认不放行；打开「允许指派任意专家」后放行", async () => {
-    const rejected = await runSubAgent({
-      args: JSON.stringify({ task: "写周报", expertId: "writer-expert" }),
-      context: makeExpertContext(expertManifest, { project: null }),
-    });
-    expect(rejected.outputText).toContain("未绑定到当前项目");
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
-
+  it("delegates any enabled expert from a space without a local selection", async () => {
     mockedExecuteChatTurn.mockResolvedValue({
       content: "专家报告",
       toolRounds: 1,
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
       estimated: false,
     } as never);
-    const allowed = await runSubAgent({
+
+    const { outputText } = await runSubAgent({
       args: JSON.stringify({ task: "写周报", expertId: "writer-expert" }),
-      context: makeExpertContext(expertManifest, { project: null, allowAnyExpertDelegation: true }),
+      context: makeExpertContext(expertManifest, { project: null }),
     });
-    expect(allowed.outputText).toContain("专家报告");
+
+    expect(outputText).toContain("专家报告");
   });
 
   it("专家未绑定技能时仍可使用父会话工具（不报错）", async () => {
@@ -746,19 +728,15 @@ describe("runSubAgent", () => {
     expect(onToolStep.mock.calls.some(([step]) => (step as { title?: string }).title === "写作专家")).toBe(true);
   });
 
-  it("background 专家派遣仍受项目绑定约束", async () => {
+  it("background expert dispatch follows the same enabled-expert rule", async () => {
     const startBackgroundSubAgent = vi.fn(async () => undefined);
     const result = await runSubAgent({
       args: JSON.stringify({ task: "专家任务", expertId: "writer-expert", background: true }),
-      context: makeExpertContext(expertManifest, {
-        startBackgroundSubAgent,
-        project: { id: "project-2", boundExpertIds: ["dev-expert"] } as unknown as Project,
-      }),
+      context: makeExpertContext(expertManifest, { startBackgroundSubAgent, project: null }),
     });
 
-    expect(result.status).toBe("rejected");
-    expect(result.outputText).toContain("未绑定到当前项目");
-    expect(startBackgroundSubAgent).not.toHaveBeenCalled();
+    expect(result.status).toBe("completed");
+    expect(startBackgroundSubAgent).toHaveBeenCalledOnce();
   });
 
   it("强弱路由：通用调研走 fast 档、专家委派走 capable 档（未配置则回落主模型）", async () => {

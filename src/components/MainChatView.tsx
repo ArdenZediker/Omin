@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { openPath } from "../app/storageApi";
 import type {
@@ -14,7 +15,7 @@ import {
   Cable,
   Clock,
   Clock3,
-  ListOrdered,
+  CirclePlay,
   FolderOpen,
   LayoutTemplate,
   MessageSquare,
@@ -25,6 +26,9 @@ import {
   PanelRightOpen,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
+  PauseCircle,
+  Play,
   Plus,
   ChevronDown,
   ChevronRight,
@@ -32,6 +36,7 @@ import {
   Settings,
   Settings2,
   Share2,
+  Star,
   Trash2,
   X,
   BookOpen,
@@ -41,11 +46,11 @@ import type { ModelConfig } from "../adapters/types";
 import { modelRegistry } from "../adapters/registry";
 import { resolveContextWindow } from "../adapters/chatOptions";
 import { buildChatTools } from "../hooks/chatRuntimeHelpers";
-import { assembleSkillCatalog, SYSTEM_LEVEL_SKILL_IDS } from "../chat/skillCatalog";
+import { assembleSkillCatalog } from "../chat/skillCatalog";
 import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
 import { CapabilityIcon, ExpertIcon, ExpertTeamIcon, KnowledgeBaseIcon, SkillIcon } from "./icons/OmniIcons";
-import { DEFAULT_PROJECT_ID } from "../chat/storage";
+import { DEFAULT_PROJECT_ID, isUserCreatedSpace } from "../chat/storage";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
   ProjectDraft,
@@ -53,6 +58,8 @@ import type {
   ProjectMemorySourceType,
   Project,
   ChatSendOptions,
+  ComposerFollowUp,
+  ComposerQueueAction,
   ChatSession,
 } from "../chat/types";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
@@ -91,7 +98,12 @@ import {
 } from "../app/sqliteStorage";
 import ChatInput from "./ChatInput";
 import ChatMessage from "./ChatMessage";
-import { readAgentHostTurnOutlineWindow } from "../app/agentHostRuntime";
+import { buildTurnNavigationItems, type TurnNavigationItem } from "./turnNavigation";
+import RowActionsMenu from "./ui/RowActionsMenu";
+import {
+  readAgentHostTurnOutlineWindow,
+  readAgentHostTurnPrefix,
+} from "../app/agentHostRuntime";
 import { readAgentHostSkillUsage } from "../app/agentHostRuntime";
 import type {
   AgentHostSkillUsageEvidence,
@@ -100,6 +112,7 @@ import type {
 import CreateProjectDialog from "./CreateProjectDialog";
 import CreateExpertDialog from "./CreateExpertDialog";
 import OpenWorkspaceMenu from "./OpenWorkspaceMenu";
+import { reportNotification, resolveNotification } from "../app/notificationStore";
 import ProjectSettingsDialog from "./ProjectSettingsDialog";
 import ProjectGroupManagerDialog from "./chat/ProjectGroupManagerDialog";
 import PluginMarketplace from "./plugins/PluginMarketplace";
@@ -141,8 +154,6 @@ type SessionGroup = {
 };
 
 type SidePanelTab =
-  | "history"
-  | "outline"
   | "artifacts"
   | "changes"
   | "runs"
@@ -257,6 +268,7 @@ type MainChatViewProps = {
   };
   projectMemories: ProjectMemoryRecord[];
   messages: Message[];
+  followUpInputs?: readonly ComposerFollowUp[];
   messagesScrollRef: RefObject<HTMLDivElement | null>;
   omniIconSrc: string;
   openChatMenu: { id: string; x: number; y: number } | null;
@@ -264,6 +276,7 @@ type MainChatViewProps = {
   onCancelEditUserMessage: () => void;
   onClearChat: () => void;
   onCopyMessage: (message: Message) => void | Promise<void>;
+  onCreateProjectWorkspace?: (title: string) => Promise<string>;
   onCreateCustomProject: (input?: {
     title?: string;
     description?: string;
@@ -310,6 +323,8 @@ type MainChatViewProps = {
     options?: ChatSendOptions,
   ) => void | string | Promise<void | string>;
   onCancelPendingInput?: (sessionId: string, promptId: string) => Promise<boolean>;
+  onUpdateComposerQueue?: (sessionId: string, promptId: string, action: ComposerQueueAction) => Promise<boolean>;
+  busyEnterBehavior?: ComposerFollowUp["mode"];
   supportsGenerationInput?: boolean;
   onSetOpenChatMenu: Dispatch<
     SetStateAction<{ id: string; x: number; y: number } | null>
@@ -340,6 +355,8 @@ type MainChatViewProps = {
   getProjectLabel?: (projectId: string) => string | undefined;
   onOpenScheduledTasks: () => void;
   scheduledTasks?: ScheduledTaskRecord[];
+  scheduledRunningTaskIds?: string[];
+  onScheduledTaskAction?: (taskId: string, action: "run" | "toggle" | "edit" | "history" | "delete") => void;
   scheduledRunHistory?: ScheduleHistoryEntry[];
   scheduledRunSessionIds?: string[];
   scheduledRunSessionTasks?: Record<string, { taskId: string; source: "scheduled" | "manual"; scheduledAt: number }>;
@@ -394,6 +411,7 @@ export default function MainChatView({
   onDeleteChat,
   onCopyMessage,
   onCreateCustomProject,
+  onCreateProjectWorkspace,
   onDeleteProject,
   onDraftChange,
   onEditUserMessage,
@@ -401,17 +419,23 @@ export default function MainChatView({
   onNewChat,
   onNewChatInProject,
   onRegenerateMessage,
+  onRenameChat,
   onReplaceSessionMessages,
   onSelectProject,
   onSelectChat,
   onUpdateProject,
   onSend,
+  followUpInputs = [],
   onCancelPendingInput,
+  onUpdateComposerQueue,
+  busyEnterBehavior,
   supportsGenerationInput,
   onSettingsOpen,
   onShareChat,
   onStop,
   onSubmitEditedUserMessage,
+  onToggleFavoriteChat,
+  onTogglePinChat,
   onForkFromOutline,
   onUsePromptDraft,
   onSummonExpert,
@@ -422,8 +446,10 @@ export default function MainChatView({
   getProjectLabel,
   onOpenScheduledTasks,
   scheduledTasks = [],
-  scheduledRunHistory = [],
   scheduledRunSessionIds = [],
+  scheduledRunningTaskIds = [],
+  onScheduledTaskAction,
+  scheduledRunHistory = [],
   scheduledRunSessionTasks = {},
   openMarketplace,
   onMarketplaceChange,
@@ -445,17 +471,7 @@ export default function MainChatView({
     boolean | null
   >(null);
   const [composerHeight, setComposerHeight] = useState(0);
-  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>(() => {
-    // 当前会话有产物时默认展示产物面板，否则展示历史提问
-    if (activeChatId) {
-      const initialCount = artifactsForSession(
-        activeProject?.id ?? null,
-        activeChatId,
-      ).length;
-      return initialCount > 0 ? "artifacts" : "history";
-    }
-    return "history";
-  });
+  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>("artifacts");
   const [showPluginMarketplace, setShowPluginMarketplace] = useState(
     openMarketplace ?? false,
   );
@@ -467,6 +483,29 @@ export default function MainChatView({
   const [turnOutlineAnchor, setTurnOutlineAnchor] = useState<number | null>(null);
   const [turnOutlineHasMore, setTurnOutlineHasMore] = useState(false);
   const [turnOutlineError, setTurnOutlineError] = useState<string | null>(null);
+  const [turnNavigationLoading, setTurnNavigationLoading] = useState<number | null>(null);
+  const [activeOutlineTurn, setActiveOutlineTurn] = useState<number | null>(null);
+  const [turnPreview, setTurnPreview] = useState<{
+    entry: TurnNavigationItem;
+    left: number;
+    centerY: number;
+  } | null>(null);
+  const turnPreviewRef = useRef<HTMLDivElement | null>(null);
+  const turnOutlineSignature = useMemo(
+    () => turnOutline.map((entry) => [entry.seq, entry.turn, entry.prompt, entry.response].join(":")).join("|"),
+    [turnOutline],
+  );
+  const turnRailItems = useMemo(
+    () => buildTurnNavigationItems(messages, turnOutline),
+    [messages.length, messages[messages.length - 1], turnOutline, turnOutlineSignature],
+  );
+  const turnRailListRef = useRef<HTMLDivElement | null>(null);
+  const turnRailPointerInsideRef = useRef(false);
+  const turnPreviewEntry = turnPreview
+    ? turnRailItems.find((entry) => turnPreview.entry.messageIndex !== undefined
+      ? entry.messageIndex === turnPreview.entry.messageIndex
+      : entry.turn === turnPreview.entry.turn) ?? turnPreview.entry
+    : null;
   const [hostSkillUsage, setHostSkillUsage] = useState<AgentHostSkillUsageEvidence[]>([]);
   const [marketplaceFilter, setMarketplaceFilter] = useState<{
     kind: PluginKind;
@@ -585,49 +624,211 @@ export default function MainChatView({
     setTurnOutlineLoadingMore(false);
   }, []);
 
+  const turnOutlineRequestRef = useRef<{
+    sessionId: string;
+  } | null>(null);
   const loadTurnOutlinePage = useCallback(async (options: { more?: boolean } = {}) => {
     if (!activeChatId) return;
+    if (turnOutlineRequestRef.current?.sessionId === activeChatId) return;
     if (options.more) {
       if (turnOutlineLoadingMore || !turnOutlineHasMore || turnOutlineAnchor === null) return;
       setTurnOutlineLoadingMore(true);
     } else {
-      if (turnOutlineLoading) return;
       setTurnOutlineLoading(true);
       setTurnOutlineError(null);
-      setTurnOutlineAnchor(null);
-      setTurnOutlineHasMore(false);
     }
+    const request = { sessionId: activeChatId };
+    turnOutlineRequestRef.current = request;
     try {
       const page = await readAgentHostTurnOutlineWindow(activeChatId, {
         ...(options.more && turnOutlineAnchor !== null ? { afterTurnSeq: turnOutlineAnchor } : {}),
       });
+      if (turnOutlineRequestRef.current !== request) return;
+      setTurnOutlineError(null);
       setTurnOutlineAnchor(page.lastTurnSeq);
       setTurnOutlineHasMore(page.hasMore);
-      setTurnOutline((current) => options.more
-        ? [...current, ...page.turns.filter((entry) => !current.some((existing) => existing.turn === entry.turn))]
-        : page.turns);
+      setTurnOutline((current) => {
+        if (!options.more) return page.turns;
+        const merged = new Map(current.map((entry) => [entry.turn, entry]));
+        for (const entry of page.turns) merged.set(entry.turn, entry);
+        return [...merged.values()].sort((left, right) => left.turn - right.turn);
+      });
     } catch (error: unknown) {
+      if (turnOutlineRequestRef.current !== request) return;
       setTurnOutlineError(error instanceof Error ? error.message : String(error));
       setTurnOutlineHasMore(false);
     } finally {
-      setTurnOutlineLoading(false);
-      setTurnOutlineLoadingMore(false);
+      if (turnOutlineRequestRef.current === request) {
+        turnOutlineRequestRef.current = null;
+        setTurnOutlineLoading(false);
+        setTurnOutlineLoadingMore(false);
+      }
     }
-  }, [activeChatId, turnOutlineAnchor, turnOutlineHasMore, turnOutlineLoading, turnOutlineLoadingMore]);
+  }, [activeChatId, turnOutlineAnchor, turnOutlineHasMore, turnOutlineLoadingMore]);
 
-  // Long-session outline is read-only Host evidence. Load it when the tab is
-  // opened, not on every transcript change, and never mutate the transcript.
   useEffect(() => {
-    if (!activeChatId || sidePanelTab !== "outline") {
-      if (sidePanelTab !== "outline") resetTurnOutline();
-      return;
-    }
+    resetTurnOutline();
+    if (!activeChatId) return;
     void loadTurnOutlinePage();
+    return () => { turnOutlineRequestRef.current = null; };
     // loadTurnOutlinePage changes whenever pagination state changes; keep the
-    // initial page load tied to the session/tab so async state updates cannot
+    // initial page load tied to the session so async state updates cannot
     // immediately re-run it and overwrite a newly loaded window.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChatId, sidePanelTab, resetTurnOutline]);
+  }, [activeChatId, resetTurnOutline]);
+
+  const focusMessage = useCallback((messageIndex: number) => {
+    const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
+    if (!(target instanceof HTMLElement)) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.add("chat-message--pulse-highlight");
+    window.setTimeout(() => target.classList.remove("chat-message--pulse-highlight"), 1600);
+  }, []);
+
+  const showTurnPreview = useCallback((entry: TurnNavigationItem, anchor: HTMLElement) => {
+    const bounds = anchor.getBoundingClientRect();
+    setTurnPreview({ entry, left: bounds.right + 12, centerY: bounds.top + bounds.height / 2 });
+  }, []);
+
+  useLayoutEffect(() => {
+    const preview = turnPreviewRef.current;
+    if (!turnPreview || !preview) return;
+    const bounds = preview.getBoundingClientRect();
+    preview.style.left = `${Math.max(12, Math.min(turnPreview.left, window.innerWidth - bounds.width - 12))}px`;
+    preview.style.top = `${Math.max(12, Math.min(turnPreview.centerY - bounds.height / 2, window.innerHeight - bounds.height - 12))}px`;
+  }, [turnPreview, turnPreviewEntry?.response]);
+
+  useEffect(() => {
+    setTurnPreview(null);
+  }, [activeChatId, showPluginMarketplace]);
+
+  useEffect(() => {
+    if (!turnPreview) return;
+    const closePreview = () => setTurnPreview(null);
+    window.addEventListener("resize", closePreview);
+    window.addEventListener("scroll", closePreview, true);
+    return () => {
+      window.removeEventListener("resize", closePreview);
+      window.removeEventListener("scroll", closePreview, true);
+    };
+  }, [turnPreview]);
+
+  useEffect(() => {
+    const scrollElement = messagesScrollRef.current;
+    if (!scrollElement) return;
+
+    const updateActiveTurn = () => {
+      const scrollTop = scrollElement.getBoundingClientRect().top + 96;
+      const loaded = turnRailItems.flatMap((entry) => {
+        if (entry.messageIndex === undefined) return [];
+        const element = scrollElement.querySelector<HTMLElement>(`[data-message-index="${entry.messageIndex}"]`);
+        return element ? [{ entry, element }] : [];
+      });
+      const current = loaded.slice().reverse().find(({ element }) => element.getBoundingClientRect().top <= scrollTop)
+        ?? loaded[0];
+      if (current) setActiveOutlineTurn(current.entry.turn);
+    };
+
+    updateActiveTurn();
+    scrollElement.addEventListener("scroll", updateActiveTurn, { passive: true });
+    const resizeObserver = new ResizeObserver(() => {
+      updateActiveTurn();
+    });
+    resizeObserver.observe(scrollElement);
+    return () => {
+      scrollElement.removeEventListener("scroll", updateActiveTurn);
+      resizeObserver.disconnect();
+    };
+  }, [turnRailItems, messagesScrollRef]);
+
+  const revealActiveTurn = useCallback(() => {
+    const list = turnRailListRef.current;
+    if (!list || turnRailPointerInsideRef.current || activeOutlineTurn === null) return;
+    const marker = list.querySelector<HTMLElement>(`[data-turn="${activeOutlineTurn}"]`);
+    if (!marker) return;
+    const top = marker.offsetTop;
+    const bottom = top + marker.offsetHeight;
+    if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = Math.max(0, top + marker.offsetHeight / 2 - list.clientHeight / 2);
+    }
+  }, [activeOutlineTurn]);
+
+  useLayoutEffect(() => {
+    revealActiveTurn();
+    const list = turnRailListRef.current;
+    if (!list) return;
+    const observer = new ResizeObserver(revealActiveTurn);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [revealActiveTurn, turnRailItems.length]);
+
+  useLayoutEffect(() => {
+    if (!workspaceElement) return;
+    const update = () => {
+      workspaceElement.style.setProperty("--chat-workspace-height", `${workspaceElement.clientHeight}px`);
+      turnRailPointerInsideRef.current = false;
+      setTurnPreview(null);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(workspaceElement);
+    return () => observer.disconnect();
+  }, [workspaceElement]);
+
+  const navigateToTurn = useCallback(async (entry: TurnNavigationItem) => {
+    if (entry.messageIndex !== undefined) {
+      focusMessage(entry.messageIndex);
+      return;
+    }
+    const loadedIndex = messages.findIndex((message) =>
+      message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
+    );
+    if (loadedIndex >= 0) {
+      focusMessage(loadedIndex);
+      return;
+    }
+    if (!activeChatId || turnNavigationLoading !== null) return;
+    setTurnNavigationLoading(entry.turn);
+    try {
+      const prefix = await readAgentHostTurnPrefix(activeChatId, entry.turn);
+      if (prefix.length === 0) return;
+      const laterReplyIndex = messages.findIndex((message) =>
+        message.agentHost?.sessionId && message.agentHost.turn > entry.turn,
+      );
+      const suffix = laterReplyIndex < 0
+        ? []
+        : messages.slice(Math.max(0, laterReplyIndex - 1));
+      onReplaceSessionMessages([...prefix, ...suffix]);
+      requestAnimationFrame(() => focusMessage(prefix.length - 1));
+    } catch (error: unknown) {
+      setTurnOutlineError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTurnNavigationLoading(null);
+    }
+  }, [
+    activeChatId,
+    focusMessage,
+    messages,
+    onReplaceSessionMessages,
+    turnNavigationLoading,
+  ]);
+
+  const forkFromTurn = useCallback(async (entry: AgentHostTurnOutlineEntry) => {
+    const messageIndex = messages.findIndex((message) =>
+      message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
+    );
+    const prefix = messageIndex >= 0 ? messages.slice(0, messageIndex + 1) : [];
+    await onForkFromOutline(activeChatId ?? "", entry.turn, prefix);
+  }, [activeChatId, messages, onForkFromOutline]);
+
+  const handleForkFromMessage = useCallback((messageIndex: number, turn: number) => {
+    const entry = turnOutline.find((item) => item.turn === turn);
+    if (entry) {
+      void forkFromTurn(entry);
+      return;
+    }
+    void onForkFromOutline(activeChatId ?? "", turn, messages.slice(0, messageIndex + 1));
+  }, [activeChatId, forkFromTurn, messages, onForkFromOutline, turnOutline]);
 
   // Skill evidence for unloaded Host turns is durable but not present in the
   // local transcript. Load it only when the evidence tab is opened and merge it
@@ -704,7 +905,9 @@ export default function MainChatView({
         anchorKind === "message" && rawMessageIndex != null ? Number(rawMessageIndex) : null;
       const reveal = (): boolean => {
         if (messageIndex == null || !Number.isFinite(messageIndex)) return false;
-        const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
+        const scroll = messagesScrollRef.current;
+        if (scroll?.dataset.sessionId !== anchorSessionId) return false;
+        const target = scroll.querySelector(`[data-message-index="${messageIndex}"]`);
         if (!(target instanceof HTMLElement)) return false;
         target.scrollIntoView({ behavior: "smooth", block: "center" });
         target.classList.add("chat-message--pulse-highlight");
@@ -724,7 +927,7 @@ export default function MainChatView({
         if (reveal() || attempts >= 10) window.clearInterval(timer);
       }, 60);
     },
-    [activeChatId, onSelectChat],
+    [activeChatId, messagesScrollRef, onSelectChat],
   );
 
   const handleReferenceMessage = useCallback((messageIndex: number) => {
@@ -740,7 +943,7 @@ export default function MainChatView({
     }
     const anchor = getMessageReferenceAnchor(reference);
     setSessionMessageReferences((current) => current.some((item) => getMessageReferenceAnchor(item) === anchor)
-      ? current
+      ? current.filter((item) => getMessageReferenceAnchor(item) !== anchor)
       : [...current, reference]);
   }, [activeChatId, activeSession?.title, messages]);
 
@@ -758,6 +961,12 @@ export default function MainChatView({
     },
     [],
   );
+
+  const handleOpenChangesPanel = useCallback((entries: ChangeEntry[]) => {
+    setChangesEntries(entries);
+    setTopicPanelManualVisible(true);
+    setSidePanelTab("changes");
+  }, []);
 
   // 一级 kind 切换时把 source 重置到该 kind 的默认视图（与 Marketplace 内部
   // 受控分支的「不再自动同步 kind→source」配对，保证切回 skill 仍先看到 SkillHub）。
@@ -943,9 +1152,7 @@ export default function MainChatView({
   const defaultProjectPanelVisible = !isProjectPanelAutoCollapsed;
   const isProjectPanelVisible =
     projectPanelManualVisible ?? defaultProjectPanelVisible;
-  const customProjects = projects.filter(
-    (project) => project.kind === "custom",
-  );
+  const customProjects = projects.filter(isUserCreatedSpace);
   const projectGroupNames = useMemo(
     () =>
       Array.from(
@@ -1028,13 +1235,9 @@ export default function MainChatView({
     () => pluginRegistry.getVersion(),
   );
   const allowedComposerSkillIds = useMemo(
-    () => [
-      ...(activeProject?.allowedSkillIds ?? []),
-      ...SYSTEM_LEVEL_SKILL_IDS,
-      ...pluginRegistry.listEnabledUserSkills().map((manifest) => manifest.id),
-    ],
+    () => assembleSkillCatalog().userEntries.map((entry) => entry.id),
     // pluginVersion 不参与计算，只作为「注册表已变更」的失效信号
-    [activeProject?.allowedSkillIds, pluginVersion],
+    [pluginVersion],
   );
   const contextUsageSnapshot = useMemo<ContextUsageSnapshot>(() => {
     const modelConfig = modelRegistry.getModelConfig(executionModel);
@@ -1044,9 +1247,7 @@ export default function MainChatView({
       description: t.description,
       schema: t.parameters,
     }));
-    // 与注入侧同一份白名单：面板要如实反映「这个项目的模型实际能看见哪些 MCP 工具」，
-    // 少传这个参数就会把被项目排除的连接器也算进上下文占用。
-    const mcpItems: ContextUsageItem[] = listActiveMcpTools(activeProject?.allowedConnectorIds).map((t) => ({
+    const mcpItems: ContextUsageItem[] = listActiveMcpTools().map((t) => ({
       name: t.name,
       description: t.description,
       schema: t.parameters,
@@ -1090,6 +1291,23 @@ export default function MainChatView({
       `${project.title} ${project.description}`,
     ).includes(normalizedProjectSearchQuery);
   });
+  const scheduledTaskBySessionId = useMemo(() => {
+    const map = new Map<string, ScheduledTaskRecord>();
+    for (const task of scheduledTasks) {
+      if (task.sessionId) map.set(task.sessionId, task);
+    }
+    for (const entry of scheduledRunHistory) {
+      if (!entry.sessionId) continue;
+      const task = scheduledTasks.find((item) => item.id === entry.taskId);
+      if (task) map.set(entry.sessionId, task);
+    }
+    for (const [sessionId, runTask] of Object.entries(scheduledRunSessionTasks)) {
+      if (map.has(sessionId)) continue;
+      const task = scheduledTasks.find((item) => item.id === runTask.taskId);
+      if (task) map.set(sessionId, task);
+    }
+    return map;
+  }, [scheduledRunHistory, scheduledRunSessionTasks, scheduledTasks]);
   const scheduledRunSessionIdSet = useMemo(
     () => new Set([
       ...scheduledRunSessionIds,
@@ -1148,7 +1366,14 @@ export default function MainChatView({
     KnowledgeCollection[]
   >([]);
   // 可 @ 的专家（内置 + 已安装）；每次渲染即时读取注册表，安装/卸载后自然刷新
-  const expertOptions = pluginRegistry.listExperts();
+  const pluginRegistryVersion = useSyncExternalStore(
+    (onStoreChange) => pluginRegistry.subscribe(onStoreChange),
+    () => pluginRegistry.getVersion(),
+  );
+  const expertOptions = useMemo(
+    () => pluginRegistry.listExperts(),
+    [pluginRegistryVersion],
+  );
   const expertTeams = useSyncExternalStore(
     expertTeamRegistry.subscribe.bind(expertTeamRegistry),
     expertTeamRegistry.getSnapshot.bind(expertTeamRegistry),
@@ -1244,6 +1469,58 @@ export default function MainChatView({
       showProjectNotice("复制失败，请检查剪贴板权限", "error");
     }
   }, [activeSession, onShareChat, showProjectNotice]);
+  const openSessionFolder = (session: ChatSession) => {
+    const workspace = resolveSessionWorkspace({
+      sessionId: session.id,
+      session,
+      sessionProject: projects.find((project) => project.id === session.projectId),
+      defaultWorkspacePath,
+    });
+    void openPath(workspace).catch(() => showProjectNotice("无法打开文件夹，请检查目录是否存在", "error"));
+  };
+  const renderSessionActions = (session: ChatSession) => {
+    const task = scheduledTaskBySessionId.get(session.id);
+    if (task && onScheduledTaskAction) {
+      const running = scheduledRunningTaskIds.includes(task.id);
+      return <RowActionsMenu label={`更多操作：${session.title || "未命名会话"}`} groups={[
+        [
+          { id: "run", label: running ? "正在运行" : "立即运行", icon: <Play size={16} />, disabled: running || !task.enabled, onSelect: () => onScheduledTaskAction(task.id, "run") },
+          { id: "toggle", label: task.enabled ? "暂停" : "启用", icon: task.enabled ? <PauseCircle size={16} /> : <CirclePlay size={16} />, onSelect: () => onScheduledTaskAction(task.id, "toggle") },
+        ],
+        [
+          { id: "edit", label: "编辑", icon: <Pencil size={16} />, onSelect: () => onScheduledTaskAction(task.id, "edit") },
+          { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, onSelect: () => openSessionFolder(session) },
+        ],
+        [{ id: "history", label: "运行历史", icon: <Clock3 size={16} />, onSelect: () => {
+          setTopicPanelManualVisible(true);
+          setSidePanelTab("runs");
+        } }],
+        [{ id: "delete", label: "删除", icon: <Trash2 size={16} />, danger: true, onSelect: () => onScheduledTaskAction(task.id, "delete") }],
+      ]} />;
+    }
+    return (
+    <RowActionsMenu
+      label={`更多操作：${session.title || "未命名会话"}`}
+      groups={[
+        [
+          { id: "rename", label: "重命名", icon: <Pencil size={16} />, onSelect: () => onRenameChat(session) },
+          { id: "pin", label: session.pinned ? "取消置顶" : "置顶", icon: <Pin size={16} />, onSelect: () => onTogglePinChat(session) },
+          { id: "favorite", label: session.favorite ? "取消收藏" : "收藏", icon: <Star size={16} />, onSelect: () => onToggleFavoriteChat(session) },
+        ],
+        [
+          { id: "share", label: "分享会话", icon: <Share2 size={16} />, onSelect: () => {
+            void Promise.resolve(onShareChat(session)).then(
+              () => showProjectNotice("会话 Markdown 已复制"),
+              () => showProjectNotice("复制失败，请检查剪贴板权限", "error"),
+            );
+          } },
+          { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, onSelect: () => openSessionFolder(session) },
+        ],
+        [{ id: "delete", label: "删除会话", icon: <Trash2 size={16} />, danger: true, onSelect: () => onDeleteChat(session) }],
+      ]}
+    />
+    );
+  };
   const activeSessionWorkspace = useMemo(
     () => resolveSessionWorkspace({
       sessionId: activeChatId,
@@ -1536,21 +1813,25 @@ export default function MainChatView({
       }
     };
 
-    // 用户明确的向上操作（滚轮向上/触摸/键盘）立即解除跟随。
-    const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) {
-        setIsMessagesAtBottom(false);
-        isMessagesAtBottomRef.current = false;
-      }
-    };
-    const handleTouchMove = () => {
+    // 只有滚动位置确实离开底部时才显示回底按钮；贴底时的滚轮/触摸/按键
+    // 可能不会产生 scroll 事件，不能仅凭输入意图把贴底状态误判成离底。
+    const markAwayFromBottom = () => {
+      if (distanceToBottom() < 36) return;
       setIsMessagesAtBottom(false);
       isMessagesAtBottomRef.current = false;
     };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {
+        markAwayFromBottom();
+      }
+    };
+    const handleTouchMove = () => {
+      markAwayFromBottom();
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
-        setIsMessagesAtBottom(false);
-        isMessagesAtBottomRef.current = false;
+        markAwayFromBottom();
       }
     };
 
@@ -1581,7 +1862,7 @@ export default function MainChatView({
     // 且动画中途会被观察者判为「离底过远」而中断跟随。
     programmaticScrollUntilRef.current = Date.now() + 150;
     scrollElement.scrollTop = scrollElement.scrollHeight;
-  }, [isMessagesAtBottom, isStreaming, messages, messagesScrollRef]);
+  }, [isMessagesAtBottom, isStreaming, messages, followUpInputs, messagesScrollRef]);
 
   const scrollMessagesToBottom = useCallback(() => {
     const scrollElement = messagesScrollRef.current;
@@ -1918,21 +2199,12 @@ export default function MainChatView({
                           {!loadingSessionIds.includes(session.id) && getLatestTaskForSession(taskHistory, session.id)?.status === "aborted" && (
                             <InterruptedTaskBadge />
                           )}
-                          <span className="chat-history-panel__session-time">
-                            {formatSessionTime(getSessionActivityTime(session))}
+                          <span className="chat-history-panel__session-meta">
+                            <span className="chat-history-panel__session-time">
+                              {formatSessionTime(getSessionActivityTime(session))}
+                            </span>
+                            {renderSessionActions(session)}
                           </span>
-                          <button
-                            type="button"
-                            className="chat-history-panel__session-delete"
-                            title="删除任务"
-                            aria-label="删除任务"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onDeleteChat(session);
-                            }}
-                          >
-                            <Trash2 size={12} strokeWidth={1.8} />
-                          </button>
                         </div>
                       ))
                     )}
@@ -2034,6 +2306,7 @@ export default function MainChatView({
                             <div
                               role="button"
                               tabIndex={0}
+                              aria-expanded={isExpanded}
                               className="chat-history-panel__space-head"
                               onClick={() => {
                                 onSelectProject(project.id);
@@ -2110,25 +2383,6 @@ export default function MainChatView({
                                   {project.title}
                                 </span>
                               )}
-                              <span
-                                className="chat-history-panel__space-chevron"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  setExpandedSpaces((current) => {
-                                    const next = new Set(current);
-                                    if (next.has(project.id))
-                                      next.delete(project.id);
-                                    else next.add(project.id);
-                                    return next;
-                                  });
-                                }}
-                              >
-                                {isExpanded ? (
-                                  <ChevronDown size={13} strokeWidth={1.8} />
-                                ) : (
-                                  <ChevronRight size={13} strokeWidth={1.8} />
-                                )}
-                              </span>
                               <span
                                 className="chat-history-panel__space-spacer"
                                 aria-hidden="true"
@@ -2327,21 +2581,12 @@ export default function MainChatView({
                                           title="正在输出"
                                         />
                                       )}
-                                      <span className="chat-history-panel__session-time">
-                                        {formatSessionTime(getSessionActivityTime(session))}
+                                      <span className="chat-history-panel__session-meta">
+                                        <span className="chat-history-panel__session-time">
+                                          {formatSessionTime(getSessionActivityTime(session))}
+                                        </span>
+                                        {renderSessionActions(session)}
                                       </span>
-                                      <button
-                                        type="button"
-                                        className="chat-history-panel__session-delete"
-                                        title="删除会话"
-                                        aria-label="删除会话"
-                                        onClick={(event) => {
-                                          event.stopPropagation();
-                                          onDeleteChat(session);
-                                        }}
-                                      >
-                                        <Trash2 size={12} strokeWidth={1.8} />
-                                      </button>
                                     </div>
                                   ))
                                 )}
@@ -2613,7 +2858,15 @@ export default function MainChatView({
               {!showPluginMarketplace && activeSessionWorkspace && (
                 <OpenWorkspaceMenu
                   workspacePath={activeSessionWorkspace}
-                  onError={(message) => showProjectNotice(message, "error")}
+                  onError={(message) => reportNotification({
+                    id: `workspace:${activeSessionWorkspace}`,
+                    source: "workspace",
+                    subject: activeSessionWorkspace,
+                    title: "无法打开工作目录",
+                    message: "检查目录是否存在，以及当前账户是否有访问权限。",
+                    detail: `目录：${activeSessionWorkspace}\n${message}`,
+                  })}
+                  onSuccess={() => resolveNotification(`workspace:${activeSessionWorkspace}`)}
                 />
               )}
               {!showPluginMarketplace && messages.length > 0 && (
@@ -2688,11 +2941,94 @@ export default function MainChatView({
               { "--composer-height": `${composerHeight}px` } as CSSProperties
             }
           >
+            {showPluginMarketplace ? null : (
+              <aside
+                className="main-chat-turn-rail no-drag"
+                aria-label="对话轮次导航"
+                onMouseEnter={() => { turnRailPointerInsideRef.current = true; }}
+                onMouseLeave={() => {
+                  turnRailPointerInsideRef.current = false;
+                  setTurnPreview(null);
+                  revealActiveTurn();
+                }}
+              >
+                <div
+                  className="main-chat-turn-rail__body"
+                >
+                  <div ref={turnRailListRef} className="main-chat-turn-rail__markers">
+                    {turnRailItems.map((entry) => (
+                      <div
+                        key={`${entry.turn}-${entry.seq}`}
+                        data-turn={entry.turn}
+                        className={`main-chat-turn-rail__item${activeOutlineTurn === entry.turn ? " is-active" : ""}`}
+                        onMouseEnter={(event) => showTurnPreview(entry, event.currentTarget)}
+                        onMouseLeave={() => setTurnPreview(null)}
+                      >
+                        <button
+                          type="button"
+                          className="main-chat-turn-rail__jump"
+                          aria-current={activeOutlineTurn === entry.turn ? "true" : undefined}
+                          disabled={turnNavigationLoading === entry.turn}
+                          onClick={() => void navigateToTurn(entry)}
+                          onFocus={(event) => showTurnPreview(entry, event.currentTarget)}
+                          onBlur={() => setTurnPreview(null)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") setTurnPreview(null);
+                          }}
+                          aria-describedby={turnPreviewEntry?.turn === entry.turn ? "main-chat-turn-preview" : undefined}
+                        >
+                          <span className="main-chat-turn-rail__marker" aria-hidden="true" />
+                          <span className="main-chat-turn-rail__turn">第 {entry.turn} 轮</span>
+                        </button>
+                      </div>
+                    ))}
+                    {turnOutlineLoading && turnRailItems.length === 0 ? (
+                      <div className="main-chat-turn-rail__empty">读取中…</div>
+                    ) : turnOutlineError ? (
+                      <div className="main-chat-turn-rail__empty">{turnOutlineError}</div>
+                    ) : turnRailItems.length === 0 ? (
+                      <div className="main-chat-turn-rail__empty">暂无轮次</div>
+                    ) : null}
+                  </div>
+                </div>
+                {turnOutlineLoadingMore ? (
+                  <div className="main-chat-turn-rail__empty">加载中…</div>
+                ) : turnOutlineHasMore ? (
+                  <button
+                    type="button"
+                    className="main-chat-turn-rail__more"
+                    onClick={() => void loadTurnOutlinePage({ more: true })}
+                  >
+                    更多
+                  </button>
+                ) : null}
+              </aside>
+            )}
+            {turnPreview && createPortal(
+              <div
+                ref={turnPreviewRef}
+                id="main-chat-turn-preview"
+                role="tooltip"
+                className="main-chat-turn-rail__preview"
+                style={{ left: turnPreview.left, top: turnPreview.centerY }}
+              >
+                <span className="main-chat-turn-rail__preview-title">
+                  {turnPreviewEntry?.prompt || `第 ${turnPreviewEntry?.turn ?? turnPreview.entry.turn} 轮`}
+                </span>
+                {turnPreviewEntry?.response ? (
+                  <>
+                    <span className="main-chat-turn-rail__preview-text">{turnPreviewEntry.response}</span>
+                  </>
+                ) : null}
+              </div>,
+              document.body,
+            )}
             <main className="main-chat-pane">
               <>
                 <div
                   ref={messagesScrollRef}
                   className="main-chat-scroll hide-scrollbar"
+                  data-session-id={activeChatId ?? ""}
                 >
                   {!hasModels && messages.length === 0 && (
                     <div className="empty-chat-state">
@@ -2849,26 +3185,36 @@ export default function MainChatView({
                         index={index}
                         isStreaming={isCurrentStreamingMessage}
                         isEditing={editingMessageIndex === index}
+                        currentSessionId={activeChatId}
+                        isReferenced={sessionMessageReferences.some((reference) => reference.sessionId === activeChatId && reference.messageIndex === index)}
                         onCopy={handleCopyMessageWithNotice}
                         onEdit={onEditUserMessage}
                         onCancelEdit={onCancelEditUserMessage}
                         onSubmitEdit={onSubmitEditedUserMessage}
                         onRegenerate={onRegenerateMessage}
                         onSaveAsMarkdown={handleSaveAsMarkdown}
-                        onOpenChangesPanel={(entries) => {
-                          setChangesEntries(entries);
-                          setTopicPanelManualVisible(true);
-                          setSidePanelTab("changes");
-                        }}
+                        onOpenChangesPanel={handleOpenChangesPanel}
                         onOpenFileLocation={handleOpenFileLocation}
                         onJumpToMessageAnchor={handleJumpToMessageAnchor}
                         onReferenceMessage={handleReferenceMessage}
                         onOpenBackgroundSession={onOpenBackgroundSession}
                         getProjectLabel={getProjectLabel}
                         onOpenAttachment={handleOpenAttachment}
+                        onForkFromTurn={handleForkFromMessage}
                       />
                     );
                   })}
+
+                  {followUpInputs.filter((item) => (
+                    item.mode === "steer" && (item.deliveryMode ?? item.mode) === "steer"
+                  ) || item.admitted).map((item) => (
+                    <ChatMessage
+                      key={item.id}
+                      message={item.message}
+                      onCopy={handleCopyMessageWithNotice}
+                      onOpenAttachment={handleOpenAttachment}
+                    />
+                  ))}
 
                   {error && (
                     <div className="main-chat-error animate-fade-in">
@@ -2922,7 +3268,10 @@ export default function MainChatView({
                     onUnbindExpert={onUnbindSessionExpert}
                     onSummonExpert={onSummonExpert}
                     onSend={onSend}
+                    queuedInputs={followUpInputs.filter((item) => (item.deliveryMode ?? item.mode) === "followup" && !item.admitted)}
                     onCancelPendingInput={onCancelPendingInput}
+                    onUpdateComposerQueue={onUpdateComposerQueue}
+                    busyEnterBehavior={busyEnterBehavior}
                     supportsGenerationInput={supportsGenerationInput}
                     hasConversation={messages.some(
                       (message) => message.role === "user",
@@ -2941,6 +3290,7 @@ export default function MainChatView({
                     onDraftChange={onDraftChange}
                     sessionMessageReferences={sessionMessageReferences}
                     onRemoveSessionMessageReference={handleRemoveSessionMessageReference}
+                    onJumpToMessageAnchor={handleJumpToMessageAnchor}
                     onSessionMessageReferencesConsumed={() => setSessionMessageReferences([])}
                   />
                 </div>
@@ -2992,20 +3342,6 @@ export default function MainChatView({
             </button>
             <button
               type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "history" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => setSidePanelTab("history")}
-            >
-              <span>历史提问</span>
-            </button>
-            <button
-              type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "outline" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => setSidePanelTab("outline")}
-            >
-              <span>轮次大纲</span>
-            </button>
-            <button
-              type="button"
               className={`chat-topic-panel__tab ${sidePanelTab === "skills" ? "chat-topic-panel__tab--active" : ""}`}
               onClick={() => setSidePanelTab("skills")}
             >
@@ -3022,153 +3358,6 @@ export default function MainChatView({
               <span>后台任务</span>
             </button>
           </div>
-
-          {sidePanelTab === "outline" ? (
-            <div className="chat-topic-panel__section">
-              <div className="chat-topic-panel__section-title">
-                <ListOrdered size={13} strokeWidth={1.8} />
-                <span>Host 轮次大纲</span>
-                <span className="chat-topic-panel__section-count">{turnOutline.length}</span>
-              </div>
-              {turnOutlineLoading ? (
-                <div className="chat-topic-panel__empty">正在读取持久轮次…</div>
-              ) : turnOutlineError ? (
-                <div className="chat-topic-panel__empty">{turnOutlineError}</div>
-              ) : turnOutline.length === 0 ? (
-                <div className="chat-topic-panel__empty">当前会话还没有 Host 轮次</div>
-              ) : (
-                <div className="chat-topic-panel__list">
-                  {turnOutline.map((entry) => {
-                    const messageIndex = messages.findIndex((message) =>
-                      message.agentHost?.sessionId && message.agentHost.turn === entry.turn,
-                    );
-                    const canFork = messageIndex >= 0 || entry.response.trim().length > 0;
-                    const jump = () => {
-                      if (messageIndex < 0) return;
-                      const target = document.querySelector(`[data-message-index="${messageIndex}"]`);
-                      if (!(target instanceof HTMLElement)) return;
-                      target.scrollIntoView({ behavior: "smooth", block: "center" });
-                      target.classList.add("chat-message--pulse-highlight");
-                      window.setTimeout(() => target.classList.remove("chat-message--pulse-highlight"), 1600);
-                    };
-                    return (
-                      <button
-                        key={`${entry.turn}-${entry.seq}`}
-                        type="button"
-                        className="chat-topic-panel__item"
-                        onClick={jump}
-                        disabled={messageIndex < 0}
-                        title={[entry.prompt, entry.response].filter(Boolean).join("\n") || `第 ${entry.turn} 轮`}
-                      >
-                        <span className="chat-topic-panel__item-copy">
-                          <span className="chat-topic-panel__item-title">
-                            #{entry.turn} {truncateQuestionPreview(entry.prompt || `第 ${entry.turn} 轮`, 44)}
-                          </span>
-                          {entry.response ? (
-                            <span className="chat-topic-panel__item-meta">
-                              {truncateQuestionPreview(entry.response, 52)}
-                            </span>
-                          ) : (
-                            <span className="chat-topic-panel__item-meta">未结算</span>
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          className="chat-topic-panel__inline-action"
-                          disabled={!canFork}
-                          title="复制已完成轮次前缀，开启新分支；不重放历史工具，也不回滚工作区"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const prefix = messageIndex >= 0 ? messages.slice(0, messageIndex + 1) : [];
-                            void onForkFromOutline(activeChatId ?? "", entry.turn, prefix);
-                          }}
-                        >
-                          开分支
-                        </button>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {turnOutlineLoadingMore ? (
-                <div className="chat-topic-panel__empty">正在加载更多轮次…</div>
-              ) : turnOutlineHasMore && !turnOutlineLoading ? (
-                <button
-                  type="button"
-                  className="chat-topic-panel__item"
-                  onClick={() => void loadTurnOutlinePage({ more: true })}
-                >
-                  <span className="chat-topic-panel__item-copy">
-                    <span className="chat-topic-panel__item-title">加载更多轮次</span>
-                  </span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {sidePanelTab === "history" &&
-            (() => {
-              const userQuestions = messages
-                .map((message, index) => ({ message, index }))
-                .filter(({ message }) => message.role === "user");
-              const handleJumpToQuestion = (messageIndex: number) => {
-                const target = document.querySelector(
-                  `[data-message-index="${messageIndex}"]`,
-                );
-                if (!(target instanceof HTMLElement)) return;
-                target.scrollIntoView({
-                  behavior: "smooth",
-                  block: "center",
-                });
-                target.classList.add("chat-message--pulse-highlight");
-                window.setTimeout(() => {
-                  target.classList.remove("chat-message--pulse-highlight");
-                }, 1600);
-              };
-              return (
-                <>
-                  <div className="chat-topic-panel__section">
-                    <div className="chat-topic-panel__section-title">
-                      <Clock size={13} strokeWidth={1.8} />
-                      <span>本次会话提问</span>
-                      <span className="chat-topic-panel__section-count">
-                        {userQuestions.length}
-                      </span>
-                    </div>
-                    {userQuestions.length === 0 ? (
-                      <div className="chat-topic-panel__empty">
-                        {activeChatId
-                          ? "本次会话还没有提问"
-                          : "请先选择或新建会话"}
-                      </div>
-                    ) : (
-                      <div className="chat-topic-panel__list">
-                        {userQuestions.map(({ message, index }, order) => (
-                          <button
-                            key={`${index}-${order}`}
-                            type="button"
-                            className="chat-topic-panel__item chat-topic-panel__item--question"
-                            onClick={() => handleJumpToQuestion(index)}
-                            title={message.content}
-                          >
-                            <MessageSquare
-                              size={13}
-                              strokeWidth={1.8}
-                              className="chat-topic-panel__item-icon"
-                            />
-                            <span className="chat-topic-panel__item-copy">
-                              <span className="chat-topic-panel__item-title">
-                                {truncateQuestionPreview(message.content)}
-                              </span>
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
-              );
-            })()}
 
           {sidePanelTab === "artifacts" ? (
             <ArtifactsPanel
@@ -3326,6 +3515,7 @@ export default function MainChatView({
           setPendingAgentPresetId(null);
         }}
         onCreate={handleCreateProjectFromDialog}
+        onCreateWorkspacePath={onCreateProjectWorkspace}
       />
 
       <ProjectSettingsDialog

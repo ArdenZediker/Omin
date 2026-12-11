@@ -3,9 +3,6 @@ import { DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from "../config/manifests
 import type { ChatToolParam, Message } from "../adapters/types";
 import type { Project } from "../chat/types";
 import { buildShellEnvHint } from "../chat/shellEnv";
-import { resolveDelegatableExperts } from "../chat/expertDelegation";
-import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
-import { loadBasicSettings } from "../app/settings";
 import { pluginRegistry } from "../plugins/registry";
 import { isModelInvocable } from "../plugins/invocation";
 import type { PetThoughtState } from "../app/types";
@@ -40,35 +37,12 @@ export function resolveAgentHostTurnsEnabled(value: string | undefined): boolean
   return value !== "0";
 }
 
-/** 读取全局「允许模型指派任意专家」开关；读取失败按默认（关闭 = 只允许项目绑定）处理。 */
-function resolveAllowAnyExpertDelegation(): boolean {
-  try {
-    return loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS).allowAnyExpertDelegation === true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * agent 工具的动态专家名册（仿 bash 的 buildShellEnvHint 动态描述模式）：
- * 列出可委派的专家（id + 名称 + 一句话描述），主模型据此决定是否带 expertId 派发。
- *
- * 口径**刻意区别于技能/MCP**：技能与 MCP「安装 + 开启」即对模型直接可用，而专家代表
- * 「本项目可指派的工作角色」，默认只暴露**当前项目绑定**的那批（`boundExpertIds`）；
- * 未绑定 ⇒ 名册为空 ⇒ 模型无从委派。设置里打开「允许模型指派任意专家」后放宽为全部已启用专家。
- * 用户在输入框手动 `@专家` 不受此约束（见 `chat/expertDelegation.ts`）。
- */
-export function buildExpertAgentHint(project: Project | null): string {
-  const allExperts = pluginRegistry
+export function buildExpertAgentHint(): string {
+  const experts = pluginRegistry
     .listExperts()
     .filter((manifest) => manifest.templatePrompt?.trim());
-  const allowAnyExpert = resolveAllowAnyExpertDelegation();
-  const experts = resolveDelegatableExperts(allExperts, project, allowAnyExpert);
   if (experts.length === 0) {
-    const reason = allowAnyExpert
-      ? " (No enabled expert is installed.)"
-      : " (Experts are project-scoped: only experts bound in the project settings can be delegated.)";
-    return "\nEXPERTS: none available right now — delegate generic read-only research (omit expertId)." + reason;
+    return "\nEXPERTS: none available right now — delegate generic read-only research (omit expertId).";
   }
   const lines = experts.slice(0, EXPERT_ROSTER_LIMIT).map((m) => {
     const desc = (m.description ?? "").trim();
@@ -110,7 +84,7 @@ export function resolveChatToolAssembly(project: Project | null) {
     const base = manifest.promptContribution ?? manifest.description;
     let contribution = base;
     if (toolId === "bash") contribution += buildShellEnvHint();
-    if (toolId === "agent") contribution += buildExpertAgentHint(project);
+    if (toolId === "agent") contribution += buildExpertAgentHint();
     if (contribution) {
       toolDescriptions[manifest.title] = contribution;
     }
@@ -118,6 +92,8 @@ export function resolveChatToolAssembly(project: Project | null) {
       name: manifest.id,
       description: contribution || manifest.description,
       parameters: manifest.parameters ?? { type: "object", properties: {} },
+      ...(manifest.concurrencySafe === true ? { parallelSafe: true } : {}),
+      ...(manifest.timeoutMs && manifest.timeoutMs > 0 ? { timeoutMs: manifest.timeoutMs } : {}),
     });
   }
   return { toolNames, toolDescriptions, tools };
@@ -249,10 +225,25 @@ export type PetThoughtSyncResponsePayload = {
 };
 
 export function createPreviewThrottler(intervalMs: number, update: () => void) {
-  let lastUpdateAt = 0;
+  let lastUpdateAt = Number.NEGATIVE_INFINITY;
+  let trailingTimer: ReturnType<typeof setTimeout> | undefined;
   return (force = false) => {
     const now = performance.now();
-    if (!force && now - lastUpdateAt < intervalMs) {
+    if (force) {
+      if (trailingTimer !== undefined) clearTimeout(trailingTimer);
+      trailingTimer = undefined;
+      lastUpdateAt = now;
+      update();
+      return;
+    }
+    if (now - lastUpdateAt < intervalMs) {
+      if (trailingTimer === undefined) {
+        trailingTimer = setTimeout(() => {
+          trailingTimer = undefined;
+          lastUpdateAt = performance.now();
+          update();
+        }, intervalMs - (now - lastUpdateAt));
+      }
       return;
     }
     lastUpdateAt = now;

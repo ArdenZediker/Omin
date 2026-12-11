@@ -13,7 +13,8 @@ export type ModelFinishReason =
 
 export type ModelRetryReason =
   | "first-byte-timeout" | "rate-limited" | "server-error"
-  | "request-timeout" | "conflict" | "network-error";
+  | "request-timeout" | "conflict" | "network-error"
+  | "empty-response" | "invalid-tool-arguments" | "transport-error";
 
 export interface ModelRetry {
   attempt: number;
