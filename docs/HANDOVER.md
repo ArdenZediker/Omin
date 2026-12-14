@@ -49,8 +49,8 @@ pnpm dev           # 只起前端，端口 15420（HMR 15421）
 pnpm tauri dev     # 构建当前平台 Agent Host sidecar，再起完整桌面应用
 ```
 
-Agent Host 是默认聊天运行时；仅在诊断回退时设置 `VITE_OMNI_AGENT_HOST=0`。`beforeDevCommand`
-已改为 `pnpm dev:desktop`，因此干净环境直接跑 `pnpm tauri dev` 不会因缺少 sidecar 失败。
+Agent Host 是唯一的聊天运行时（主对话、宠物窗口、子 Agent 均经 Host 会话执行），没有旧引擎回退开关。
+`beforeDevCommand` 已改为 `pnpm dev:desktop`，因此干净环境直接跑 `pnpm tauri dev` 不会因缺少 sidecar 失败。
 
 ⚠️ **端口必须 > 15000**：Windows 动态端口段（本机 1024–15000）会被 Hyper-V/WSL 整段预留，
 落在其中的端口绑定失败会报 `EACCES`（**不是** `EADDRINUSE`，极易误判）。15420 是刻意选的。
@@ -108,8 +108,7 @@ node node_modules/vite/bin/vite.js build
      → Host 事件投影回会话 → 下一轮
 ```
 
-旧 `engine.runToolLoop` 仍保留，只有显式设置 `VITE_OMNI_AGENT_HOST=0` 时才作为诊断回退路径。
-重启后，已映射的 Omni 会话会从 Host JSONL 回放缺失轮次；删除 Omni 会话会同步删除 Host 映射和事件日志。
+旧 `engine.runToolLoop` 的生产调用入口已移除（仅测试与工具实现保留）；重启后，已映射的 Omni 会话会从 Host JSONL 回放缺失轮次；删除 Omni 会话会同步删除 Host 映射和事件日志。
 
 三条容易踩的约定：
 
@@ -268,7 +267,7 @@ Office 测试 fixture 已用三个独立 Python 阅读器解析通过；这不�
 Agent Host 已进入同一条工具链并成为默认聊天运行时：`src/agent-host/` 的事件溯源运行时经 Node SEA
 打包为 `omni-agent-host` sidecar；Tauri 管理进程、转发事件并路由原生工具，聊天会话使用独立工具目录，
 Omni client tools 经 UI bridge 回到现有权限确认门。`pnpm tauri dev` 会自动构建 sidecar；
-`VITE_OMNI_AGENT_HOST=0` 才回退旧引擎。删除会话会同时清理 Omni 数据、Host 映射和 JSONL 事件。
+删除会话会同时清理 Omni 数据、Host 映射和 JSONL 事件。
 回答运行中现在可以继续提交内容：Host 使用 `session.steer` 在下一步模型边界并入当前 turn，输入框同时保留
 “追加到当前回答”和“停止”入口，失败不会清掉草稿。每次 UI 轮次等到 Host idle 后收口，避免迟到 steer 的
 第二 turn 丢失；真实 smoke 已覆盖 steer、三轮模型调用、重启回放、删除后再次重启不复活。备份不包括

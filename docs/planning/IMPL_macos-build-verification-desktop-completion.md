@@ -87,7 +87,7 @@ Agent Host 为默认运行时，回答运行期间输入框保持可编辑并可
 - 2026-10-26：存储/知识库 Tauri 命令、知识后台 worker、附件快照、文件编辑/撤销、Office/Markdown 导出和一次性/持久 Shell 调用持有 maintenance operation guard；备份导出/恢复持有 maintenance exclusive guard；恢复验证空目标及与当前数据根的父子关系。测试确认 SQLite 与 JSONL 同一在途操作完成后备份才开始。
 - 2026-10-26：`pnpm exec tsc --noEmit` 通过；`pnpm test` 通过，73 文件 / 809 用例；`pnpm build` 通过（含既有 chunk/import 警告）；`cargo test --lib -- --test-threads=1` 通过，154 passed / 1 ignored。
 - 2026-10-26：补任务历史 hydration/中断恢复、调度 readiness 门与失败提示、模型断网/取消后 partial-output 保留测试。
-- 2026-10-26：加入 Tauri 官方通知插件；备份范围包括 SQLite、knowledge_files、chat-sessions、pasted-attachments、persona、fallback-workspace、tool-output、clipboard_cache；SkillHub 用户级安装目录和仓库内宠物资源不纳入用户数据备份。原子写数据根配置，恢复成功提交后旧进程数据根固定；知识后台 worker 与写入入口纳入维护门。
+- 2026-10-26：加入 Tauri 官方通知插件；备份范围包括 SQLite、knowledge_files、chat-sessions、pasted-attachments、persona、default-workspace、tool-output、clipboard_cache；SkillHub 用户级安装目录和仓库内宠物资源不纳入用户数据备份。原子写数据根配置，恢复成功提交后旧进程数据根固定；知识后台 worker 与写入入口纳入维护门。
 - 2026-10-26：生成 DOCX/XLSX/PPTX fixture 后用 `python-docx`、`openpyxl`、`python-pptx` 独立解析通过；原生 Office 打开/渲染仍待实测。
 - 2026-10-26 本轮回归：前端 `pnpm exec tsc --noEmit` 通过、`pnpm test` 76 文件 / 818 用例通过、`pnpm build` 通过（Vite chunk/import 警告）；Rust `cargo test --lib -- --test-threads=1` 157 passed / 1 ignored。`cargo fmt --check` 未运行成功：本机 stable toolchain 未安装 rustfmt 组件。
 - 2026-10-26：普通更改存储位置与恢复默认位置共用维护门下的 SQLite 快照和全目录复制、内部路径重写、空目标校验、同卷 staging 发布；待重启期间禁止再次切换。`cargo test --lib -- --test-threads=1` 163 passed / 1 ignored，`pnpm exec tsc --noEmit`、`pnpm test`（76 文件 / 818 用例）及 `pnpm build` 均通过。配置失败注入仅覆盖路径层回调，尚非真实配置文件写入失败的应用级测试。

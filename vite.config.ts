@@ -106,7 +106,7 @@ export default defineConfig(({ mode }) => {
         : undefined,
       watch: {
         // Keep Vite out of Tauri internals and the embedded Workdsh checkout/runtime data.
-        ignored: ["**/src-tauri/**", "**/workdsh/**"],
+        ignored: ["**/src-tauri/**", "**/workdsh/**", "**/deepseek-harness/**"],
       },
     },
   };

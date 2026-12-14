@@ -39,6 +39,7 @@ target_verify/
 target_fresh/
 target_sandbox*/
 target_skillhub_fix/
+.cargo-target-terminal-check*/
 cargo_check.log
 
 # Editor directories and files

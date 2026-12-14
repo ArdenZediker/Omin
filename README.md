@@ -40,7 +40,7 @@
 | 网络 | `web_search` `web_fetch` | 网页搜索、抓取页面正文与关键链接 |
 | 自动化 | `bash` `todo_write` | 在持久 shell 会话里执行命令；维护当前会话的任务清单 |
 | 编排 | `agent` `use_skill` | 派发子 Agent 执行子任务；按需加载已安装技能的完整指令 |
-| 助手 | `read_persona` `update_persona` `install_expert` `install_skill` | 读写长期记忆与助手人设、安装专家与技能 |
+| 助手 | `read_persona` `install_expert` `install_skill` | 读取长期记忆与助手人设、安装专家与技能；长期偏好由日常对话自动补充 |
 
 几个刻意打磨的细节：
 
@@ -49,7 +49,7 @@
 - **`bash` 是持久会话，不是一次性进程**：跑在真 PTY 里（Windows ConPTY），`cd` 与 `export` 跨调用保留，可以真的 `npm install` 完接着跑测试；单条命令超时**不杀会话**，返回已产生的部分输出。
 - **`code_outline` 省上下文**：改大文件前先看结构，比先整份读进来便宜一个数量级。
 - **执行过程可见**：每一次工具调用在时间线上展开，你可以看到它读了哪个文件、搜了什么、产出了什么；超长输出自动落盘并附路径，不丢内容。
-- **记忆分两路写**：跨项目的偏好／人名／称呼走 `/update_persona`（落成人设 markdown，之后每轮注入）；项目内的事实走隐藏的 `<omni_memory>` 块。同一件事只写一处，不会两份存储互相覆盖。
+- **长期偏好自动补充**：高置信度的日常对话会生成隐藏的 `<omni_profile_update>` 结构块，只更新 `userName`、`assistantName`、`personaDescription`、`longTermMemory`，按行增量合并去重，不覆盖人工编辑内容；可在设置中关闭。项目内事实仍走隐藏的 `<omni_memory>` 块。
 
 ### 2. 智能体编排（子 Agent）
 
@@ -84,6 +84,7 @@
 - **思考强度旋钮**：`reasoning_effort` 等经中立 `ChatOptions` 抽象，由引擎统一下发、各适配器映射到各自的 wire 格式（Claude 的 `thinking.budget_tokens`、Gemini 的 `thinkingConfig` 等）。
 - **长思考不超时**：思考模型长时间不出首包时，自动触发首包超时续跑（最多 2 次指数退避），不再被误判为“无响应而中断”。
 - **推理回传策略**：按模型名派生是否回传历史 `reasoning_content`（如 DeepSeek-v4 / Kimi / MiniMax 回传，R1 / GLM 不回传），避免“工具轮必须回传 reasoning 否则 400”的硬错误。
+- **DeepSeek V4 上下文**：官方 V4 模型按 1M 上下文注册与发现（含 `context_window` / `max_output_tokens` 等字段），自定义模型保存时保留最大上下文配置。
 - **用量看得见**：输入框旁有上下文用量面板，实时显示当前会话占用了窗口的多少，接近上限时才触发压缩。
 
 ### 5. 上下文治理（长会话不崩）
@@ -125,6 +126,7 @@
 ### 9. 组织与自动化
 
 - 按**项目**组织会话（而非平铺列表），每个项目可绑定工作目录、工具权限与知识库
+- 聊天页支持终端 tab：可切换 `PowerShell` / `cmd.exe` 等 shell，tab 跟随实际打开的终端类型，悬浮显示删除入口
 - 会话摘要独立于项目记忆保存；没有绑定项目或项目记忆范围关闭时，仍可保留会话摘要，但不会写入项目自动记忆
 - 会话历史搜索、置顶、重命名
 - 定时任务支持五字段 cron 和最近 24 小时补运行，可投递系统通知、主窗口或指定会话。指定会话任务会自动执行一轮模型回复；每次运行都会创建独立运行会话，聊天页右侧可按任务切换运行记录，失败可见并可手动重试。
@@ -172,7 +174,9 @@
 `src/agent-host` 是独立的事件溯源 Agent 运行时，通过 Node SEA 打包成 `omni-agent-host` sidecar；Tauri 负责进程生命周期、事件转发和原生工具路由。每次会话都有独立工具目录，Omni 工具调用再通过 UI bridge 回到现有确认门执行，因此 sidecar 化不会绕过写入确认、沙箱或 UI 监听缺失时的默认拒绝策略。
 
 **工具循环（Tool Loop）与安全预算**
-`adapters/wireTools.ts` 把工具定义装配成模型的 function calling schema，`chat/engine.ts` 驱动「模型 → 调工具 → 拿结果 → 再问模型」的循环。工具步骤有明确的状态机：`running`（流式进行中）/ `interrupted`（已中断）/ 缺省（正常完成），中断后不会留下悬空的“假完成”步骤。
+`adapters/wireTools.ts` 把工具定义装配成模型的 function calling schema；主运行时由 `agent-core/runtime.ts` 在 Agent Host 中驱动「模型 → 调工具 → 拿结果 → 再问模型」的循环，`chat/engine.ts` 保留工具实现所需的引擎逻辑。工具步骤有明确的状态机：`running`（流式进行中）/ `interrupted`（已中断）/ 缺省（正常完成），中断后不会留下悬空的“假完成”步骤。
+
+回答运行中可继续插话，Host 在下一次模型边界通过 `session.steer` 并入，不会丢弃中途消息；UI 会等到 Host idle 后收口，避免迟到 steer 的第二轮丢失。
 
 **三层隔离**
 - **项目级**：工作目录、工具白名单、知识库按项目隔离
@@ -184,7 +188,7 @@
 | 层级 | 机制 | 说明 |
 |---|---|---|
 | P0 | 信任门 | MCP 走旁路不经工具白名单，未信任不拉起、不注入、不执行 |
-| P1 | 确认门 | `git_commit` `git_pr`（改仓库状态 / 推远端）、`bash`（修改类命令）、`update_persona` `install_skill` `install_expert`（改人设与插件库）执行前必须人工确认；受限文件模式被拒绝后，模型必须同时提交 `sandbox_permissions` 与 `justification`，经用户批准后才可对本次调用升权 |
+| P1 | 确认门 | `git_commit` `git_pr`（改仓库状态 / 推远端）、`bash`（修改类命令）、`install_skill` `install_expert`（改插件库）执行前必须人工确认；受限文件模式被拒绝后，模型必须同时提交 `sandbox_permissions` 与 `justification`，经用户批准后才可对本次调用升权 |
 | P2 | 路径围栏 | `read-only` 拒绝一切写入；`workspace-write` 同时约束 shell、文件工具和 Office 导出，只允许当前工作区与系统临时目录；`danger-full-access` 仍需经过 No-Go Zones 与有意的越界确认 |
 
 确认门有几条硬约定：**没有 UI 监听时默认拒绝**（宁可失败也不静默放行）、**5 分钟无响应自动拒绝**（不让工具循环永久挂起）、**会话级授权只对读/写生效**（破坏性与不可逆操作必须每次确认）、**沙箱升权只对当前一次精确调用生效**，不会修改常驻设置。
@@ -297,7 +301,7 @@ pnpm tauri dev
 它也会先构建当前平台的 Agent Host sidecar，聊天轮次默认走事件溯源 Host 运行时。
 
 > 只跑 `pnpm dev` 只会启动 Vite 网页，没有桌面窗口、没有 Tauri 运行时、也没有本地 SQLite 或 Agent Host，
-> 一般只用于纯前端调试。设置 `VITE_OMNI_AGENT_HOST=0` 可临时退回旧聊天引擎做诊断。
+> 一般只用于纯前端调试。所有聊天轮次（主对话、宠物窗口、子 Agent）统一经 Agent Host 执行，不再提供旧引擎回退开关。
 
 Vite 开发端口固定为 `15420`，`tauri dev` 复用它作为前端入口。
 
