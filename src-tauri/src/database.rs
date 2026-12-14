@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -38,6 +38,7 @@ use crate::storage::{
     write_structured_app_value, SessionWorkspaceRecovery, AGENT_HOST_SESSION_MAP_KEY,
     KNOWLEDGE_MULTIMODAL_CONFIG_KEY,
 };
+use crate::storage_paths;
 
 /// 判断表/视图是否存在（表名来自代码常量，非用户输入，直接拼接安全）。
 fn table_exists(connection: &Connection, name: &str) -> bool {
@@ -378,8 +379,15 @@ fn migrate_legacy_chat_kv_to_structured(
         return Ok(());
     }
 
-    let recovery =
-        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(app).ok(), None);
+    let recovery = SessionWorkspaceRecovery::with_default_workspace(
+        crate::agent_host::session_log_root(app).ok(),
+        None,
+        Some(
+            storage_paths::default_workspace_root(app)?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    );
     save_structured_chat_storage(
         connection,
         projects_json.as_deref().unwrap_or("[]"),
@@ -431,6 +439,52 @@ fn ensure_storage_migrations(
     ensure_agent_delivery_columns(connection)?;
     migrate_legacy_chat_kv_to_structured(connection, app)?;
     migrate_legacy_app_kv_to_structured(connection)?;
+    migrate_default_workspace_paths(connection, app)?;
+    Ok(())
+}
+
+fn migrate_default_workspace_paths(
+    connection: &Connection,
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    let default_root = storage_paths::default_workspace_root(app)?;
+    rewrite_workspace_path_references(
+        connection,
+        &[storage_paths::LEGACY_DEFAULT_WORKSPACE_DIR_NAME],
+        &default_root.to_string_lossy(),
+    )
+}
+
+fn rewrite_workspace_path_references(
+    connection: &Connection,
+    legacy_names: &[&str],
+    current: &str,
+) -> Result<(), String> {
+    let current = current.replace('\\', "/");
+    let mut migrated = 0usize;
+    for legacy_name in legacy_names {
+        let legacy = current
+            .rsplit_once('/')
+            .map(|(parent, _)| format!("{parent}/{legacy_name}"))
+            .unwrap_or_else(|| (*legacy_name).to_string());
+        let legacy = legacy.replace('\\', "/").replace('/', "\\");
+        for table in ["chat_sessions", "projects"] {
+            if !table_exists(connection, table)
+                || !table_has_column(connection, table, "workspace_path").unwrap_or(false)
+            {
+                continue;
+            }
+            let sql = format!(
+                "UPDATE {table} SET workspace_path = ?1 WHERE replace(replace(workspace_path, char(92), '/'), '/', char(92)) = ?2"
+            );
+            migrated += connection
+                .execute(&sql, params![current, legacy])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    if migrated > 0 {
+        eprintln!("[omni] migrated {migrated} workspace path references to {current}");
+    }
     Ok(())
 }
 
@@ -671,6 +725,73 @@ mod provider_config_migration_tests {
             crate::storage::read_kv(&connection, "omni_installed_plugins")
                 .unwrap()
                 .is_some()
+        );
+    }
+}
+
+#[cfg(test)]
+mod default_workspace_migration_tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_legacy_default_workspace_paths_and_keeps_custom_paths() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL);
+                CREATE TABLE projects (id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL);
+                INSERT INTO chat_sessions VALUES
+                  ('old-backslash', 'C:\OmniData\fallback-workspace'),
+                  ('old-slash', 'C:\OmniData/fallback-workspace'),
+                  ('custom', 'C:\OmniData\workspace'),
+                  ('current', 'C:/OmniData/default-workspace');
+                INSERT INTO projects VALUES
+                  ('old-project', 'C:\OmniData\fallback-workspace'),
+                  ('custom-project', 'D:\Projects\demo');
+                "#,
+            )
+            .unwrap();
+
+        rewrite_workspace_path_references(
+            &connection,
+            &[storage_paths::LEGACY_DEFAULT_WORKSPACE_DIR_NAME],
+            "C:\\OmniData\\default-workspace",
+        )
+        .unwrap();
+
+        let paths: Vec<(String, String)> = connection
+            .prepare("SELECT id, workspace_path FROM chat_sessions ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                ("current".into(), "C:/OmniData/default-workspace".into()),
+                ("custom".into(), "C:\\OmniData\\workspace".into()),
+                (
+                    "old-backslash".into(),
+                    "C:/OmniData/default-workspace".into()
+                ),
+                ("old-slash".into(), "C:/OmniData/default-workspace".into()),
+            ]
+        );
+        let project_paths: Vec<(String, String)> = connection
+            .prepare("SELECT id, workspace_path FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            project_paths,
+            vec![
+                ("custom-project".into(), "D:\\Projects\\demo".into()),
+                ("old-project".into(), "C:/OmniData/default-workspace".into()),
+            ]
         );
     }
 }

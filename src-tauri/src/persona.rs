@@ -196,3 +196,61 @@ pub(crate) fn write_persona_file(
         _ => Err(format!("未知的个性化字段：{key}")),
     }
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonaMergeUpdate {
+    pub(crate) field: String,
+    pub(crate) content: String,
+}
+
+fn merge_field_lines(existing: &str, addition: &str, max_chars: usize) -> Option<String> {
+    let addition = addition.trim();
+    if addition.is_empty() {
+        return None;
+    }
+
+    let mut lines: Vec<String> = existing
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let normalized_addition = addition.to_lowercase();
+    if lines.iter().any(|line| line.to_lowercase() == normalized_addition) {
+        return None;
+    }
+
+    lines.push(addition.to_string());
+    let merged = lines.join("\n");
+    if (merged.chars().count() > max_chars) {
+        return None;
+    }
+    Some(merged)
+}
+
+/// 自动画像抽取的增量写入：同字段按行合并、去重，不覆盖人工编辑内容。
+pub(crate) fn merge_persona_fields(
+    app: &tauri::AppHandle,
+    updates: Vec<PersonaMergeUpdate>,
+) -> Result<Vec<String>, String> {
+    let dir = persona_dir(app)?;
+    let mut changed = Vec::new();
+
+    for update in updates {
+        let (file_name, max_chars) = match update.field.as_str() {
+            "userName" => (USER_NAME_FILE, 200),
+            "assistantName" => (ASSISTANT_NAME_FILE, 200),
+            "personaDescription" => (PERSONA_DESCRIPTION_FILE, 2_000),
+            "longTermMemory" => (LONG_TERM_MEMORY_FILE, 8_000),
+            _ => continue,
+        };
+        let existing = read_field(&dir, file_name);
+        if let Some(merged) = merge_field_lines(&existing, &update.content, max_chars) {
+            write_field(&dir, file_name, &merged)?;
+            changed.push(update.field);
+        }
+    }
+
+    Ok(changed)
+}

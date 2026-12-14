@@ -18,7 +18,7 @@ const DATA_DIRS: &[&str] = &[
     "chat-sessions",
     "pasted-attachments",
     "persona",
-    "fallback-workspace",
+    "default-workspace",
     "tool-output",
     "clipboard_cache",
 ];

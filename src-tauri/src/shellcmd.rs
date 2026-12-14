@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sandbox::SandboxMode;
-use crate::storage_paths::fallback_workspace_root;
+use crate::storage_paths::default_workspace_root;
 
 pub(crate) const SHELL_NOT_DISPATCHED: &str = "OMNI_SHELL_NOT_DISPATCHED";
 pub(crate) const SHELL_OUTCOME_UNKNOWN: &str = "OMNI_SHELL_OUTCOME_UNKNOWN";
@@ -710,14 +710,14 @@ pub(crate) async fn execute_command(
     let (registration, cancellation) = register_execution(input.execution_id.clone())?;
     ready.send(()).map_err(|error| error.to_string())?;
     let mut input = input;
-    // 未传工作目录时回退到兜底目录（仿 codex 永远有 cwd），避免回落到不可控的应用当前目录。
+    // 未传工作目录时回退到应用默认目录（对齐 DeepSeek 永远有 cwd）。
     if input
         .cwd
         .as_deref()
         .map(|s| s.trim().is_empty())
         .unwrap_or(true)
     {
-        if let Ok(fb) = fallback_workspace_root(&app) {
+        if let Ok(fb) = default_workspace_root(&app) {
             input.cwd = Some(fb.to_string_lossy().into_owned());
         }
     }

@@ -12,7 +12,7 @@
 
 use crate::office_export::{is_within, no_go_zone, DiffResult};
 use crate::sandbox::{ensure_explicit_write_allowed, SandboxMode};
-use crate::storage_paths::fallback_workspace_root;
+use crate::storage_paths::default_workspace_root;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -158,9 +158,9 @@ pub(crate) async fn write_file_tool(
         return Err("写入内容为空：如需清空文件请明确说明，普通写入请提供完整内容".to_string());
     }
     let overwrite = overwrite.unwrap_or(false);
-    // 未绑定工作空间时回退到兜底目录（仿 codex 永远有 cwd）。
+    // 未绑定工作空间时回退到应用默认目录（对齐 DeepSeek 永远有 cwd）。
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });
@@ -223,9 +223,9 @@ pub(crate) async fn edit_file_tool(
         return Err("find 不能为空：请提供要替换的精确原文（可包含多行）".to_string());
     }
     let replace_all = replace_all.unwrap_or(false);
-    // 未绑定工作空间时回退到兜底目录（仿 codex 永远有 cwd）。
+    // 未绑定工作空间时回退到应用默认目录（对齐 DeepSeek 永远有 cwd）。
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });

@@ -1442,17 +1442,25 @@ fn read_host_session_workspace(mapped: &JsonValue, agent_host_root: &Path) -> Op
 pub(crate) struct SessionWorkspaceRecovery<'a> {
     agent_host_root: Option<PathBuf>,
     legacy_session_map_json: Option<&'a str>,
+    default_workspace_path: Option<String>,
     session_map: OnceCell<JsonMap<String, JsonValue>>,
 }
 
 impl<'a> SessionWorkspaceRecovery<'a> {
-    pub(crate) fn new(
+    #[cfg(test)]
+    fn new(agent_host_root: Option<PathBuf>, legacy_session_map_json: Option<&'a str>) -> Self {
+        Self::with_default_workspace(agent_host_root, legacy_session_map_json, None)
+    }
+
+    pub(crate) fn with_default_workspace(
         agent_host_root: Option<PathBuf>,
         legacy_session_map_json: Option<&'a str>,
+        default_workspace_path: Option<String>,
     ) -> Self {
         Self {
             agent_host_root,
             legacy_session_map_json,
+            default_workspace_path: default_workspace_path.filter(|path| !path.trim().is_empty()),
             session_map: OnceCell::new(),
         }
     }
@@ -1502,9 +1510,13 @@ impl<'a> SessionWorkspaceRecovery<'a> {
         if !observed.trim().is_empty() {
             return Ok(observed);
         }
-        let Some(path) = self.historical_path(connection, id)? else {
+        let path = self
+            .historical_path(connection, id)?
+            .or_else(|| self.default_workspace_path.clone());
+        if path.is_none() {
             return Ok(observed);
-        };
+        }
+        let path = path.unwrap();
         let updated = connection.execute(
             "UPDATE chat_sessions SET workspace_path = ?1 WHERE id = ?2 AND COALESCE(workspace_path, '') = ?3",
             params![path, id, observed],
@@ -1530,6 +1542,7 @@ impl<'a> SessionWorkspaceRecovery<'a> {
         }
         Ok(self
             .historical_path(connection, &session.id)?
+            .or_else(|| self.default_workspace_path.clone())
             .unwrap_or_default())
     }
 }
@@ -2125,6 +2138,61 @@ mod session_file_tests {
             .expect("读取回填目录");
         assert_eq!(stored, cwd);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_workspace_falls_back_to_default_when_no_history_exists() {
+        let connection = Connection::open_in_memory().expect("打开测试数据库");
+        connection
+            .execute_batch(
+                "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);\
+                 CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);\
+                 CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL);\
+                 INSERT INTO chat_sessions (id, workspace_path) VALUES ('empty-session', '');",
+            )
+            .expect("创建测试表");
+        let recovery = SessionWorkspaceRecovery::with_default_workspace(
+            None,
+            None,
+            Some("C:/OmniData/default-workspace".into()),
+        );
+
+        assert_eq!(
+            recovery
+                .restore_existing(&connection, "empty-session", String::new())
+                .expect("回填默认目录"),
+            "C:/OmniData/default-workspace",
+        );
+        assert_eq!(
+            recovery
+                .path_for_write(
+                    &connection,
+                    &DbChatSession {
+                        id: "empty-session".into(),
+                        project_id: "project".into(),
+                        title: "title".into(),
+                        messages: serde_json::json!([]),
+                        pinned: None,
+                        favorite: None,
+                        created_at: 1,
+                        updated_at: 1,
+                        usage: DbChatUsageStats {
+                            request_count: 0,
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                            total_tokens: 0,
+                            total_cost_usd: 0.0,
+                            last_model: None,
+                            last_used_at: None,
+                            has_estimated_usage: false,
+                        },
+                        workspace_path: String::new(),
+                        expert_binding: None,
+                    },
+                )
+                .expect("写入口回填默认目录"),
+            "C:/OmniData/default-workspace",
+        );
     }
 
     #[test]

@@ -39,8 +39,8 @@ impl Fixture {
         .unwrap();
         fs::create_dir_all(root.join("persona")).unwrap();
         fs::write(root.join("persona/long-term-memory.md"), "记住这个决定").unwrap();
-        fs::create_dir_all(root.join("fallback-workspace")).unwrap();
-        fs::write(root.join("fallback-workspace/note.txt"), "workspace file").unwrap();
+        fs::create_dir_all(root.join("default-workspace")).unwrap();
+        fs::write(root.join("default-workspace/note.txt"), "workspace file").unwrap();
         fs::create_dir_all(root.join("pasted-attachments")).unwrap();
         fs::write(root.join("pasted-attachments/readme.txt"), "attachment").unwrap();
         connection
@@ -89,7 +89,7 @@ fn encrypted_roundtrip_restores_files() {
         "记住这个决定"
     );
     assert_eq!(
-        fs::read_to_string(target.join("fallback-workspace/note.txt")).unwrap(),
+        fs::read_to_string(target.join("default-workspace/note.txt")).unwrap(),
         "workspace file"
     );
     assert_eq!(
@@ -258,7 +258,7 @@ fn migration_copies_complete_snapshot_and_rebases_internal_paths() {
     let db = rusqlite::Connection::open(source.join(DB_FILE_NAME)).unwrap();
     db.execute(
         "UPDATE chat_sessions SET workspace_path=?1 WHERE id='s'",
-        [source.join("fallback-workspace").to_string_lossy().as_ref()],
+        [source.join("default-workspace").to_string_lossy().as_ref()],
     )
     .unwrap();
     drop(db);
@@ -300,7 +300,7 @@ fn migration_copies_complete_snapshot_and_rebases_internal_paths() {
         .unwrap();
     assert_eq!(
         workspace,
-        published.join("fallback-workspace").to_string_lossy()
+        published.join("default-workspace").to_string_lossy()
     );
     let stored: String = migrated_db
         .query_row(

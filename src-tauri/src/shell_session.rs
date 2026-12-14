@@ -243,6 +243,224 @@ struct ShellSession {
     scrollback: Arc<Mutex<Scrollback>>,
 }
 
+const TERMINAL_OUTPUT_MAX_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCreateInput {
+    pub terminal_id: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub shell_path: Option<String>,
+    #[serde(default = "terminal_default_cols")]
+    pub cols: u16,
+    #[serde(default = "terminal_default_rows")]
+    pub rows: u16,
+}
+
+fn terminal_default_cols() -> u16 { 80 }
+fn terminal_default_rows() -> u16 { 24 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCreateResult {
+    pub terminal_id: String,
+    pub shell_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputInput {
+    pub terminal_id: String,
+    #[serde(default)]
+    pub cursor: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalOutputResult {
+    pub output: Vec<u8>,
+    pub cursor: u64,
+    pub exited: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalWriteInput {
+    pub terminal_id: String,
+    pub input: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalResizeInput {
+    pub terminal_id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalCloseInput {
+    pub terminal_id: String,
+}
+
+struct TerminalOutput {
+    bytes: Vec<u8>,
+    base_cursor: u64,
+    eof: bool,
+}
+
+impl TerminalOutput {
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > TERMINAL_OUTPUT_MAX_BYTES {
+            let remove = self.bytes.len() - TERMINAL_OUTPUT_MAX_BYTES;
+            self.bytes.drain(..remove);
+            self.base_cursor += remove as u64;
+        }
+    }
+
+    fn read_from(&self, cursor: u64) -> (Vec<u8>, u64) {
+        let effective = cursor.max(self.base_cursor).min(self.base_cursor + self.bytes.len() as u64);
+        let offset = (effective - self.base_cursor) as usize;
+        let end = (offset + 65536).min(self.bytes.len());
+        (self.bytes[offset..end].to_vec(), self.base_cursor + end as u64)
+    }
+}
+
+struct TerminalSession {
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    output: Arc<Mutex<TerminalOutput>>,
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn terminal_sessions() -> &'static Mutex<HashMap<String, Arc<Mutex<TerminalSession>>>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, Arc<Mutex<TerminalSession>>>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn terminal_shutdown() {
+    let sessions = terminal_sessions().lock().unwrap().drain().map(|(_, session)| session).collect::<Vec<_>>();
+    drop(sessions);
+}
+
+fn spawn_terminal_reader<R: std::io::Read + Send + 'static>(
+    mut stream: R,
+    output: Arc<Mutex<TerminalOutput>>,
+) {
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match std::io::Read::read(&mut stream, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut guard) = output.lock() {
+                        guard.push(&buf[..n]);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(mut guard) = output.lock() {
+            guard.eof = true;
+        }
+    });
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalShell {
+    pub name: String,
+    pub path: String,
+}
+
+#[tauri::command]
+pub(crate) fn terminal_shells() -> Vec<TerminalShell> {
+    let mut shells = Vec::new();
+    #[cfg(windows)]
+    {
+        let pwsh = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()))
+            .join("PowerShell/7/pwsh.exe");
+        if pwsh.is_file() {
+            shells.push(TerminalShell { name: "PowerShell".into(), path: pwsh.to_string_lossy().into_owned() });
+        }
+        if let Some(path) = crate::shellcmd::detect_git_bash() {
+            shells.push(TerminalShell { name: "Git Bash".into(), path });
+        }
+        if let Some(path) = std::env::var_os("COMSPEC") {
+            if std::path::Path::new(&path).is_file() {
+                shells.push(TerminalShell { name: "命令提示符".into(), path: path.to_string_lossy().into_owned() });
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for path in [std::env::var("SHELL").unwrap_or_default(), "/bin/zsh".into(), "/bin/bash".into(), "/bin/sh".into()] {
+            if std::path::Path::new(&path).is_file() && !shells.iter().any(|shell: &TerminalShell| shell.path == path) {
+                let name = std::path::Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                shells.push(TerminalShell { name, path });
+            }
+        }
+    }
+    shells
+}
+
+fn terminal_spawn(input: &TerminalCreateInput) -> Result<(TerminalSession, String), String> {
+    let shells = terminal_shells();
+    let shell = match input.shell_path.as_deref() {
+        Some(path) => shells.into_iter().find(|shell| shell.path == path),
+        None => shells.into_iter().next(),
+    }.ok_or_else(|| "未找到可用的终端 Shell".to_string())?;
+    let program = shell.path;
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: input.rows.clamp(1, 200),
+            cols: input.cols.clamp(1, 300),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("无法创建终端 PTY：{e}"))?;
+    let mut cmd = CommandBuilder::new(&program);
+    let stem = std::path::Path::new(&program).file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    match stem.as_str() {
+        "pwsh" => { cmd.arg("-NoLogo"); },
+        "cmd" => { cmd.arg("/Q"); },
+        "bash" | "zsh" => { cmd.args(["-l", "-i"]); },
+        _ => { cmd.arg("-i"); },
+    }
+    scrub_pty_env(&mut cmd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    if let Some(cwd) = input.cwd.as_deref() {
+        let path = std::path::Path::new(cwd);
+        if !path.is_dir() { return Err(format!("工作目录不存在：{cwd}")); }
+        cmd.cwd(path);
+    }
+    let reader = pair.master.try_clone_reader()
+        .map_err(|e| format!("无法读取终端输出：{e}"))?;
+    let writer = pair.master.take_writer()
+        .map_err(|e| format!("无法写入终端：{e}"))?;
+    let child = pair.slave.spawn_command(cmd)
+        .map_err(|e| format!("无法启动终端 Shell（{program}）：{e}"))?;
+    drop(pair.slave);
+    let output = Arc::new(Mutex::new(TerminalOutput { bytes: Vec::new(), base_cursor: 0, eof: false }));
+    spawn_terminal_reader(reader, Arc::clone(&output));
+    Ok((TerminalSession { master: pair.master, child, writer, output }, program))
+}
+
 impl Drop for ShellSession {
     fn drop(&mut self) {
         // 显式 kill + wait，避免留下孤儿 bash 进程。
@@ -430,6 +648,69 @@ fn sessions() -> &'static Mutex<HashMap<String, Arc<Mutex<ShellSession>>>> {
 }
 
 // ---------- Tauri 命令 ----------
+
+#[tauri::command]
+pub(crate) async fn terminal_create(input: TerminalCreateInput) -> Result<TerminalCreateResult, String> {
+    if input.terminal_id.trim().is_empty() {
+        return Err("终端标识不能为空".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (session, shell_path) = terminal_spawn(&input)?;
+        let mut sessions = terminal_sessions().lock().unwrap();
+        if sessions.contains_key(&input.terminal_id) {
+            return Err("终端会话已存在".to_string());
+        }
+        sessions.insert(input.terminal_id.clone(), Arc::new(Mutex::new(session)));
+        Ok(TerminalCreateResult { terminal_id: input.terminal_id, shell_path })
+    }).await.map_err(|e| format!("创建终端失败：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn terminal_output(input: TerminalOutputInput) -> Result<TerminalOutputResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = terminal_sessions().lock().unwrap().get(&input.terminal_id).cloned()
+            .ok_or_else(|| "终端会话不存在".to_string())?;
+        let mut session = entry.lock().map_err(|_| "终端会话已损坏".to_string())?;
+        let output = session.output.lock().map_err(|_| "终端输出已损坏".to_string())?;
+        let (bytes, cursor) = output.read_from(input.cursor);
+        let eof = output.eof && cursor == output.base_cursor + output.bytes.len() as u64;
+        let truncated = input.cursor < output.base_cursor;
+        drop(output);
+        let exited = session.child.try_wait().map_err(|e| format!("读取终端状态失败：{e}"))?.is_some() && eof;
+        Ok(TerminalOutputResult { output: bytes, cursor, exited, truncated })
+    }).await.map_err(|e| format!("读取终端输出失败：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn terminal_write(input: TerminalWriteInput) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = terminal_sessions().lock().unwrap().get(&input.terminal_id).cloned()
+            .ok_or_else(|| "终端会话不存在".to_string())?;
+        let mut session = entry.lock().map_err(|_| "终端会话已损坏".to_string())?;
+        session.writer.write_all(input.input.as_bytes()).and_then(|_| session.writer.flush())
+            .map_err(|e| format!("写入终端失败：{e}"))
+    }).await.map_err(|e| format!("写入终端失败：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn terminal_resize(input: TerminalResizeInput) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = terminal_sessions().lock().unwrap().get(&input.terminal_id).cloned()
+            .ok_or_else(|| "终端会话不存在".to_string())?;
+        let session = entry.lock().map_err(|_| "终端会话已损坏".to_string())?;
+        session.master.resize(PtySize {
+            rows: input.rows.clamp(1, 200), cols: input.cols.clamp(1, 300), pixel_width: 0, pixel_height: 0,
+        }).map_err(|e| format!("调整终端大小失败：{e}"))
+    }).await.map_err(|e| format!("调整终端大小失败：{e}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn terminal_close(input: TerminalCloseInput) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = terminal_sessions().lock().unwrap().remove(&input.terminal_id);
+        Ok(removed.is_some())
+    }).await.map_err(|e| format!("关闭终端失败：{e}"))?
+}
 
 /// 在持久 shell 会话中执行一条命令。会话不存在或已死亡时自动新建（重试一次）。
 #[tauri::command]
@@ -692,6 +973,24 @@ pub(crate) async fn shell_session_reset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_output_preserves_cursor_and_reports_evicted_prefix() {
+        let mut output = TerminalOutput { bytes: Vec::new(), base_cursor: 0, eof: false };
+        output.push(b"first chunk");
+        let (first, cursor) = output.read_from(0);
+        assert_eq!(first, b"first chunk");
+        output.push(b"second chunk");
+        let (second, next_cursor) = output.read_from(cursor);
+        assert_eq!(second, b"second chunk");
+        assert_eq!(next_cursor, cursor + second.len() as u64);
+
+        output.push(&vec![b'x'; TERMINAL_OUTPUT_MAX_BYTES + 1]);
+        assert_eq!(output.base_cursor, 24);
+        let (available, _) = output.read_from(0);
+        assert_eq!(available.len(), 65536);
+        assert_eq!(available[0], b'x');
+    }
 
     #[test]
     fn wrap_command_is_single_physical_line() {

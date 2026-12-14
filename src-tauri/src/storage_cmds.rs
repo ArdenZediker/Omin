@@ -23,11 +23,16 @@ pub(crate) fn load_chat_storage(
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
     let sessions_root = storage_paths::chat_sessions_root(&app)?;
-    // Keep the runtime fallback available without claiming it was an old session's cwd.
-    storage_paths::fallback_workspace_root(&app)?;
-    let recovery = SessionWorkspaceRecovery::new(
+    // Keep the runtime default workspace available without claiming it was an old session's cwd.
+    storage_paths::default_workspace_root(&app)?;
+    let recovery = SessionWorkspaceRecovery::with_default_workspace(
         crate::agent_host::session_log_root(&app).ok(),
         legacy_session_map_json.as_deref(),
+        Some(
+            storage_paths::default_workspace_root(&app)?
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
 
     if has_structured_chat_storage(&connection)? {
@@ -61,8 +66,15 @@ pub(crate) fn save_chat_storage(
 ) -> Result<(), String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
-    let recovery =
-        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(&app).ok(), None);
+    let recovery = SessionWorkspaceRecovery::with_default_workspace(
+        crate::agent_host::session_log_root(&app).ok(),
+        None,
+        Some(
+            storage_paths::default_workspace_root(&app)?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    );
     save_structured_chat_storage(
         &connection,
         &projects_json,
@@ -83,8 +95,15 @@ pub(crate) fn save_chat_sessions(
 ) -> Result<(), String> {
     let _operation = crate::database::maintenance::operation()?;
     let connection = open_sqlite_connection(&app)?;
-    let recovery =
-        SessionWorkspaceRecovery::new(crate::agent_host::session_log_root(&app).ok(), None);
+    let recovery = SessionWorkspaceRecovery::with_default_workspace(
+        crate::agent_host::session_log_root(&app).ok(),
+        None,
+        Some(
+            storage_paths::default_workspace_root(&app)?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    );
     upsert_chat_sessions(
         &connection,
         &sessions_json,

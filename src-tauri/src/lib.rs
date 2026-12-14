@@ -619,6 +619,7 @@ pub fn run() {
             global_shortcut::register_open_main_shortcut,
             read_persona_files,
             write_persona_file,
+            merge_persona_fields,
             install_skillhub_skill,
             uninstall_skillhub_skill,
             list_skillhub_skills,
@@ -665,6 +666,12 @@ pub fn run() {
             get_shell_status,
             shell_session_exec,
             shell_session_reset,
+            terminal_shells,
+            terminal_create,
+            terminal_output,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
             write_file_tool,
             edit_file_tool,
             undo_file_edit,
@@ -784,6 +791,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit) {
             agent_host::shutdown(app_handle);
+            terminal_shutdown();
         }
     });
 }

@@ -20,6 +20,10 @@ const CHAT_SESSIONS_DIR_NAME: &str = "chat-sessions";
 /// 工具超长输出的完整副本落盘目录（对齐 deepseek-harness 的 spillPath）。
 const TOOL_OUTPUT_DIR_NAME: &str = "tool-output";
 const PASTED_ATTACHMENTS_DIR_NAME: &str = "pasted-attachments";
+/// 默认工作空间目录名。与 DeepSeek 的 `default-workspace` 对齐，见名知意。
+const DEFAULT_WORKSPACE_DIR_NAME: &str = "default-workspace";
+/// 历史版本曾把默认工作空间叫作 `fallback-workspace`，升级后迁移到新名称。
+pub(crate) const LEGACY_DEFAULT_WORKSPACE_DIR_NAME: &str = "fallback-workspace";
 
 /// 已知云同步目录标记（小写比对）。SQLite 的 WAL 模式在这些目录下会静默损坏。
 const SYNC_DIR_MARKERS: &[&str] = &[
@@ -347,14 +351,18 @@ pub(crate) fn chat_sessions_root(app: &tauri::AppHandle) -> Result<PathBuf, Stri
     Ok(dir)
 }
 
-/// 兜底工作目录（fallback workspace）。
+/// 应用默认工作目录。
 ///
-/// 仿 codex 的 `~/.codex`：任何未显式绑定工作空间的会话/项目，其文件操作都落到这里，
-/// 保证「不指定空间也能对话、也能执行 /bash、/write_file 等文件工具」——永远有一个 cwd。
-/// 该目录位于数据根下，属应用自有目录，天然避开 No-Go Zone 与云同步目录风险。
-pub(crate) fn fallback_workspace_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+/// 对齐 DeepSeek：未配置默认空间时也必须有明确的 cwd；会话创建时固化有效目录，
+/// 工具层在收到空 cwd 时用同一权威目录兜底。目录位于数据根下，属应用自有目录，
+/// 天然避开 No-Go Zone 与云同步目录风险。
+pub(crate) fn default_workspace_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let root = resolve_data_root(app)?;
-    let dir = root.join("fallback-workspace");
+    let dir = root.join(DEFAULT_WORKSPACE_DIR_NAME);
+    let legacy_dir = root.join(LEGACY_DEFAULT_WORKSPACE_DIR_NAME);
+    if legacy_dir.is_dir() && !dir.exists() {
+        fs::rename(&legacy_dir, &dir).map_err(|err| format!("迁移默认工作空间目录失败：{err}"))?;
+    }
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     Ok(dir)
 }

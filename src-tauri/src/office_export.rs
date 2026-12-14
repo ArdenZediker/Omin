@@ -14,7 +14,7 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::sandbox::{ensure_explicit_write_allowed, SandboxMode};
-use crate::storage_paths::fallback_workspace_root;
+use crate::storage_paths::default_workspace_root;
 
 // ---------- 通用工具 ----------
 
@@ -1032,7 +1032,7 @@ pub(crate) async fn export_docx(
 ) -> Result<ExportOutcome, String> {
     let _operation = crate::database::maintenance::operation()?;
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });
@@ -1064,7 +1064,7 @@ pub(crate) async fn export_xlsx(
 ) -> Result<ExportOutcome, String> {
     let _operation = crate::database::maintenance::operation()?;
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });
@@ -1096,7 +1096,7 @@ pub(crate) async fn export_pptx(
 ) -> Result<ExportOutcome, String> {
     let _operation = crate::database::maintenance::operation()?;
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });
@@ -1144,9 +1144,9 @@ pub(crate) async fn write_text_file(
 ) -> Result<ExportOutcome, String> {
     let _operation = crate::database::maintenance::operation()?;
     let overwrite = overwrite.unwrap_or(false);
-    // 未绑定工作空间时回退到兜底目录（仿 codex 永远有 cwd）。
+    // 未绑定工作空间时回退到应用默认目录（对齐 DeepSeek 永远有 cwd）。
     let ws = workspace_path.filter(|s| !s.trim().is_empty()).or_else(|| {
-        fallback_workspace_root(&app)
+        default_workspace_root(&app)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     });

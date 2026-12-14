@@ -8,10 +8,25 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use regex::Regex;
 use reqwest::Client;
 use serde::Serialize;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const MAX_FETCH_BYTES: usize = 3 * 1024 * 1024;
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const SEARCH_CACHE_MAX_ENTRIES: usize = 128;
+
+#[derive(Clone)]
+struct SearchCacheEntry {
+    results: Vec<WebSearchResult>,
+    created_at: Instant,
+}
+
+fn search_cache() -> &'static Mutex<HashMap<String, SearchCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, SearchCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 fn http_client_with_timeout(timeout_secs: u64) -> Result<Client, String> {
     Client::builder()
@@ -28,7 +43,7 @@ fn http_client() -> Result<Client, String> {
 
 // ---------- 数据结构 ----------
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 pub(crate) struct WebSearchResult {
     pub(crate) title: String,
     pub(crate) url: String,
@@ -363,10 +378,19 @@ async fn search_with_provider(
     Ok(results)
 }
 
-/// 并发尝试多个搜索后端，首个返回非空结果即成功。
+/// 并发收集多个搜索后端，在窗口内聚合、去重并按相关性排序。
 async fn multi_provider_search(query: &str, limit: usize) -> Result<Vec<WebSearchResult>, String> {
-    // 搜索请求单独使用较短超时；并发竞速避免不可达站点拖慢整个搜索。
+    // 搜索请求单独使用较短超时；先保留一个有限等待窗口，避免所有源都可达时把工具拖满 30 秒。
     let client = http_client_with_timeout(10)?;
+    let cache_key = format!("{}|{}", query.to_lowercase(), limit);
+    if let Ok(cache) = search_cache().lock() {
+        if let Some(entry) = cache.get(&cache_key) {
+            if entry.created_at.elapsed() < SEARCH_CACHE_TTL {
+                return Ok(entry.results.clone());
+            }
+        }
+    }
+
     let providers = [
         SearchProvider::DuckDuckGoHtml,
         SearchProvider::DuckDuckGoLite,
@@ -377,17 +401,53 @@ async fn multi_provider_search(query: &str, limit: usize) -> Result<Vec<WebSearc
     for provider in providers {
         let provider_client = client.clone();
         searches.push(async move {
-            (provider, search_with_provider(provider, &provider_client, query, limit).await)
+            (
+                provider,
+                search_with_provider(provider, &provider_client, query, limit).await,
+            )
         });
     }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut provider_results: Vec<(SearchProvider, Vec<WebSearchResult>)> = Vec::new();
     let mut errors = Vec::with_capacity(providers.len());
-    while let Some((provider, result)) = searches.next().await {
+    while let Some((provider, result)) = tokio::time::timeout_at(deadline, searches.next())
+        .await
+        .ok()
+        .flatten()
+    {
         match result {
-            Ok(results) => return Ok(results),
+            Ok(results) if !results.is_empty() => provider_results.push((provider, results)),
+            Ok(_) => {}
             Err(error) => errors.push(format!("{}: {error}", provider.label())),
         }
     }
-    Err(format!("所有搜索后端均不可用：{}", errors.join("；")))
+    if provider_results.is_empty() {
+        return Err(format!("所有搜索后端均不可用：{}", errors.join("；")));
+    }
+    let results = rank_merged_results(query, &provider_results, limit);
+    if let Ok(mut cache) = search_cache().lock() {
+        if cache.len() >= SEARCH_CACHE_MAX_ENTRIES {
+            cache.retain(|_, entry| entry.created_at.elapsed() < SEARCH_CACHE_TTL);
+            while cache.len() >= SEARCH_CACHE_MAX_ENTRIES {
+                let Some(oldest_key) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created_at)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(
+            cache_key,
+            SearchCacheEntry {
+                results: results.clone(),
+                created_at: Instant::now(),
+            },
+        );
+    }
+    Ok(results)
 }
 
 #[tauri::command]
@@ -401,6 +461,49 @@ pub(crate) async fn web_search(
     }
     let limit = limit.unwrap_or(8).clamp(1, 15);
     multi_provider_search(&query, limit).await
+}
+
+/// 去掉追踪参数并统一尾部斜杠，避免同一页面被多个搜索源重复计分。
+fn normalize_result_url(raw_url: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(raw_url) else {
+        return raw_url.trim_end_matches('/').to_lowercase();
+    };
+    url.set_fragment(None);
+    if let Some(host) = url.host_str() {
+        if host.eq_ignore_ascii_case("duckduckgo.com") || host.ends_with(".duckduckgo.com") {
+            if let Some(encoded) = url
+                .query_pairs()
+                .find(|(key, _)| key == "uddg")
+                .map(|(_, value)| value.into_owned())
+            {
+                return normalize_result_url(&encoded);
+            }
+        }
+    }
+    let tracking_prefixes = ["utm_", "ref_", "gclid", "fbclid", "msclkid", "spm"];
+    let filtered: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            !tracking_prefixes
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+                && key != "source"
+                && !(key == "from" && value.len() <= 64)
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.query_pairs_mut().clear();
+    if !filtered.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(filtered.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
+    let path = url.path().trim_end_matches('/').to_string();
+    url.set_path(&path);
+    url.as_str()
+        .trim_end_matches('?')
+        .trim_end_matches('&')
+        .to_string()
 }
 
 // ---------- web_fetch ----------
@@ -625,6 +728,65 @@ mod tests {
         assert!(!text.contains("var x=1"));
     }
 
+    #[test]
+    fn normalize_result_url_strips_tracking_and_ddg_redirect() {
+        assert_eq!(
+            normalize_result_url("https://example.com/docs/?utm_source=x#golang"),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            normalize_result_url(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%2F&rut=abc"
+            ),
+            "https://example.com/a"
+        );
+    }
+
+    #[test]
+    fn rank_merged_results_prefers_multi_source_hits() {
+        let query = "龙江镇 产业集群";
+        let weak = WebSearchResult {
+            title: "龙江县航空产业园区招商".into(),
+            url: "https://example.com/weak".into(),
+            snippet: "龙江县航空产业招商政策".into(),
+        };
+        let strong = WebSearchResult {
+            title: "龙江镇产业集群发展报告".into(),
+            url: "https://example.com/strong".into(),
+            snippet: "龙江镇产业集群现状与结构".into(),
+        };
+        let provider_results = vec![
+            (
+                SearchProvider::DuckDuckGoHtml,
+                vec![weak.clone(), strong.clone()],
+            ),
+            (SearchProvider::BingGlobal, vec![strong]),
+        ];
+        let results = rank_merged_results(query, &provider_results, 2);
+        assert_eq!(results[0].url, "https://example.com/strong");
+    }
+
+    #[test]
+    fn rank_merged_results_deduplicates_normalized_urls() {
+        let query = "rust doc";
+        let first = WebSearchResult {
+            title: "Rust Doc".into(),
+            url: "https://example.com/a?utm_source=ddg".into(),
+            snippet: "Rust documentation".into(),
+        };
+        let duplicate = WebSearchResult {
+            title: "Rust Doc".into(),
+            url: "https://example.com/a/?utm_medium=bing".into(),
+            snippet: "Rust documentation".into(),
+        };
+        let provider_results = vec![
+            (SearchProvider::DuckDuckGoHtml, vec![first]),
+            (SearchProvider::BingGlobal, vec![duplicate]),
+        ];
+        let results = rank_merged_results(query, &provider_results, 5);
+        assert_eq!(results.len(), 1);
+    }
+
     #[tokio::test]
     async fn web_fetch_rejects_non_http() {
         let err = web_fetch("ftp://example.com".into(), None)
@@ -632,4 +794,105 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("http"));
     }
+}
+/// 按查询词、标题、摘要、URL 和多源命中情况给结果排序；相同 URL 只保留信息量最大的一条。
+fn rank_merged_results(
+    query: &str,
+    provider_results: &[(SearchProvider, Vec<WebSearchResult>)],
+    limit: usize,
+) -> Vec<WebSearchResult> {
+    let normalized_query = query.to_lowercase();
+    let query_terms: Vec<String> = normalized_query
+        .split(|c: char| c.is_whitespace() || ",.;、，。；：()（）[]【】\"'".contains(c))
+        .map(str::trim)
+        .filter(|term| term.len() >= 2)
+        .map(String::from)
+        .collect();
+    let chinese_bigrams: Vec<String> = if normalized_query
+        .chars()
+        .any(|c| c >= '\u{4E00}' && c <= '\u{9FFF}')
+    {
+        normalized_query
+            .chars()
+            .filter(|&c| c >= '\u{4E00}' && c <= '\u{9FFF}')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|window| window.iter().collect())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    struct ScoredResult {
+        result: WebSearchResult,
+        score: f64,
+    }
+
+    let mut grouped: Vec<ScoredResult> = Vec::new();
+    for (provider, results) in provider_results {
+        for (position, result) in results.iter().enumerate() {
+            let title = result.title.to_lowercase();
+            let snippet = result.snippet.to_lowercase();
+            let url = result.url.to_lowercase();
+            let mut score = 0.0;
+            for term in &query_terms {
+                if title.contains(term) {
+                    score += 5.0;
+                }
+                if snippet.contains(term) {
+                    score += 1.5;
+                }
+                if url.contains(term) {
+                    score += 1.0;
+                }
+            }
+            for bigram in &chinese_bigrams {
+                if title.contains(bigram) {
+                    score += 2.0;
+                }
+                if snippet.contains(bigram) {
+                    score += 0.6;
+                }
+            }
+            let exact = !normalized_query.is_empty()
+                && (title.contains(&normalized_query) || snippet.contains(&normalized_query));
+            if exact {
+                score += 2.0;
+            }
+            let providers: usize = provider_results
+                .iter()
+                .filter(|(_, items)| {
+                    items.iter().any(|item| {
+                        normalize_result_url(&item.url) == normalize_result_url(&result.url)
+                    })
+                })
+                .count();
+            score += (providers as f64 - 1.0).max(0.0) * 2.0;
+            score -= position.min(10) as f64 * 0.15;
+            score -= 0.1 * *provider as usize as f64; // 依赖枚举顺序作为同分时的稳定性权重。
+            if let Some(existing) = grouped.iter_mut().find(|item| {
+                normalize_result_url(&item.result.url) == normalize_result_url(&result.url)
+            }) {
+                if score > existing.score {
+                    existing.score = score;
+                    existing.result = result.clone();
+                }
+                continue;
+            }
+            grouped.push(ScoredResult {
+                result: result.clone(),
+                score,
+            });
+        }
+    }
+    grouped.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    grouped
+        .into_iter()
+        .take(limit)
+        .map(|item| item.result)
+        .collect()
 }
