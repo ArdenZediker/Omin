@@ -15,6 +15,7 @@ export type PromptBuildOptions = {
   enabledToolNames?: string[];
   enabledToolDescriptions?: Record<string, string>;
   includeMemoryExtraction?: boolean;
+  includeProfileExtraction?: boolean;
   includeSummaryExtraction?: boolean;
   includeToolProtocol?: boolean;
   persona?: PersonaConfig | null;
@@ -58,6 +59,7 @@ export type EnabledSkillPrompt = {
 
 export const OMNI_STRUCTURED_MEMORY_TAG = "omni_memory";
 export const OMNI_STRUCTURED_SUMMARY_TAG = "omni_summary";
+export const OMNI_STRUCTURED_PROFILE_TAG = "omni_profile_update";
 
 const CORE_IDENTITY_PROMPT = `核心身份：
 - 你是 Omni，一个运行在用户本机桌面上的 AI 工作台（不是云端对话机器人），擅长把想法变成可执行结果。
@@ -93,11 +95,21 @@ const DEFAULT_BASE_PROMPT = [
 
 const MEMORY_EXTRACTION_PROMPT = `记忆协议：
 - 仅记录稳定偏好、长期约束和可复用项目事实；跳过一次性信息、含糊内容与敏感细节。
-- 跨项目的用户偏好用 /update_persona；仅当前项目适用的事实用下方结构块。同一信息只保存一处。
+- 仅当前项目适用的事实用下方结构块；跨项目的稳定用户画像走用户画像结构块。同一信息只保存一处。
 - 回复末尾输出 JSON 数组；无可记录内容时输出 []。不要在正文提及结构块。
 <${OMNI_STRUCTURED_MEMORY_TAG}>
 [{"content":"120 字以内","reason":"记录原因"}]
 </${OMNI_STRUCTURED_MEMORY_TAG}>
+`;
+
+const PROFILE_EXTRACTION_PROMPT = `用户画像协议：
+- 只记录跨项目、跨对话仍稳定且明确表达的信息；必须有用户原话依据，不要从一次任务、临时情绪或推测中归纳。
+- 只允许更新 userName（用户主动告知称呼）、assistantName（用户要求你叫什么）、personaDescription（用户定义长期协作角色/语气）、longTermMemory（用户明确表达的长期偏好/习惯）。
+- confidence 必须 >= 0.75 才会生效；低于阈值不要输出。不要写敏感隐私、凭据、项目内部约定或一次性任务细节。不要修改 style / customInstruction / agentsMd。
+- 每类最多一条，content 120 字以内。输出 JSON 数组，无可记录内容时输出 []。不要在正文提及结构块。
+<${OMNI_STRUCTURED_PROFILE_TAG}>
+[{"field":"longTermMemory","content":"120 字以内","reason":"记录原因","confidence":0.9}]
+</${OMNI_STRUCTURED_PROFILE_TAG}>
 `;
 
 const SUMMARY_EXTRACTION_PROMPT = `阶段摘要：
@@ -352,7 +364,13 @@ export const SYSTEM_PROMPT_FRAGMENTS: PromptFragment[] = [
   },
   {
     id: "memoryExtraction",
-    build: (o) => ((o.includeMemoryExtraction ?? true) ? MEMORY_EXTRACTION_PROMPT : null),
+    build: (o) => {
+      if (!(o.includeMemoryExtraction ?? true) && !(o.includeProfileExtraction ?? true)) return null;
+      return [
+        (o.includeMemoryExtraction ?? true) ? MEMORY_EXTRACTION_PROMPT : "",
+        (o.includeProfileExtraction ?? true) ? PROFILE_EXTRACTION_PROMPT : "",
+      ].filter(Boolean).join("\n");
+    },
   },
   {
     id: "summaryExtraction",
@@ -418,13 +436,17 @@ export const SYSTEM_PROMPT_FRAGMENTS: PromptFragment[] = [
   },
 ];
 
-function assemblePromptFragments(ctx: PromptBuildOptions): string {
-  const parts: string[] = [];
+export function buildOmniSystemPromptSections(ctx: PromptBuildOptions): import("../agent-core").AgentContextSection[] {
+  const parts: import("../agent-core").AgentContextSection[] = [];
   for (const fragment of SYSTEM_PROMPT_FRAGMENTS) {
     const text = fragment.build(ctx);
     if (!text?.trim()) continue;
     const capped = fragment.maxChars ? capFragment(text, fragment.maxChars) : text;
-    parts.push(capped);
+    parts.push({ id: fragment.id, text: capped });
   }
-  return parts.join("\n\n---\n\n");
+  return parts;
+}
+
+function assemblePromptFragments(ctx: PromptBuildOptions): string {
+  return buildOmniSystemPromptSections(ctx).map((section) => section.text).join("\n\n---\n\n");
 }

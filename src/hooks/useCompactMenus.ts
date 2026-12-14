@@ -24,7 +24,8 @@ import {
 } from "../app/window";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { showCompactMenuWindow } from "../app/compactMenuWindow";
-import { executeChatTurn } from "../chat/engine";
+import { runAgentHostTurn, createAgentModelConfig } from "../app/agentHostRuntime";
+import { getDefaultWorkspacePath } from "../chat/storage";
 import { resolveCurrentModelId } from "../chat/modelSelection";
 import {
   getCompactMenuViewportMinWidth,
@@ -373,14 +374,19 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
         setIsCompactReplyLoading(true);
 
         let streamedAnswer = "";
-        const response = await executeChatTurn({
-          model: resolvedModel,
-          messages: [{ role: "user", content: draft }],
+        const result = await runAgentHostTurn({
+          omniSessionId: `pet:${activePetSessionIdRef.current ?? crypto.randomUUID()}`,
+          cwd: getDefaultWorkspacePath(),
+          title: "Pet",
+          history: petSessionMessagesRef.current,
+          prompt: draft,
+          modelId: resolvedModel,
+          modelConfig: createAgentModelConfig(resolvedModel),
           onChunk: (chunk) => {
             streamedAnswer += chunk;
           },
         });
-        const finalAnswer = response.content || streamedAnswer;
+        const finalAnswer = result.content || streamedAnswer;
 
         // 把这一轮问答写入共享持久化 store，使宠物对话重启后不丢失，
         // 并出现在工作台的话题列表中。

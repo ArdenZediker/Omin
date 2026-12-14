@@ -4,7 +4,6 @@ import {
   buildExpertAgentHint,
   createStructuredOutputFilter,
   extractToolCallArgs,
-  resolveAgentHostTurnsEnabled,
   resolveChatToolAssembly,
   resolveEnabledToolNames,
   stripStructuredOutputBlocks,
@@ -15,18 +14,6 @@ import { BUILTIN_TOOL_IDS, DEFAULT_MODEL_TOOL_IDS, getToolManifestById } from ".
 import type { Project } from "../chat/types";
 import { pluginRegistry } from "../plugins/registry";
 import type { PluginManifest } from "../plugins/types";
-
-describe("Agent Host runtime selection", () => {
-  it("defaults to Agent Host when the override is absent", () => {
-    expect(resolveAgentHostTurnsEnabled(undefined)).toBe(true);
-    expect(resolveAgentHostTurnsEnabled("")).toBe(true);
-    expect(resolveAgentHostTurnsEnabled("1")).toBe(true);
-  });
-
-  it("allows an explicit diagnostic opt-out", () => {
-    expect(resolveAgentHostTurnsEnabled("0")).toBe(false);
-  });
-});
 
 describe("extractToolCallArgs", () => {
   it("纯字符串原样返回", () => {
@@ -109,6 +96,14 @@ describe("createStructuredOutputFilter", () => {
     expect(filter.getVisibleText()).toBe("已完成修改。");
   });
 
+  it("检测到 <omni_profile_update> 起始后停止追加，保留标签前文本", () => {
+    const filter = createStructuredOutputFilter();
+    filter.append("日常回答。");
+    expect(filter.append('<omni_profile_update>[{"field":"longTermMemory"}]</omni_profile_update>'))
+      .toBe("日常回答。");
+    expect(filter.getVisibleText()).toBe("日常回答。");
+  });
+
   it("标签跨 chunk 到达也能正确截断", () => {
     const filter = createStructuredOutputFilter();
     filter.append("正文");
@@ -140,6 +135,11 @@ describe("stripStructuredOutputBlocks", () => {
   it("从最终回答中剥离附加的隐藏结构块", () => {
     expect(stripStructuredOutputBlocks("日常问候，已简短回应。\n<omni_summary>{\"title\":\"问候\"}</omni_summary>"))
       .toBe("日常问候，已简短回应。");
+  });
+
+  it("从最终回答中剥离用户画像结构块", () => {
+    expect(stripStructuredOutputBlocks('回答正文\n<omni_profile_update>[]</omni_profile_update>'))
+      .toBe("回答正文");
   });
 
   it("遇到大小写变化、属性或未闭合结构标签时也隐藏后续内容", () => {
@@ -230,9 +230,11 @@ describe("模型默认工具集对齐 WorkDSH", () => {
     expect(ids.has("git_info")).toBe(true);
   });
 
-  it("resolveEnabledToolNames 在无项目会话也列出默认工具（英文标题）", () => {
+  it("resolveEnabledToolNames excludes opt-in session history by default", () => {
     const { toolNames } = resolveEnabledToolNames(null);
-    expect(toolNames).toContain("Search Sessions");
+    expect(toolNames).not.toContain("Search Sessions");
+    const optInNames = resolveEnabledToolNames(null, { includeSessionHistoryTools: true }).toolNames;
+    expect(optInNames).toContain("Search Sessions");
     expect(toolNames).toContain("Read File");
     expect(toolNames).toContain("Web Search");
     expect(toolNames).toContain("Export Word");

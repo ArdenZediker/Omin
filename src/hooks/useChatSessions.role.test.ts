@@ -1,6 +1,7 @@
 import { renderHook, act } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatSessions } from "./useChatSessions";
+import { requestConfirmation } from "../chat/confirmationGate";
 import {
   loadPersistedChatState,
   savePersistedAutomationState,
@@ -61,6 +62,27 @@ describe("useChatSessions 持久化角色", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["owner", "follower"] as const)("%s does not persist an unsent draft and persists it after sending", async (role) => {
+    const { result } = renderHook(() => useChatSessions({ persist: true, role }));
+    await act(async () => { await Promise.resolve(); });
+    let draftId = "";
+    act(() => { draftId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+    await settlePersist();
+
+    expect(vi.mocked(savePersistedChatState).mock.calls.flatMap((call) => call[1]).map((session) => session.id)).not.toContain(draftId);
+    expect(savePersistedChatSessions).not.toHaveBeenCalled();
+    expect(result.current.getChatSessionById(draftId)).not.toBeNull();
+
+    act(() => { result.current.updateChatSessionMessages(draftId, [{ role: "user", content: "现在发送" }]); });
+    await settlePersist();
+    const persistedSessions = role === "owner"
+      ? vi.mocked(savePersistedChatState).mock.calls.flatMap((call) => call[1])
+      : vi.mocked(savePersistedChatSessions).mock.calls.flatMap((call) => call[0]);
+    expect(persistedSessions).toContainEqual(expect.objectContaining({
+      id: draftId, messages: [{ role: "user", content: "现在发送" }],
+    }));
+  });
+
   it("follower（紧凑窗）只窄写自己拥有的会话，绝不整快照覆盖", async () => {
     const { result } = renderHook(() => useChatSessions({ persist: true, role: "follower" }));
 
@@ -116,6 +138,33 @@ describe("useChatSessions 持久化角色", () => {
     expect(result.current.isAutomationReady).toBe(true);
   });
 
+  it("selectProject switches to the target space and its latest session", async () => {
+    const projects: Project[] = [
+      { id: "space-1", kind: "custom", title: "空间一", description: "", workspacePath: "", allowedToolIds: [], allowedSkillIds: [], memoryScope: "project", createdAt: 1, updatedAt: 1 } as Project,
+      { id: "space-2", kind: "custom", title: "空间二", description: "", workspacePath: "", allowedToolIds: [], allowedSkillIds: [], memoryScope: "project", createdAt: 2, updatedAt: 2 } as Project,
+    ];
+    const spaceOneSession = { id: "session-1", projectId: "space-1", title: "空间一会话", messages: [{ role: "user", content: "one" }], createdAt: 1, updatedAt: 1 } as unknown as ChatSession;
+    const spaceTwoOldSession = { id: "session-2", projectId: "space-2", title: "旧会话", messages: [], createdAt: 2, updatedAt: 2 } as unknown as ChatSession;
+    const spaceTwoLatestSession = { id: "session-3", projectId: "space-2", title: "最新会话", messages: [{ role: "user", content: "two" }], createdAt: 3, updatedAt: 3 } as unknown as ChatSession;
+    vi.mocked(loadPersistedChatState).mockImplementationOnce(async () => ({
+      projects,
+      sessions: [spaceOneSession, spaceTwoOldSession, spaceTwoLatestSession],
+      projectMemories: [],
+      sessionSummaries: [],
+      userPreferences: [] as UserPreferenceRecord[],
+      scheduledTasks: [],
+    }));
+    const { result } = renderHook(() => useChatSessions({ persist: true, role: "owner" }));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(result.current.activeProjectId).toBe("space-1");
+    act(() => { result.current.selectProject("space-2"); });
+
+    expect(result.current.activeProjectId).toBe("space-2");
+    expect(result.current.activeChatId).toBe("session-3");
+    expect(result.current.messages).toEqual(spaceTwoLatestSession.messages);
+  });
+
   it("删除会话时一并清掉它的摘要记录（否则摘要会继续被当作上下文喂回模型）", async () => {
     const { result } = renderHook(() => useChatSessions({ persist: false, role: "owner" }));
 
@@ -133,6 +182,8 @@ describe("useChatSessions 持久化角色", () => {
     await act(async () => {
       await result.current.deleteChatSession(sessionId);
     });
+
+    expect(requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({ details: [] }));
 
     expect(result.current.chatSessions.find((session) => session.id === sessionId)).toBeUndefined();
 

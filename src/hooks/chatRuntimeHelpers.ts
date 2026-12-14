@@ -12,7 +12,7 @@ export type SessionLite = {
   projectId?: string;
   title: string;
   messages: Message[];
-  /** 会话固化的工作目录（effective workspace）；空字符串表示未绑定，落盘时由 Rust 补全兜底目录。 */
+  /** 会话固化的工作目录（effective workspace）；新会话创建时写入有效目录，历史会话不重写。 */
   workspacePath?: string;
   /** 会话创建时间（ms）。设了「固定归档目录」时产出按它分日期桶；缺省则退化为当前时刻。 */
   createdAt?: number;
@@ -27,15 +27,6 @@ export type SessionLite = {
 
 /** 专家名册上限：避免专家装太多时把 agent 工具描述撑爆（超出部分提示用户去扩展中心看）。 */
 const EXPERT_ROSTER_LIMIT = 12;
-
-/**
- * Agent Host is the default chat runtime. Keep an explicit opt-out for
- * diagnostics and emergency rollback instead of requiring every normal user
- * and packaged build to opt in.
- */
-export function resolveAgentHostTurnsEnabled(value: string | undefined): boolean {
-  return value !== "0";
-}
 
 export function buildExpertAgentHint(): string {
   const experts = pluginRegistry
@@ -66,11 +57,43 @@ export function buildExpertAgentHint(): string {
  * of this one result, so a tool can never be described to the model while its
  * executable schema is absent (or vice versa).
  */
-export function resolveChatToolAssembly(project: Project | null) {
+const SESSION_HISTORY_TOOL_IDS = ["search_sessions", "read_session"] as const;
+
+export function requestsSessionHistory(query: string, autoSearchSessionHistory = false): boolean {
+  const normalized = query.normalize("NFKC").toLocaleLowerCase();
+  if (/(?:不要|别|不用|无需|禁止).{0,12}(?:搜索|查找|查询|检索|查看|读取).{0,12}(?:历史|以前|之前|会话|对话|聊天记录)/i.test(normalized)) {
+    return false;
+  }
+  if (/\b(?:do not|don't|never|without)\b.{0,36}\b(?:search|read|look up|find)\b.{0,24}\b(?:past|previous|other|another|history)\b/i.test(normalized)) {
+    return false;
+  }
+  if (/(?:为什么|为何|怎么|如何|怎样).{0,16}(?:搜索|查找|查询|检索|查看|读取).{0,24}(?:历史|以前|之前|会话|对话|聊天记录|另一个|其他)/i.test(normalized)) {
+    return false;
+  }
+  if (/\bhow (?:do|can) i\b.{0,40}\b(?:search|read|look up|find)\b.{0,32}\b(?:past|previous|other|another|history)\b/i.test(normalized)) {
+    return false;
+  }
+  if (autoSearchSessionHistory) return true;
+  if (/\/(?:search_sessions|read_session)\b/i.test(normalized)) return true;
+
+  const history = "(?:历史(?:会话|对话|聊天|消息|记录)|以前的?(?:会话|对话|聊天|消息)|之前的?(?:会话|对话|聊天|消息)|上次的?(?:会话|对话|聊天|消息)|另一个会话|其他会话|聊天记录|previous (?:session|conversation|chat|message)|past (?:session|conversation|chat|message)|(?:session|conversation|chat) history|another conversation|other session)";
+  const action = "(?:搜索|查找|查询|检索|找一下|翻找|查看|读取|搜一下|search|find|look up|retrieve|read|show)";
+  const pastRecall = "(?:(?:我)?(?:之前|以前|上次).{0,10}(?:问过|提过|聊过|讨论过|说过)|what did i (?:ask|say|discuss) (?:before|previously|last time))";
+  return new RegExp(`${action}.{0,24}${history}|${history}.{0,24}${action}|${pastRecall}`, "i").test(normalized);
+}
+
+export function resolveChatToolAssembly(
+  project: Project | null,
+  options: { includeSessionHistoryTools?: boolean } = {},
+) {
   const sourceToolIds = new Set<string>([
     ...DEFAULT_MODEL_TOOL_IDS,
     ...(project?.allowedToolIds ?? []),
   ]);
+  for (const toolId of SESSION_HISTORY_TOOL_IDS) {
+    if (options.includeSessionHistoryTools) sourceToolIds.add(toolId);
+    else sourceToolIds.delete(toolId);
+  }
   const toolNames: string[] = [];
   const toolDescriptions: Record<string, string> = {};
   const tools: ChatToolParam[] = [];
@@ -100,8 +123,11 @@ export function resolveChatToolAssembly(project: Project | null) {
 }
 
 // 默认模型工具对齐 WorkDSH；项目 allowedToolIds 只作为额外扩展集。
-export function resolveEnabledToolNames(project: Project | null) {
-  const { toolNames, toolDescriptions } = resolveChatToolAssembly(project);
+export function resolveEnabledToolNames(
+  project: Project | null,
+  options: { includeSessionHistoryTools?: boolean } = {},
+) {
+  const { toolNames, toolDescriptions } = resolveChatToolAssembly(project, options);
   return { toolNames, toolDescriptions };
 }
 
@@ -113,8 +139,11 @@ export function resolveEnabledToolNames(project: Project | null) {
  * 不会因工具可见就自动执行。
  * 参数 schema 以 config/manifests/tools.ts 的 manifest.parameters 为数据源。
  */
-export function buildChatTools(project: Project | null): ChatToolParam[] {
-  return resolveChatToolAssembly(project).tools;
+export function buildChatTools(
+  project: Project | null,
+  options: { includeSessionHistoryTools?: boolean } = {},
+): ChatToolParam[] {
+  return resolveChatToolAssembly(project, options).tools;
 }
 
 /**
@@ -267,13 +296,13 @@ export function createStructuredOutputFilter() {
         return visibleText;
       }
       const combined = pendingText + chunk;
-      const structuredStart = combined.search(/<omni_(memory|summary)>/i);
+      const structuredStart = combined.search(/<omni_(memory|summary|profile_update)>/i);
       if (structuredStart >= 0) {
         visibleText = `${visibleText}${combined.slice(0, structuredStart)}`.trimEnd();
         pendingText = "";
         hasEnteredStructuredBlock = true;
       } else {
-        const candidates = ["<omni_memory>", "<omni_summary>"];
+        const candidates = ["<omni_memory>", "<omni_summary>", "<omni_profile_update>"];
         const lowerCombined = combined.toLowerCase();
         const heldLength = Math.max(0, ...candidates.flatMap((candidate) => {
           const maxLength = Math.min(candidate.length - 1, combined.length);
@@ -295,8 +324,10 @@ export function createStructuredOutputFilter() {
 
 /** Remove internal structured blocks from a complete model response, including malformed blocks. */
 export function stripStructuredOutputBlocks(text: string): string {
-  const structuredStart = text.search(/<omni_(?:memory|summary)\b[^>]*(?:>|$)/i);
-  return structuredStart < 0 ? text : text.slice(0, structuredStart).trimEnd();
+  const structuredStart = text.search(/<omni_(?:memory|summary|profile_update)\b[^>]*(?:>|$)/i);
+  const visible = structuredStart < 0 ? text : text.slice(0, structuredStart);
+  const bareSummary = visible.match(/(?:^|\n)\s*\{\s*"title"\s*:\s*(?:"[^"]*"|null)\s*,\s*"summary"\s*:\s*"(?:\\.|[^"\\])*"\s*\}\s*$/i);
+  return bareSummary ? visible.slice(0, visible.length - bareSummary[0].length).trimEnd() : visible.trimEnd();
 }
 
 /**

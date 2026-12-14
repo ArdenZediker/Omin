@@ -1,6 +1,6 @@
 import { modelRegistry } from "../adapters/registry";
 import { ToolNotDispatchedError, ToolOutcomeUnknownError } from "../agent-core/tools";
-import { REPEAT_CALL_LIMIT, REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "../agent-core/tool-repeat-guard";
+import { REPEAT_CALL_LIMIT, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "../agent-core/tool-repeat-guard";
 import { getToolManifestById } from "../config/manifests/tools";
 import { isMixedClarificationBatch, MIXED_CLARIFICATION_RESULT } from "./clarificationProtocol";
 import type {
@@ -829,10 +829,10 @@ async function runToolLoop(options: {
       stopReason = "repeat";
       const repeatStep: ChatStep = {
         type: "action",
-        label: "中断",
-        title: "No Progress Detected",
-        icon: "AlertTriangle",
-        detail: `相同工具批次连续取得相同结果，已阻止第 ${REPEAT_CALL_LIMIT} 批「${repeatDetail}」调用，避免重复执行`,
+        label: "整理",
+        title: "已有信息",
+        icon: "ListChecks",
+        detail: `相同工具批次没有带来新信息，已整理已有结果，避免重复执行「${repeatDetail}」`,
       };
       steps.push(repeatStep);
       onToolStep?.(repeatStep);
@@ -1074,7 +1074,7 @@ async function runToolLoop(options: {
   // 而不是宣告失败。文案对齐 atomcode goal_cap_stop_note：预算用尽只是「额度用完」，不是任务失败。
   const stopNote =
     stopReason === "repeat"
-      ? `${REPEAT_TOOL_STOP_NOTE}（${repeatDetail}）`
+      ? `相同工具批次没有带来新信息。请基于已有结果整理当前进展；如果仍需继续，请调整问题或补充信息。`
       : `本轮工具调用预算已用尽（已执行 ${executedRounds} 轮）。请基于目前已完成的步骤，直接给出当前进度与结论；若有未完成的部分，请明确列出还差什么，用户可以回复「继续」来推进，不要说无法继续或任务失败。`;
   const degradeMessages: Message[] = [
     ...workingMessages,
@@ -1138,6 +1138,7 @@ export async function executeChatTurnRaw(options: {
   knowledgeCollectionId?: string | null;
   enableKnowledgeContext?: boolean;
   enableMemoryExtraction?: boolean;
+  enableProfileExtraction?: boolean;
   enableSummaryExtraction?: boolean;
   enableToolProtocol?: boolean;
   /** 只注入这些 id 的技能提示（专家模式/子 Agent 按专家绑定过滤）；缺省 = 全部已启用技能 */
@@ -1164,6 +1165,7 @@ export async function executeChatTurnRaw(options: {
     knowledgeCollectionId,
     enableKnowledgeContext = true,
     enableMemoryExtraction = Boolean(project && project.memoryScope !== "off"),
+    enableProfileExtraction = true,
     enableSummaryExtraction = true,
     enableToolProtocol = false,
     enabledSkillIds,
@@ -1254,6 +1256,7 @@ export async function executeChatTurnRaw(options: {
     enabledToolNames,
     enabledToolDescriptions,
     includeMemoryExtraction: enableMemoryExtraction,
+    includeProfileExtraction: enableProfileExtraction,
     includeSummaryExtraction: enableSummaryExtraction,
     includeToolProtocol: enableToolProtocol,
     persona: personaConfig,
@@ -1498,5 +1501,9 @@ export async function executeChatTurnRaw(options: {
 }
 
 export async function executeChatTurn(options: Parameters<typeof executeChatTurnRaw>[0]): Promise<ChatExecutionResult> {
-  return normalizeChatExecutionResult(await executeChatTurnRaw(options));
+  const raw = await executeChatTurnRaw(options);
+  return normalizeChatExecutionResult({
+    ...raw,
+    personaExtractionEnabled: options.enableProfileExtraction ?? true,
+  });
 }

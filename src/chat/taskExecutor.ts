@@ -1,5 +1,4 @@
 import type { ChatToolCall, ChatToolParam, ChatImage, Message, SkillUsageRecord } from "../adapters/types";
-import { executeChatTurnRaw } from "./engine";
 import { runTaskPlan } from "./taskRunner";
 import type { ResolvedLocalSlashCommand } from "./skills";
 import { resolveLocalSlashCommand } from "./skills";
@@ -9,7 +8,7 @@ import type { ProjectMemoryRecord, Project, SessionSummaryRecord, ChatStep } fro
 import { skillContentFingerprint } from "./skillEvidence";
 import { validateTaskOutput } from "./taskValidation";
 import { runAgentHostTurn } from "../app/agentHostRuntime";
-import { buildAgentHostContext } from "./agentHostContext";
+import { createAgentHostContextBuilder, type AgentHostContextOptions } from "./agentHostContext";
 import { normalizeChatExecutionResult } from "./structuredOutput";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { pluginRegistry } from "../plugins/registry";
@@ -120,36 +119,39 @@ export async function executeTask(options: {
   };
   enabledToolNames?: string[];
   enabledToolDescriptions?: Record<string, string>;
+  enableProfileExtraction?: boolean;
   /** 用户斜杠显式调用技能时传入的证据；与模型加载分开记录。 */
   skillUsage?: SkillUsageRecord[];
   onChunk?: (chunk: string) => void;
-  /** 推理模型思考链增量回调（透传给 executeChatTurn） */
+  /** 推理模型思考链增量回调 */
   onReasoning?: (reasoning: string) => void;
   /** 每个工具调用执行完成时回调（实时上屏 UI 的「思考过程」步骤） */
   onToolStep?: (step: ChatStep) => void;
   knowledgeCollectionId?: string | null;
   intent?: TaskIntent;
   plan?: TaskPlan;
-  /** function calling：工具声明（透传给 executeChatTurn） */
+  /** function calling：工具声明 */
   tools?: ChatToolParam[];
-  /** 执行一次模型发起的工具调用（透传给 executeChatTurn） */
+  /** 执行一次模型发起的工具调用 */
   executeToolCall?: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | import("./engine").ToolCallOutcome>;
-  /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤）；透传给 executeChatTurn */
+  /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤） */
   enabledSkillIds?: string[];
   /**
-   * Opt-in Host runtime path. The Host owns model/tool turn state and emits
-   * durable events; this executor only projects the final result back into the
-   * existing task contract.
+   * Agent Host 会话描述。Host 拥有模型/工具 turn 状态并发出持久事件；
+   * 执行器只把最终结果投影回既有任务契约。所有对话轮次必须经 Host 执行。
    */
-  agentHost?: {
+  agentHost: {
     omniSessionId: string | null;
     cwd: string;
     title?: string;
     prompt?: string;
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
+    enableProfileExtraction?: boolean;
+    modelConfig?: import("../agent-core").AgentModelConfig;
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
     onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
+    onTurnCompleted?: AgentHostTurnOptions["onTurnCompleted"];
     onPromptAdmitted?: AgentHostTurnOptions["onPromptAdmitted"];
   };
 }): Promise<TaskExecutionResult> {
@@ -192,95 +194,98 @@ export async function executeTask(options: {
         const explicitSkillUsage = options.skillUsage?.length ? options.skillUsage : undefined;
         const compactionTraces: import("./compactionTrace").CompactionTrace[] = [];
         const compactionSteps: ChatStep[] = [];
-        const finalResult = agentHost
-          ? await (async () => {
-              const latestUserIndex = (() => {
-                for (let index = messages.length - 1; index >= 0; index -= 1) {
-                  if (messages[index].role === "user") return index;
-                }
-                return messages.length;
-              })();
-              const latestUser = latestUserIndex < messages.length
-                ? messages[latestUserIndex]
-                : undefined;
-              const hostContext = await buildAgentHostContext({
-                model,
-                messages,
-                baseSystemPrompt: systemPrompt,
-                project,
-                workspacePath: options.workspacePath ?? options.agentHost?.cwd,
-                relatedContext,
-                enabledToolNames,
-                enabledToolDescriptions: options.enabledToolDescriptions,
-                enabledSkillIds: options.enabledSkillIds,
-                knowledgeCollectionId,
-                tools: options.tools,
-                ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
-                signal,
+        const finalResult = await (async () => {
+          const latestUserIndex = (() => {
+            for (let index = messages.length - 1; index >= 0; index -= 1) {
+              if (messages[index].role === "user") return index;
+            }
+            return messages.length;
+          })();
+          const latestUser = latestUserIndex < messages.length
+            ? messages[latestUserIndex]
+            : undefined;
+          const contextOptions: AgentHostContextOptions = {
+            hostProjectInstructions: true,
+            model,
+            messages,
+            baseSystemPrompt: systemPrompt,
+            project,
+            workspacePath: options.workspacePath ?? agentHost.cwd,
+            relatedContext,
+            enabledToolNames,
+            enabledToolDescriptions: options.enabledToolDescriptions,
+            enableProfileExtraction: options.enableProfileExtraction,
+            enabledSkillIds: options.enabledSkillIds,
+            knowledgeCollectionId,
+            tools: options.tools,
+            ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
+            signal,
+          };
+          const buildContext = createAgentHostContextBuilder(contextOptions);
+          const contextSteps: ChatStep[] = [];
+          let contextSkills: SkillUsageRecord[] = [];
+          let knowledgeContext: import("./knowledgeTypes").KnowledgeContextResult | null = null;
+          const hostResult = await runAgentHostTurn({
+            ...agentHost,
+            history: messages.slice(0, latestUserIndex),
+            prompt: agentHost.prompt ?? latestUser?.content ?? "",
+            images: latestUser?.images,
+            userContext: {
+              hasAttachments: Boolean(latestUser?.hasAttachments || latestUser?.attachments?.length),
+              ...(latestUser?.selectedKnowledgeCollection ? { selectedKnowledgeCollection: latestUser.selectedKnowledgeCollection } : {}),
+            },
+            modelId: model,
+            skillUsage: explicitSkillUsage,
+            refreshContext: async (stepMessages, _turn, _step, config) => {
+              const refreshed = await buildContext({
+                ...contextOptions,
+                model: `${config.provider}/${config.model}`,
+                messages: stepMessages,
               });
-              for (const step of hostContext.steps) onModelToolStep(step);
-              const hostResult = await runAgentHostTurn({
-                ...agentHost,
-                history: messages.slice(0, latestUserIndex),
-                prompt: agentHost.prompt ?? latestUser?.content ?? "",
-                images: latestUser?.images,
-                modelId: model,
-                system: hostContext.system,
-                skillUsage: hostContext.skillUsage,
-                knowledgeContext: hostContext.knowledgeContext,
-                tools: options.tools,
-                executeClientToolCall: (call, context) => options.executeToolCall!(call, context.signal),
-                signal,
-                runIdentity: agentHost.runIdentity ?? { runId: plan.taskId, source: "chat" },
-                onChunk: onModelChunk,
-                onReasoning: onModelReasoning,
-                onToolStep: onModelToolStep,
-                onCompactionTrace: (trace) => {
-                  compactionTraces.push(trace);
-                  const compactionStep = {
-                    type: "action",
-                    label: "压缩",
-                    title: "Context Compaction",
-                    icon: "Archive",
-                    compactionTrace: trace,
-                    detail: `发送前压力检查已压缩 ${trace.removedCount} 条较早消息`,
-                  } as ChatStep;
-                  compactionSteps.push(compactionStep);
-                  onModelToolStep(compactionStep);
-                },
-              });
-              const steps = [...hostContext.steps, ...compactionSteps, ...(hostResult.steps ?? [])];
-              return {
-                ...hostResult,
-                ...(compactionTraces.length ? { compactionTraces } : {}),
-                ...(hostResult.skillUsage || hostContext.skillUsage.length || explicitSkillUsage
-                  ? { skillUsage: [...hostContext.skillUsage, ...(explicitSkillUsage ?? []), ...(hostResult.skillUsage ?? [])] }
-                  : {}),
-                ...(steps.length ? { steps } : {}),
-              };
-            })()
-          : await executeChatTurnRaw({
-              model,
-              messages,
-              signal,
-              systemPrompt,
-              project,
-              workspacePath: options.workspacePath ?? options.agentHost?.cwd,
-              relatedContext,
-              enabledToolNames,
-              onChunk: onModelChunk,
-              onReasoning: onModelReasoning,
-              onToolStep: onModelToolStep,
-              knowledgeCollectionId,
-              enableKnowledgeContext: intent === "chat",
-              enableMemoryExtraction: intent === "chat" && Boolean(project && project.memoryScope !== "off"),
-              enableSummaryExtraction: intent === "chat",
-              enableToolProtocol: intent !== "chat",
-              tools: options.tools,
-              executeToolCall: options.executeToolCall,
-              enabledSkillIds: options.enabledSkillIds,
-              ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
-            });
+              knowledgeContext = refreshed.knowledgeContext;
+              contextSkills = refreshed.skillUsage;
+              for (const step of refreshed.steps) {
+                if (contextSteps.some((existing) => JSON.stringify(existing) === JSON.stringify(step))) continue;
+                contextSteps.push(step);
+                onModelToolStep(step);
+              }
+              return { system: refreshed.system, sections: refreshed.sections, skillUsage: refreshed.skillUsage };
+            },
+            tools: options.tools,
+            executeClientToolCall: (call, context) => options.executeToolCall!(call, context.signal),
+            signal,
+            runIdentity: agentHost.runIdentity ?? { runId: plan.taskId, source: "chat" },
+            onChunk: onModelChunk,
+            onReasoning: onModelReasoning,
+            onToolStep: onModelToolStep,
+            onCompactionTrace: (trace) => {
+              compactionTraces.push(trace);
+              const compactionStep = {
+                type: "action",
+                label: "压缩",
+                title: "Context Compaction",
+                icon: "Archive",
+                compactionTrace: trace,
+                detail: `发送前压力检查已压缩 ${trace.removedCount} 条较早消息`,
+              } as ChatStep;
+              compactionSteps.push(compactionStep);
+              onModelToolStep(compactionStep);
+            },
+            onTurnCompleted: agentHost.onTurnCompleted,
+            ...(agentHost.modelConfig ? { modelConfig: agentHost.modelConfig } : {}),
+          });
+          const steps = [...contextSteps, ...compactionSteps, ...(hostResult.steps ?? [])];
+          return {
+            ...hostResult,
+            ...(compactionTraces.length ? { compactionTraces } : {}),
+            ...(knowledgeContext ? { knowledgeContext } : {}),
+            ...(hostResult.skillUsage || contextSkills.length || explicitSkillUsage
+              ? { skillUsage: [...contextSkills, ...(explicitSkillUsage ?? []), ...(hostResult.skillUsage ?? [])] }
+              : {}),
+            ...(steps.length ? { steps } : {}),
+            personaExtractionEnabled: options.enableProfileExtraction ?? true,
+          };
+        })();
         api.setFinalResult(normalizeChatExecutionResult(finalResult));
         api.appendTrace("模型回复生成完成");
         return;
@@ -372,8 +377,9 @@ export async function executeInputTask(options: {
   };
   enabledToolNames?: string[];
   enabledToolDescriptions?: Record<string, string>;
+  enableProfileExtraction?: boolean;
   onChunk?: (chunk: string) => void;
-  /** 推理模型思考链增量回调（透传给 executeChatTurn） */
+  /** 推理模型思考链增量回调 */
   onReasoning?: (reasoning: string) => void;
   /** 每个工具调用执行完成时回调（实时上屏 UI 的「思考过程」步骤） */
   onToolStep?: (step: ChatStep) => void;
@@ -387,21 +393,24 @@ export async function executeInputTask(options: {
   skillUsage?: SkillUsageRecord[];
   onPrepareConversation?: (messages: Message[]) => void;
   executeTool: (command: ResolvedLocalSlashCommand) => Promise<{ ok: boolean; error?: string; outputText?: string; data?: unknown; artifact?: import("./artifacts").ArtifactSpec } | void>;
-  /** function calling：工具声明（透传给 executeTask） */
+  /** function calling：工具声明 */
   tools?: ChatToolParam[];
-  /** 执行一次模型发起的工具调用（透传给 executeTask） */
+  /** 执行一次模型发起的工具调用 */
   executeToolCall?: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | import("./engine").ToolCallOutcome>;
-  /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤）；透传给 executeTask */
+  /** 只注入这些 id 的技能提示（专家角色切换时按专家绑定过滤） */
   enabledSkillIds?: string[];
-  agentHost?: {
+  agentHost: {
     omniSessionId: string | null;
     cwd: string;
     title?: string;
     prompt?: string;
     runIdentity?: AgentRunIdentity;
     resumeQueuedRun?: { promptId: string; runId: string };
+    enableProfileExtraction?: boolean;
+    modelConfig?: import("../agent-core").AgentModelConfig;
     onInterruptedTurn?: AgentHostTurnOptions["onInterruptedTurn"];
     onInterruptedQueue?: AgentHostTurnOptions["onInterruptedQueue"];
+    onTurnCompleted?: AgentHostTurnOptions["onTurnCompleted"];
     onPromptAdmitted?: AgentHostTurnOptions["onPromptAdmitted"];
   };
 }): Promise<TaskExecutionResult> {

@@ -36,18 +36,18 @@ export type PersonaFieldKey =
   | "longTermMemory"
   | "agentsMd";
 export const DEFAULT_PROJECT_ID = "project-basic-chat";
+/** 默认工作空间目录名，与 Rust default_workspace_root 保持一致。 */
+export const DEFAULT_WORKSPACE_DIR_NAME = "default-workspace";
 
 export function isUserCreatedSpace(project: Pick<Project, "id" | "kind">): boolean {
   return project.kind === "custom" && project.id !== DEFAULT_PROJECT_ID;
 }
 
 /**
- * 兜底工作目录（fallback workspace）路径缓存。
+ * 未配置默认空间时的工作目录路径缓存。
  *
- * 仿 codex 的 `~/.codex`：未显式绑定工作空间的会话/项目，文件操作统一落到这里，
- * 保证「不指定空间也能对话、也能执行文件工具」。Rust 侧 `fallback_workspace_root`
- * 是权威来源（加载会话及文件操作时按需创建），TS 侧在已知数据根时提供同一个候选路径；
- * 旧会话的空目录可以在运行时回退，不代表其历史工作目录已经固化。
+ * 与 DeepSeek 的默认 cwd 对齐：会话创建时固化有效目录，旧会话不重写；
+ * Rust 侧 `default_workspace_root` 是权威来源，TS 侧仅在已知数据根时提供同一候选路径。
  */
 let cachedDataRootPath = "";
 
@@ -55,12 +55,12 @@ export function setDataRootPath(path: string): void {
   cachedDataRootPath = path || "";
 }
 
-export function getFallbackWorkspacePath(): string {
+export function getDefaultWorkspacePath(): string {
   if (!cachedDataRootPath) return "";
   const base = cachedDataRootPath.endsWith("/") || cachedDataRootPath.endsWith("\\")
     ? cachedDataRootPath
     : `${cachedDataRootPath}/`;
-  return `${base}fallback-workspace`;
+  return `${base}${DEFAULT_WORKSPACE_DIR_NAME}`;
 }
 export const DEFAULT_PROJECT_TOOL_IDS = [...DEFAULT_MODEL_TOOL_IDS];
 // 内置技能默认启用；空间不再单独策展技能，实际可用性由扩展中心统一决定。
@@ -81,6 +81,7 @@ const LEGACY_DEFAULT_PROJECT_TOOL_IDS = new Set([
   "export_pptx",
   "export_md",
 ]);
+const SESSION_HISTORY_TOOL_IDS = new Set(["search_sessions", "read_session"]);
 const LEGACY_DEFAULT_PROJECT_SKILL_IDS = new Set(["plan", "code-review", "skill-creator"]);
 
 function uniqueNonEmptyIds(ids: string[]): string[] {
@@ -89,7 +90,7 @@ function uniqueNonEmptyIds(ids: string[]): string[] {
 
 function normalizeProjectToolIds(input: unknown): string[] {
   if (!Array.isArray(input)) return [...DEFAULT_PROJECT_TOOL_IDS];
-  const ids = uniqueNonEmptyIds(input);
+  const ids = uniqueNonEmptyIds(input).filter((id) => !SESSION_HISTORY_TOOL_IDS.has(id));
   if (!ids.some((id) => LEGACY_DEFAULT_PROJECT_TOOL_IDS.has(id))) return ids;
   return uniqueNonEmptyIds([
     ...DEFAULT_PROJECT_TOOL_IDS,
@@ -294,6 +295,27 @@ export async function loadPersonaConfig(): Promise<PersonaConfig> {
 export async function savePersonaField(key: PersonaFieldKey, value: string): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("write_persona_file", { key, content: value });
+  try {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit("omni-persona-changed", { key });
+  } catch {
+    // 事件通知失败不影响已经完成的写入。
+  }
+}
+
+/** 增量合并个性化字段；自动画像抽取使用，避免整段覆盖人工编辑内容。 */
+export async function mergePersonaFields(updates: Array<{ field: string; content: string }>): Promise<string[]> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const changed = await invoke<string[]>("merge_persona_fields", { updates });
+  if (changed.length > 0) {
+    try {
+      const { emit } = await import("@tauri-apps/api/event");
+      await emit("omni-persona-changed", { keys: changed });
+    } catch {
+      // 事件通知失败不影响已经完成的写入。
+    }
+  }
+  return changed;
 }
 
 export function getChatSessionTitle(messages: Message[]) {

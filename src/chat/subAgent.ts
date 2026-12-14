@@ -1,15 +1,16 @@
-import type { ChatToolCall, ChatToolParam, Message } from "../adapters/types";
-import { executeChatTurn, type ToolCallOutcome } from "./engine";
+import type { ChatToolCall, ChatToolParam } from "../adapters/types";
+import type { ToolCallOutcome } from "./engine";
 import type { ChatExecutionResult, ChatStep, Project } from "./types";
 import type { PluginManifest } from "../plugins/types";
 import type { ExpertTeam } from "../plugins/expertTeams";
 import { expertTeamRegistry, getTeamWorkflowDispatchCount, projectTeamTasks, type ExpertTeamRun, type ExpertTeamTask } from "../plugins/expertTeams";
+import { assembleSkillCatalog } from "./skillCatalog";
 import { headTailClip } from "./textClip";
 
 /**
  * 子 Agent 调度（对齐 Codex/Claude Code 的 Task 工具形态）：
  * 主模型通过 `agent` 工具把独立、自包含的调研子任务委派给子 Agent。
- * 子 Agent 拥有全新上下文（不带主对话历史），跑完一轮 executeChatTurn 后
+ * 子 Agent 拥有全新上下文（不带主对话历史），在独立 Agent Host 会话中跑完后
  * 把最终报告作为工具结果回填给主循环。
  *
  * 两种入参形态：
@@ -34,6 +35,7 @@ export const SUB_AGENT_TOOL_IDS = [
   "web_search",
   "web_fetch",
   "git_info",
+  "use_skill",
 ] as const;
 
 /** 子 Agent 最大嵌套深度：只允许主循环派出一层。 */
@@ -250,6 +252,8 @@ export type SubAgentRunContext = {
   dispatchBudget: SubAgentDispatchBudget;
   /** Durable parent conversation id, when the turn belongs to a saved session. */
   parentSessionId?: string;
+  parentRunId?: string;
+  workspacePath?: string;
   /** Only the team explicitly selected for this parent turn may be dispatched. */
   selectedExpertTeam?: ExpertTeam | null;
   /** Selected team identity, inherited by durable child runs for audit markers. */
@@ -271,6 +275,15 @@ export type SubAgentRunContext = {
   executeToolCall: (toolCall: ChatToolCall, signal?: AbortSignal) => Promise<string | ToolCallOutcome>;
   /** 按 id 解析专家 manifest（非专家 kind 返回 null）；由运行时注入以隔离 pluginRegistry */
   resolveExpert?: (id: string) => PluginManifest | null;
+  /** Durable child-session runner injected by the chat runtime. */
+  runPersistentSubAgent?: (options: {
+    task: string;
+    model: string;
+    systemPrompt: string;
+    tools: ChatToolParam[];
+    signal?: AbortSignal;
+    onToolStep?: (step: ChatStep) => void;
+  }) => Promise<Pick<ChatExecutionResult, "content" | "usage" | "estimated" | "toolRounds">>;
   /** Optional durable per-expert session runner, used by explicitly selected teams. */
   runPersistentExpert?: (options: {
     expert: PluginManifest;
@@ -330,6 +343,21 @@ function expertActionDetail(expert: PluginManifest, task: string): string {
   return `${expert.name} ← ${summarizeTask(task)}`;
 }
 
+/** Render a progressive-disclosure skill catalog for an expert child Agent session. */
+function buildSubAgentSkillCatalogPrompt(catalog: ReturnType<typeof assembleSkillCatalog>): string | null {
+  const skills = catalog.modelEntries;
+  if (skills.length === 0) return null;
+  const lines = skills.map((skill) =>
+    `<skill>\n<name>${skill.id}</name>\n<description>${skill.description}</description>\n</skill>`,
+  );
+  return [
+    "<available_skills>",
+    ...lines,
+    "</available_skills>",
+    "Call use_skill with the exact skill name before acting on a task that matches one of these skills.",
+  ].join("\n");
+}
+
 /**
  * 运行单个子 Agent（不含深度计数——由 runSubAgent 统一预留）：
  * 独立上下文 + 工具集执行委派任务，返回回填给主循环的报告文本与用量。
@@ -350,16 +378,19 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
 
   let tools: ChatToolParam[];
   let systemPrompt: string;
-  let skillIds: string[] | undefined;
   if (expert) {
     // 专家只绑定技能；工具/MCP 继承父会话已开放能力，执行器中的权限门保持生效。
     tools = context.tools;
+    const skillCatalog = assembleSkillCatalog({
+      project: context.project,
+      expertSkillIds: expert.defaultSkillIds,
+    });
     systemPrompt = [
       expert.templatePrompt?.trim() || `你是「${expert.name}」专家。`,
       expert.instruction?.trim() ? `当前项目指令：\n${expert.instruction.trim()}` : "",
+      buildSubAgentSkillCatalogPrompt(skillCatalog),
       SUB_AGENT_EXPERT_RULES,
     ].filter(Boolean).join("\n\n");
-    skillIds = expert.defaultSkillIds;
   } else {
     tools = filterSubAgentTools(context.tools);
     if (tools.length === 0) {
@@ -372,7 +403,7 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
     systemPrompt = SUB_AGENT_RESEARCH_PROMPT;
   }
 
-  const { project, executeToolCall, signal, onToolStep } = context;
+  const { project, signal, onToolStep } = context;
   const model = resolveSubAgentModel(context, spec);
   /** 子智能体内部步骤收集到派遣卡片内，父时间线只保留一张专属卡片。 */
   const dispatchId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -396,26 +427,18 @@ async function runSingleSubAgent(spec: SubAgentTaskSpec, context: SubAgentRunCon
   };
 
   try {
+    if (!context.runPersistentSubAgent) {
+      throw new Error("子 Agent 运行时不可用：Agent Host 未启用或运行器未注入，无法派出子 Agent。");
+    }
     const result = expert && context.runPersistentExpert
       ? await context.runPersistentExpert({ expert, task, model, systemPrompt, tools, project, signal, onToolStep: handleSubAgentToolStep })
-      : await executeChatTurn({
+      : await context.runPersistentSubAgent({
+          task,
           model,
-          messages: [{ role: "user", content: task } satisfies Message],
-          signal,
           systemPrompt,
-          project: project ?? null,
           tools,
-          executeToolCall: (toolCall) => toolCall.name === "agent"
-            ? Promise.resolve("嵌套子 Agent 派遣已拒绝：请在当前任务内完成并汇报。")
-            : executeToolCall(toolCall),
+          signal,
           onToolStep: handleSubAgentToolStep,
-          // 子 Agent 保持精简：无知识检索、无记忆/摘要抽取、无结构化输出协议
-          enableKnowledgeContext: false,
-          enableMemoryExtraction: false,
-          enableSummaryExtraction: false,
-          enableToolProtocol: false,
-          // 专家模式按专家绑定过滤技能提示；通用调研子 Agent 不注入任何技能
-          enabledSkillIds: skillIds ?? [],
         });
 
     const report = result.content?.trim() || "";

@@ -171,7 +171,7 @@ export async function buildKnowledgeContextBlock(options: {
 
   const latestUser = [...options.messages].reverse().find((message) => message.role === "user");
   const explicitCollectionId = latestUser?.selectedKnowledgeCollection?.id.trim() || null;
-  const hasAttachments = Boolean(latestUser?.attachments?.length || latestUser?.images?.length);
+  const hasAttachments = Boolean(latestUser?.hasAttachments || latestUser?.attachments?.length || latestUser?.images?.length);
   // An attachment-only turn must not inherit project RAG. Never search across all collections.
   const selectedCollectionId = explicitCollectionId ?? (hasAttachments ? null : options.knowledgeCollectionId?.trim() || null);
   const query = normalizeQuery(options.knowledgeQuery ?? latestUser?.content);

@@ -75,6 +75,20 @@ describe("durable schedule claim", () => {
     expect((await store.load("one"))?.claimId).toBe(first.claimId);
   });
 
+  it("reconciles late evidence without overwriting a newer retry", async () => {
+    const { store } = fixture();
+    const first = (await store.claim("one", slot, 2_000)).record!;
+    const unknown = (await store.settle(first, "unknown", "not confirmed"))!;
+    expect(await store.reconcileUnknown(unknown, "delivered", undefined, "late result"))
+      .toMatchObject({ claimId: first.claimId, status: "delivered", summary: "late result", message: undefined });
+
+    const next = (await store.claim("one", { scheduledAt: 5_000, slotKey: "2026-10-26T09:00" }, 6_000)).record!;
+    const nextUnknown = (await store.settle(next, "unknown"))!;
+    const retry = (await store.claim("one", slot, 7_000, next.claimId)).record!;
+    expect(await store.reconcileUnknown(nextUnknown, "delivered")).toBeNull();
+    expect(await store.load("one")).toMatchObject({ claimId: retry.claimId, status: "claimed" });
+  });
+
   it("accepts a Rust-reserved claim exactly once without changing its run identity", async () => {
     const { data, store } = fixture();
     const key = SCHEDULE_STATE_PREFIX + encodeURIComponent("one");
@@ -244,6 +258,8 @@ describe("scheduled run history", () => {
     await store.append(first);
     await store.append({ ...first, status: "delivered", summary: "完成" });
 
+    expect(await store.list()).toEqual([{ ...first, status: "delivered", summary: "完成" }]);
+    await store.append({ ...first, status: "unknown", message: "stale observation" });
     expect(await store.list()).toEqual([{ ...first, status: "delivered", summary: "完成" }]);
   });
 

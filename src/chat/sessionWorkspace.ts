@@ -1,4 +1,4 @@
-import { getFallbackWorkspacePath } from "./storage";
+import { getDefaultWorkspacePath } from "./storage";
 
 export type WorkspaceSessionLite = {
   id?: string | null;
@@ -13,7 +13,7 @@ export type WorkspaceProjectLite = {
 
 /**
  * 统一会话有效工作目录解析：
- * 会话固化目录 → 所属项目目录 → 全局默认目录 → 兜底目录。
+ * 会话固化目录 → 所属项目目录 → 全局默认目录 → 应用默认目录。
  * UI、IDE 入口、文件引用与工具执行共用同一顺序，避免编辑/执行目录分叉。
  */
 export function resolveSessionWorkspace(options: {
@@ -39,5 +39,5 @@ export function resolveSessionWorkspace(options: {
   if (options.defaultWorkspacePath?.trim()) {
     return options.defaultWorkspacePath.trim();
   }
-  return getFallbackWorkspacePath();
+  return getDefaultWorkspacePath();
 }

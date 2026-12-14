@@ -4,6 +4,7 @@ import type { Message } from "../adapters/types";
 import type { CompactionTrace } from "../chat/compactionTrace";
 import { requestConfirmation } from "../chat/confirmationGate";
 import { removeSessionPermissionMode } from "../chat/permissionMode";
+import { getDefaultWorkspacePath, mergePersonaFields } from "../chat/storage";
 import { resolveSessionWorkspace } from "../chat/sessionWorkspace";
 import {
   getInitialProjectMemories,
@@ -73,6 +74,7 @@ function buildSessionSummary(messages: Message[], projectReply: string) {
 
 type UseChatSessionsOptions = {
   persist: boolean;
+  isChatVisible?: boolean;
   /**
    * 持久化角色（详见 `chat/crossWindowSync.ts`）：
    * - `owner`（默认，主窗）：唯一持有**整快照写权**，负责幽灵清理；
@@ -83,7 +85,7 @@ type UseChatSessionsOptions = {
   role?: ChatStorageSyncRole;
 };
 
-export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOptions) {
+export function useChatSessions({ persist, role = "owner", isChatVisible = true }: UseChatSessionsOptions) {
   const [initialState] = useState(() => {
     const initialProjects = getInitialProjects();
     const initialSessions = getInitialChatSessions();
@@ -135,6 +137,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
   });
   /** 本窗口创建的会话 id —— follower 只窄写这些（其余会话都是 owner 的副本）。 */
   const ownedSessionIdsRef = useRef<Set<string>>(new Set());
+  const draftSessionIdsRef = useRef<Set<string>>(new Set());
   /** 跨窗口增量同步的游标：上一轮广播出去的状态（只在 owner 侧使用）。 */
   const syncCursorRef = useRef<{ sessions: ChatSession[]; projects: Project[] } | null>(null);
   /** follower 侧：上一轮广播过的「自己拥有的会话」，用于避免重复广播。 */
@@ -257,7 +260,10 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       if (role === "follower") {
         // 紧凑窗内存里的快照不完整：可能缺少主窗新建的会话，也可能残留已被删除的会话。
         // 整快照落盘会把这两类错误原样写回数据库（幽灵复活 / 幽灵清理）—— 只写自己创建的。
-        const owned = state.sessions.filter((session) => ownedSessionIdsRef.current.has(session.id));
+        const owned = state.sessions.filter((session) => ownedSessionIdsRef.current.has(session.id) && (
+          !draftSessionIdsRef.current.has(session.id) || session.messages.length > 0 ||
+          state.tasks.some((task) => task.sessionId === session.id)
+        ));
         if (owned.length > 0) {
           void savePersistedChatSessions(owned);
         }
@@ -266,7 +272,11 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         return;
       }
 
-      void savePersistedChatState(state.projects, state.sessions);
+      const sessions = state.sessions.filter((session) =>
+        !draftSessionIdsRef.current.has(session.id) || session.messages.length > 0 ||
+        state.tasks.some((task) => task.sessionId === session.id)
+      );
+      void savePersistedChatState(state.projects, sessions);
       void savePersistedMemoryState(state.memories, state.summaries, state.preferences);
       void savePersistedAutomationState(state.tasks);
     },
@@ -280,6 +290,10 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
    */
   const broadcastLocalChanges = useCallback(
     (projectsArg: Project[], sessionsArg: ChatSession[]) => {
+      sessionsArg = sessionsArg.filter((session) =>
+        !draftSessionIdsRef.current.has(session.id) || session.messages.length > 0 ||
+        scheduledTasks.some((task) => task.sessionId === session.id)
+      );
       if (role === "follower") {
         const upserts = collectOwnedSessionUpdates(
           ownedSessionIdsRef.current,
@@ -322,7 +336,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         projectDeletes: projectDelta.deletes,
       });
     },
-    [role, syncSource]
+    [role, syncSource, scheduledTasks]
   );
 
   useEffect(() => {
@@ -535,14 +549,42 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
     );
   }, []);
 
+  useEffect(() => {
+    const abandonedIds = new Set<string>();
+    for (const sessionId of draftSessionIdsRef.current) {
+      const session = chatSessions.find((entry) => entry.id === sessionId);
+      if (!session || session.messages.length > 0 ||
+          (sessionId === activeChatId && messages.length > 0) ||
+          session.usage.requestCount > 0 || scheduledTasks.some((task) => task.sessionId === sessionId)) {
+        draftSessionIdsRef.current.delete(sessionId);
+      } else if (sessionId !== activeChatId || !isChatVisible) {
+        abandonedIds.add(sessionId);
+      }
+    }
+    if (abandonedIds.size === 0) return;
+    const nextSessions = chatSessionsRef.current.filter((session) => !abandonedIds.has(session.id));
+    chatSessionsRef.current = nextSessions;
+    setChatSessions((sessions) => sessions.filter((session) => !abandonedIds.has(session.id)));
+    if (activeChatId && abandonedIds.has(activeChatId)) {
+      activeChatIdRef.current = null;
+      setActiveChatId(null);
+      setMessages([]);
+    }
+    for (const sessionId of abandonedIds) {
+      draftSessionIdsRef.current.delete(sessionId);
+      ownedSessionIdsRef.current.delete(sessionId);
+      removeSessionPermissionMode(sessionId);
+    }
+  }, [activeChatId, chatSessions, isChatVisible, messages.length, scheduledTasks]);
+
   const createSessionFromMessages = useCallback(
-    (conversationMessages: Message[], projectId = activeProjectIdRef.current, expertBinding?: ChatSession["expertBinding"]) => {
+    (conversationMessages: Message[], projectId = activeProjectIdRef.current, expertBinding?: ChatSession["expertBinding"], options?: { draft?: boolean }) => {
       const nextSession = createChatSession(conversationMessages, projectId, expertBinding);
       const projectWorkspace = projectsRef.current.find((project) => project.id === nextSession.projectId)?.workspacePath?.trim();
-      const workspacePath = projectWorkspace || defaultWorkspacePath.trim();
-      if (workspacePath) nextSession.workspacePath = workspacePath;
+      nextSession.workspacePath = projectWorkspace || defaultWorkspacePath.trim() || getDefaultWorkspacePath();
       // 记下「本窗口创建的会话」：follower 只窄写这些，其余会话是 owner 的副本。
       ownedSessionIdsRef.current.add(nextSession.id);
+      if (options?.draft && conversationMessages.length === 0) draftSessionIdsRef.current.add(nextSession.id);
       activeChatIdRef.current = nextSession.id;
       // Scheduled runs start in the same tick as session creation. Keep imperative
       // lookups current immediately instead of waiting for the state-sync effect.
@@ -569,8 +611,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         title,
       };
       const projectWorkspace = projectsRef.current.find((project) => project.id === projectId)?.workspacePath?.trim();
-      const workspacePath = projectWorkspace || defaultWorkspacePath.trim();
-      if (workspacePath) session.workspacePath = workspacePath;
+      session.workspacePath = projectWorkspace || defaultWorkspacePath.trim() || getDefaultWorkspacePath();
       ownedSessionIdsRef.current.add(session.id);
       const nextSessions = [session, ...chatSessionsRef.current];
       chatSessionsRef.current = nextSessions;
@@ -620,7 +661,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
         sessionProject: projectsRef.current.find((project) => project.id === source.projectId),
         defaultWorkspacePath,
       });
-      if (workspacePath) session.workspacePath = workspacePath;
+      session.workspacePath = workspacePath;
       ownedSessionIdsRef.current.add(session.id);
       const nextSessions = [session, ...chatSessionsRef.current];
       chatSessionsRef.current = nextSessions;
@@ -707,6 +748,7 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       }
 
       const messagesForSession = typeof nextMessages === "function" ? nextMessages(current.messages) : nextMessages;
+      if (messagesForSession.length > 0) draftSessionIdsRef.current.delete(sessionId);
       const compactionTraces = options?.compactionTrace
         ? [...(current.compactionTraces ?? []), options.compactionTrace].slice(-20)
         : current.compactionTraces;
@@ -946,12 +988,11 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
       const approved = await requestConfirmation({
         source: "ui:delete_chat_session",
         title: "删除对话",
-        summary: "永久删除这条对话记录，删除后无法从本地恢复。",
+        summary: "将删除此对话及其全部消息。",
         riskLevel: "destructive",
-        details: [{ label: "对话标题", value: session?.title || "(未命名对话)" }],
+        details: [],
         targets: [session?.title || sessionId],
-        warning:
-          "删除后该对话的所有消息将从本地数据库移除，没有撤销入口。请确认你不再需要这条对话。",
+        warning: "删除后无法恢复。",
         confirmLabel: "确认删除",
       });
       if (!approved) return;
@@ -1277,8 +1318,22 @@ export function useChatSessions({ persist, role = "owner" }: UseChatSessionsOpti
           return [...additions, ...current].slice(0, 300);
         });
       }
+
+      const personaUpdates = (result.personaExtractionEnabled === false
+        ? []
+        : result.suggestedPersonaUpdates ?? [])
+        .filter((update) => (update.confidence ?? 0) >= 0.75)
+        .map((update) => ({
+          field: update.field,
+          content: update.content,
+        }));
+      if (role === "owner" && personaUpdates.length > 0) {
+        void mergePersonaFields(personaUpdates).catch((error) => {
+          console.error("commitConversationContext: merge_persona_fields failed", error);
+        });
+      }
     },
-    [activeProject, activeProjectId, projects]
+    [activeProject, activeProjectId, projects, role]
   );
 
   return {

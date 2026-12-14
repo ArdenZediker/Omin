@@ -25,7 +25,7 @@ function settleStepList(steps: ChatStep[] | undefined): ChatStep[] | undefined {
   if (!steps || steps.length === 0) return steps;
   let changed = false;
   const next = steps.map((step) => {
-    if (step.type === "tool_call" && step.status === "running" && !isResolvedAsSuccess(step)) {
+    if (step.type === "tool_call" && !step.recovery && step.status === "running" && !isResolvedAsSuccess(step)) {
       changed = true;
       return { ...step, status: "interrupted" as const };
     }
@@ -71,6 +71,7 @@ export function countIncompleteToolSteps(steps: ChatStep[] | undefined): number 
     (total, s) =>
       total +
       (s.type === "tool_call" &&
+      s.recovery !== "policy-stopped" &&
       (s.status === "running" || s.status === "interrupted") &&
       !isResolvedAsSuccess(s)
         ? 1

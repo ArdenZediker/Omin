@@ -44,13 +44,13 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     id: "search_sessions",
     command: "/search_sessions",
     title: "Search Sessions",
-    description: "Search local sessions by title or message content",
+    description: "Search prior sessions only when the user explicitly asks to find history, and only within the current workspace",
     concurrencySafe: true,
-    promptContribution: "Call /search_sessions <keyword> to search local chat history by title or message content; results include stable message anchors for exact read-back.",
+    promptContribution: "Use only when the user explicitly asks to find or recall a prior conversation. Search is limited to the current workspace; never search history for ordinary research or general questions. Results include stable message anchors for exact read-back.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Search keyword; matches session title or message content" },
+        query: { type: "string", description: "Literal keyword to find in prior session titles or messages in the current workspace" },
       },
       required: ["query"],
     },
@@ -59,15 +59,15 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     id: "read_session",
     command: "/read_session",
     title: "Read Session",
-    description: "Read the context of a specified session",
+    description: "Read a prior session in the current workspace, only when explicitly requested",
     concurrencySafe: true,
-    promptContribution: "Call /read_session <sessionId> to read a past session; add <query> to read back matching messages with stable anchors.",
+    promptContribution: "Use only when the user explicitly asks to read a prior conversation. The target must belong to the current workspace; add <query> to read matching messages with stable anchors.",
     parameters: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
-          description: "Target session ID (obtain it via /search_sessions first)",
+          description: "Target session ID from a search result in the current workspace",
         },
         query: {
           type: "string",
@@ -101,7 +101,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Read File",
     description: "Read file contents with optional windowing (maxChars/offsetChars/limitChars).",
     concurrencySafe: true,
-    timeoutMs: 30_000,
+    timeoutMs: 60_000,
     promptContribution:
       "Call /read_file <path> [maxChars=N] [offset=N] [limit=N] to read file contents. " +
       "Output lines are prefixed as \"N | text\"; N matches /search_files line_number, so you can cite exact lines. " +
@@ -109,7 +109,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
       "use it as the real character budget: truncated=true means more content remains — either raise " +
       "maxChars or call /read_file <path> offset=<A+B> to continue. Always tell the user the actual " +
       "X/Y coverage when the message body depends on partial content. " +
-      "Path is relative to the workspace; an absolute path outside the workspace is only read after user confirmation.",
+      "Path is relative to the workspace; absolute paths are read directly, except sensitive credential/system paths.",
     parameters: {
       type: "object",
       properties: {
@@ -138,7 +138,7 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Search Files",
     description: "Search file contents across the workspace with regex (ripgrep-powered, gitignore-aware).",
     concurrencySafe: true,
-    timeoutMs: 60_000,
+    timeoutMs: 30_000,
     promptContribution:
       "Call /search_files to find code/text by pattern. " +
       "pattern is a regex; set literal=true to match a plain string; ignoreCase=true for case-insensitive. " +
@@ -430,9 +430,9 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
     title: "Web Search",
     description: "Search the web across available providers; returns titles, links, and snippets",
     concurrencySafe: true,
-    timeoutMs: 60_000,
+    timeoutMs: 30_000,
     promptContribution:
-      "Call /web_search for current information. For research questions, put all independent focused queries in one `queries` array (up to 10); do not issue one search call per query. " +
+      "Call /web_search for current information. For research questions, put all independent focused queries in one `queries` array (up to 6); do not issue one search call per query. Keep each query short (prefer 2-8 words), include the exact place/company/product/entity name, and split broad questions into separate focused queries. " +
       "Synthesize the returned titles and snippets first, cite their URLs, and call /web_fetch only for up to 3 distinct sources when essential details are missing from the snippets. Do not fetch every search result. If several pages are essential, request their fetches in the same tool-call batch. " +
       "If an enabled skill already covers the request, follow that skill's method instead.",
     parameters: {
@@ -891,8 +891,6 @@ export const TOOL_MANIFESTS: ToolManifest[] = [
  * 全集，用户手敲斜杠命令和已有项目引用不会因此失效。
  */
 export const DEFAULT_MODEL_TOOL_IDS = [
-  "search_sessions",
-  "read_session",
   "list_files",
   "read_file",
   "search_files",

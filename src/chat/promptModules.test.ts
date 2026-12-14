@@ -75,13 +75,25 @@ describe("promptModules", () => {
 
   // 回归：记忆协议原本只指向隐藏结构块，而那个块落在**项目级**存储、无项目时还会被静默丢弃，
   // 于是 persona 长期记忆文件（截图里那 4 张卡片）永远没人写。协议里必须写明分流。
-  it("记忆协议把跨项目的长期偏好分流到 /update_persona", () => {
+  it("记忆协议把跨项目的长期偏好分流到隐藏画像结构块", () => {
     const prompt = buildOmniSystemPrompt({ messages });
 
     expect(prompt).toContain("记忆协议");
-    expect(prompt).toContain("/update_persona");
+    expect(prompt).toContain("用户画像协议");
+    expect(prompt).toContain("<omni_profile_update>");
     expect(prompt).toContain("跨项目");
     // 隐藏结构块仍然保留（项目内事实的落点）
+    expect(prompt).toContain("<omni_memory>");
+  });
+
+  it("关闭画像抽取时不注入用户画像协议", () => {
+    const prompt = buildOmniSystemPrompt({
+      messages,
+      includeProfileExtraction: false,
+    });
+
+    expect(prompt).not.toContain("用户画像协议");
+    expect(prompt).not.toContain("<omni_profile_update>");
     expect(prompt).toContain("<omni_memory>");
   });
 

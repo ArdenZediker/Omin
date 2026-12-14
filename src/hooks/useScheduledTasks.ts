@@ -169,6 +169,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
     const token = Symbol("schedule-owner");
     let cancelled = false;
     let ticking = false;
+    const hostActiveTasks = new Set<string>();
     const published = new Map<string, string>();
     const owns = () => !cancelled && activeOwner === token;
     const report = (issue: ScheduleIssue) => {
@@ -208,10 +209,12 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         clearIssue(record.taskId);
       } else if (record.status === "claimed" || record.status === "unknown") {
         report({ taskId: record.taskId, code: "unknown", slotKey: record.slotKey,
-          message: record.message ?? "上次提醒已认领，投递结果未知；不会自动重复，可手动再提醒。" });
+          message: record.message ?? "上次运行结果待确认，可查看记录后重新运行；后续仍按计划执行。" });
       } else if (record.status === "failed") {
         report({ taskId: record.taskId, code: "failed", slotKey: record.slotKey,
           message: record.message ?? "提醒投递失败；不会自动重复，可手动再提醒。" });
+      } else {
+        clearIssue(record.taskId);
       }
     };
 
@@ -265,12 +268,51 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
     const attempt = async (task: ScheduledTaskRecord, retryClaimId?: string) => {
       if (!owns() || inFlightTasks.has(task.id) || deletingTasks.has(task.id)) return;
       inFlightTasks.add(task.id);
-      setRunningTaskIds((ids) => ids.includes(task.id) ? ids : [...ids, task.id]);
+      let hostActive = false;
+      const markRunning = () => setRunningTaskIds((ids) => ids.includes(task.id) ? ids : [...ids, task.id]);
       try {
         let previous: ScheduleDeliveryRecord | null;
         try { previous = await store.load(task.id); }
         catch (error) { report({ taskId: task.id, code: "storage", message: `无法读取提醒状态：${errorText(error)}` }); return; }
         if (!owns()) return;
+        if (previous?.status === "unknown" && previous.sessionId && current.current.desktopActions.readScheduledRunOutcome) {
+          try {
+            const outcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
+            if (!owns()) return;
+            if (outcome?.status === "running") {
+              hostActive = true;
+              markRunning();
+              showRecord(previous);
+              clearIssue(task.id);
+              return;
+            }
+            if (outcome?.status === "queued") {
+              if (!previous.message?.startsWith("定时运行恢复未能确认：")
+                && outcome.promptId && outcome.source === "scheduled"
+                && previous.taskFingerprint === scheduledTaskFingerprint(task)
+                && task.target === "session" && current.current.desktopActions.runScheduledSessionTurn) {
+                const reconciled = await store.reconcileUnknown(previous, "claimed");
+                if (!reconciled) return;
+                previous = reconciled;
+              } else {
+                showRecord(previous);
+                return;
+              }
+            }
+            if (outcome?.status === "completed" || outcome?.status === "failed") {
+              const reconciled = await store.reconcileUnknown(previous, outcome.status === "completed" ? "delivered" : "failed",
+                outcome.error, compactRunSummary(outcome.report), outcome.recovery);
+              if (!reconciled) return;
+              previous = reconciled;
+              showRecord(previous);
+              await projectDelivery(previous);
+              if (retryClaimId && previous.status === "delivered") return;
+            }
+          } catch (error) {
+            report({ taskId: task.id, code: "unavailable", message: `暂时无法核对上次运行结果：${errorText(error)}` });
+            if (retryClaimId) return;
+          }
+        }
         let hostReservationRecord: ScheduleDeliveryRecord | null = null;
         if (previous?.status === "claimed" && previous.hostReserved) {
           // Both live wakeups and the startup/periodic sweep consume the same
@@ -303,6 +345,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                   return;
                 }
                 resumeAttempted = true;
+                markRunning();
                 const resumed = await current.current.desktopActions.runScheduledSessionTurn(
                   previous.sessionId,
                   task.prompt,
@@ -325,7 +368,9 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 );
                 const resumedOutcome = await current.current.desktopActions.readScheduledRunOutcome(previous.sessionId, previous.claimId);
                 if (resumedOutcome?.status !== "completed") {
+                  hostActive = resumedOutcome?.status === "running" || resumedOutcome?.status === "queued";
                   showRecord(previous);
+                  if (resumedOutcome?.status === "running") clearIssue(task.id);
                   return;
                 }
                 const reconciled = await store.settle(
@@ -339,6 +384,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 previous = reconciled;
                 await projectDelivery(reconciled);
               } else if (outcome?.status === "running") {
+                hostActive = true;
+                markRunning();
                 showRecord(previous);
                 clearIssue(task.id);
                 return;
@@ -390,7 +437,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
               const recovered = await store.settle(
                 previous,
                 "unknown",
-                "应用在投递完成前退出，结果未知；为避免重复执行，未自动重跑。",
+                "上次运行结果待确认，恢复后会继续核对；未自动重跑，后续仍按计划执行。",
               );
               // A different writer won the transition. Recheck on the next tick.
               if (!recovered) return;
@@ -431,6 +478,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         catch (error) { report({ taskId: task.id, code: "storage", message: `提醒认领保存失败，未投递：${errorText(error)}` }); return; }
         if (!result.claimed || !result.record) { showRecord(result.record); return; }
         let record = result.record;
+        markRunning();
         const fingerprint = scheduledTaskFingerprint(task);
         const canDispatch = () => current.current.scheduledTasks.some((item) =>
           item.id === task.id && item.enabled && scheduledTaskFingerprint(item) === fingerprint) && owns();
@@ -516,7 +564,11 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         }
       } finally {
         inFlightTasks.delete(task.id);
-        setRunningTaskIds((ids) => ids.filter((id) => id !== task.id));
+        if (hostActive) hostActiveTasks.add(task.id);
+        else {
+          hostActiveTasks.delete(task.id);
+          setRunningTaskIds((ids) => ids.filter((id) => id !== task.id));
+        }
       }
     };
 
@@ -533,7 +585,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       } finally { ticking = false; }
     };
     retryRef.current = async (taskId) => {
-      if (!owns() || inFlightTasks.has(taskId) || deletingTasks.has(taskId)) return;
+      if (!owns() || inFlightTasks.has(taskId) || hostActiveTasks.has(taskId) || deletingTasks.has(taskId)) return;
       const task = current.current.scheduledTasks.find((item) => item.id === taskId && item.enabled);
       if (!task) return;
       try {
@@ -542,7 +594,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
       } catch (error) { report({ taskId, code: "storage", message: errorText(error) }); }
     };
     runNowRef.current = async (taskId) => {
-      if (!owns() || inFlightTasks.has(taskId) || deletingTasks.has(taskId)) return;
+      if (!owns() || inFlightTasks.has(taskId) || hostActiveTasks.has(taskId) || deletingTasks.has(taskId)) return;
       const task = current.current.scheduledTasks.find((item) => item.id === taskId && item.enabled);
       if (!task) return;
       let deliver: () => Promise<string | void>;
@@ -711,7 +763,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
             && (!entry.sessionId || !current.current.desktopActions.readScheduledRunOutcome)) {
             const recovered = await scheduleHistoryStore.recoverManualRun(
               entry.id,
-              "应用在任务完成前退出，结果未知；为避免重复执行，未自动重跑。",
+              "上次运行结果待确认，未自动重跑；请查看记录后决定是否重新运行。",
               () => !active || inFlightManualRuns.has(entry.id) || deletingTasks.has(entry.taskId),
             );
             if (recovered) entries.push(recovered);
@@ -722,7 +774,7 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
         const reconciledEntries: ScheduleHistoryEntry[] = [];
         for (const entry of entries) {
           if (!active) return;
-          if (isOwner && ready && entry.sessionId && entry.status === "claimed"
+          if (isOwner && ready && entry.sessionId && (entry.status === "claimed" || entry.status === "unknown")
             && current.current.desktopActions.readScheduledRunOutcome) {
             try {
               const outcome = await current.current.desktopActions.readScheduledRunOutcome(entry.sessionId, entry.id);
@@ -734,8 +786,8 @@ export function useScheduledTasks(args: UseScheduledTasksArgs) {
                 const updated = await scheduleHistoryStore.append({
                   ...entry,
                   status,
+                  message: outcome.error,
                   ...(outcome.report ? { summary: compactRunSummary(outcome.report) } : {}),
-                  ...(outcome.error ? { message: outcome.error } : {}),
                 });
                 reconciledEntries.push(updated);
                 continue;

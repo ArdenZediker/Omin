@@ -32,6 +32,17 @@ const runningButResolved = {
 };
 
 describe("stepSettlement", () => {
+  it("keeps internal policy receipts out of interrupted-step settlement", () => {
+    const steps: NonNullable<Message["steps"]> = [{
+      ...runningStep,
+      recovery: "policy-stopped",
+      result: "Repeated tool calls skipped",
+      isError: true,
+    }];
+    expect(settleMessageSteps(steps)).toBe(steps);
+    expect(countIncompleteToolSteps(steps)).toBe(0);
+  });
+
   it("does not settle or count detached runs as a parent turn interruption", () => {
     const steps: NonNullable<Message["steps"]> = [{
       type: "action", label: "Background", title: "Sub Agent", status: "running",

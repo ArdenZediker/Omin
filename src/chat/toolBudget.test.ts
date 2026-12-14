@@ -32,7 +32,7 @@ describe("工具轮次预算（软上限续跑 + 无进展守卫）", () => {
 
   beforeEach(() => vi.restoreAllMocks());
 
-  it("同一工具 + 同参数连续重复达阈值即中断，且该轮工具不再执行", async () => {
+  it("同一工具 + 同参数连续重复达阈值后整理已有结果，且不再重复执行", async () => {
     setupRegistry();
     const sameCall = { id: "call-x", name: "list_files", arguments: JSON.stringify({ path: "D:/Codex" }) };
     const streamSpy = vi
@@ -59,8 +59,8 @@ describe("工具轮次预算（软上限续跑 + 无进展守卫）", () => {
     expect(REPEAT_CALL_LIMIT).toBe(3);
     expect(executed.length).toBe(REPEAT_CALL_LIMIT - 1);
     expect(streamSpy).toHaveBeenCalledTimes(REPEAT_CALL_LIMIT);
-    // 上屏一条中断动作，并走「不带工具」的收尾请求
-    expect(steps.some((s) => s.type === "action" && s.title === "No Progress Detected")).toBe(true);
+    // 上屏一条内部整理动作，并走「不带工具」的收尾请求
+    expect(steps.some((s) => s.type === "action" && s.title === "已有信息")).toBe(true);
     expect(chatSpy).toHaveBeenCalledTimes(1);
     expect(res.content).toBe("已停止。");
   });

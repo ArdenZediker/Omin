@@ -182,13 +182,15 @@ export function getSlashTrigger(value: string, caretIndex: number): SlashTrigger
 export function getMatchingSlashSuggestions(
   input: string,
   allowedToolIds?: string[] | null,
-  allowedSkillIds?: string[] | null
+  allowedSkillIds?: string[] | null,
+  options: { includeSessionHistoryTools?: boolean } = {},
 ): SlashSuggestion[] {
   const normalized = input.trim().toLowerCase();
   // 参数既兼容旧的 `/rea` 形式，也接受 ChatInput 传进来的当前 token query `rea`。
   const query = normalized.startsWith("/") ? normalized.slice(1) : normalized;
   const allowedToolIdSet = allowedToolIds ? new Set(allowedToolIds) : null;
   const allowedSkillIdSet = allowedSkillIds ? new Set(allowedSkillIds) : null;
+  const sessionHistoryToolIds = new Set(["search_sessions", "read_session"]);
 
   const builtinSuggestions = getMatchingBuiltinCommands(query).map((item) => ({
     kind: "builtin" as const,
@@ -214,7 +216,8 @@ export function getMatchingSlashSuggestions(
     ) {
       return false;
     }
-    if (item.kind === "tool" && allowedToolIdSet && !allowedToolIdSet.has(item.id)) {
+    if (item.kind === "tool" && allowedToolIdSet && !allowedToolIdSet.has(item.id)
+      && (options.includeSessionHistoryTools !== true || !sessionHistoryToolIds.has(item.id))) {
       return false;
     }
     if (

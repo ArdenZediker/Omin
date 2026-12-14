@@ -31,6 +31,17 @@ describe("skills", () => {
     expect(suggestions.map((item) => item.command)).toEqual(["/expert-manager"]);
   });
 
+  it("会话历史命令仅在运行时启用时出现在斜杠补全中", () => {
+    const suggestions = getMatchingSlashSuggestions("/s", [], ["expert-manager"]);
+    expect(suggestions.map((item) => item.command)).not.toContain("/search_sessions");
+    const enabledSuggestions = getMatchingSlashSuggestions("/s", [], ["expert-manager"], {
+      includeSessionHistoryTools: true,
+    });
+    expect(enabledSuggestions.map((item) => item.command)).toEqual(expect.arrayContaining([
+      "/search_sessions",
+    ]));
+  });
+
   it("系统级专家制作命令不受技能白名单过滤", () => {
     const suggestions = getMatchingSlashSuggestions("/expert", [], []);
 

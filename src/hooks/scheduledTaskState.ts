@@ -45,6 +45,13 @@ export type ScheduleKvStorage = {
 export const SCHEDULE_STATE_PREFIX = "omni_schedule_delivery_v1:";
 const queues = new Map<string, Promise<unknown>>();
 
+function normalizeRecoveryMessage(message: string | undefined) {
+  return message === "应用在投递完成前退出，结果未知；为避免重复执行，未自动重跑。"
+    || message === "应用在任务完成前退出，结果未知；为避免重复执行，未自动重跑。"
+    ? "上次运行结果待确认，未自动重跑；请查看记录后决定是否重新运行。"
+    : message;
+}
+
 /** Local serialization; the desktop adapter also uses a native SQLite CAS. */
 function serialize<T>(key: string, action: () => Promise<T>): Promise<T> {
   const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(action);
@@ -77,7 +84,7 @@ function decode(raw: string | null, taskId: string): ScheduleDeliveryRecord | nu
     || (value.recovery !== undefined && !isValidRecoveryAudit(value.recovery))) {
     throw new Error("提醒投递记录损坏，已停止自动投递以避免重复提醒");
   }
-  return value as ScheduleDeliveryRecord;
+  return { ...value, message: normalizeRecoveryMessage(value.message) } as ScheduleDeliveryRecord;
 }
 
 export function createScheduleStateStore(storage: ScheduleKvStorage) {
@@ -147,6 +154,30 @@ export function createScheduleStateStore(storage: ScheduleKvStorage) {
         ...(recovery ? { recovery } : {}),
         settledAt: Date.now(),
       }));
+    },
+    reconcileUnknown(record: ScheduleDeliveryRecord, status: Exclude<ScheduleDeliveryStatus, "unknown">, message?: string, summary?: string, recovery?: ScheduleRecoveryAudit) {
+      const key = keyOf(record.taskId);
+      return serialize(key, async () => {
+        const raw = await storage.read(key);
+        const current = decode(raw, record.taskId);
+        if (!current || current.status !== "unknown" || current.claimId !== record.claimId
+          || current.retryToken !== record.retryToken) return null;
+        const next: ScheduleDeliveryRecord = {
+          ...current,
+          status,
+          message,
+          summary,
+          ...(recovery ? { recovery } : {}),
+          settledAt: status === "claimed" ? undefined : Date.now(),
+        };
+        const value = JSON.stringify(next);
+        if (storage.compareAndSwap) {
+          if (!await storage.compareAndSwap(key, raw, value)) return null;
+        } else {
+          await storage.write(key, value);
+        }
+        return next;
+      });
     },
     attachSession(record: ScheduleDeliveryRecord, sessionId: string) {
       return updateActiveClaim(record, (current) => ({ ...current, sessionId }));
@@ -257,7 +288,7 @@ function decodeHistory(raw: string | null): ScheduleHistoryEntry[] {
       && (entry.summary === undefined || typeof entry.summary === "string")
       && (entry.sessionId === undefined || typeof entry.sessionId === "string")
       && (entry.recovery === undefined || isValidRecoveryAudit(entry.recovery));
-  });
+  }).map((entry) => ({ ...entry, message: normalizeRecoveryMessage(entry.message) }));
 }
 
 export function createScheduleHistoryStore(storage: ScheduleKvStorage) {
@@ -290,6 +321,8 @@ export function createScheduleHistoryStore(storage: ScheduleKvStorage) {
         if (index < 0) return { next: [...previous, entry].slice(-MAX_HISTORY_ENTRIES), result: entry };
         const existing = previous[index];
         if ((entry.status === "claimed" && existing.status !== "claimed")
+          || (existing.status === "delivered" && entry.status !== "delivered")
+          || (existing.status === "failed" && (entry.status === "claimed" || entry.status === "unknown"))
           || (existing.status === entry.status && existing.message === entry.message
             && existing.summary === entry.summary && existing.sessionId === entry.sessionId
             && JSON.stringify(existing.recovery) === JSON.stringify(entry.recovery))) {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getDefaultWorkspacePath, setDataRootPath } from "./storage";
 import { resolveSessionWorkspace } from "./sessionWorkspace";
 
 describe("resolveSessionWorkspace", () => {
@@ -21,10 +22,16 @@ describe("resolveSessionWorkspace", () => {
     })).toBe("D:/project");
   });
 
-  it("falls back to default and fallback workspaces", () => {
+  it("falls back to the app default workspace", () => {
     expect(resolveSessionWorkspace({
       defaultWorkspacePath: "D:/default",
     })).toBe("D:/default");
-    expect(resolveSessionWorkspace({})).toBe("");
+    try {
+      setDataRootPath("C:/OmniData");
+      expect(resolveSessionWorkspace({})).toBe("C:/OmniData/default-workspace");
+      expect(getDefaultWorkspacePath()).toBe("C:/OmniData/default-workspace");
+    } finally {
+      setDataRootPath("");
+    }
   });
 });

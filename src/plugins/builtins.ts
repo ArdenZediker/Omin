@@ -124,7 +124,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
   {
     id: "search_sessions",
     name: "Search Sessions",
-    description: "Call this when the user wants to search local chat history by title or content.",
+    description: "Search history only when explicitly requested, within the current workspace.",
     version: "1.0.0",
     author: "Omni",
     kind: "tool",
@@ -132,12 +132,12 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
     group: "会话",
     icon: "Search",
     command: "/search_sessions",
-    promptContribution: "Call /search_sessions <keyword> to search local chat history by title or content.",
+    promptContribution: "Search prior conversations only when the user explicitly asks; never use this for ordinary research. Results are limited to the current workspace.",
   },
   {
     id: "read_session",
     name: "Read Session",
-    description: "Call this when the user wants to read the context of a specified session.",
+    description: "Read a prior conversation only when explicitly requested and within the current workspace.",
     version: "1.0.0",
     author: "Omni",
     kind: "tool",
@@ -181,7 +181,7 @@ export const BUILTIN_TOOL_PLUGINS: PluginManifest[] = [
       "use it as the real character budget: truncated=true means more content remains — either raise " +
       "maxChars or call /read_file <path> offset=<A+B> to continue. Always tell the user the actual " +
       "X/Y coverage when the message body depends on partial content. " +
-      "In a project session, an absolute path outside the workspace is only read after user confirmation.",
+      "Absolute paths are read directly, except sensitive credential/system paths.",
   },
   {
     id: "search_files",

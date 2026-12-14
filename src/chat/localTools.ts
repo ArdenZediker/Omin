@@ -247,6 +247,30 @@ function getMessageRoleLabel(role: Message["role"]) {
   return "系统";
 }
 
+function normalizeWorkspaceIdentity(workspacePath: string): string {
+  const pathWithForwardSlashes = workspacePath.trim().replace(/\\/g, "/");
+  const isUncPath = pathWithForwardSlashes.startsWith("//");
+  const normalized = `${isUncPath ? "//" : ""}${pathWithForwardSlashes
+    .slice(isUncPath ? 2 : 0)
+    .replace(/\/+/g, "/")}`;
+  const withoutTrailingSlash = normalized.replace(/\/$/, "");
+  return /^[a-z]:\//i.test(withoutTrailingSlash) || withoutTrailingSlash.startsWith("//")
+    ? withoutTrailingSlash.toLocaleLowerCase()
+    : withoutTrailingSlash;
+}
+
+function isSessionInCurrentWorkspace(
+  runtime: LocalToolRuntime,
+  activeSessionId: string | null | undefined,
+  targetSessionId: string,
+): boolean {
+  const currentWorkspace = normalizeWorkspaceIdentity(
+    runtime.getWorkspacePathForSession(activeSessionId ?? runtime.activeChatId),
+  );
+  if (!currentWorkspace) return true;
+  return currentWorkspace === normalizeWorkspaceIdentity(runtime.getWorkspacePathForSession(targetSessionId));
+}
+
 /**
  * 只读命令快通道（对齐 Codex is_known_safe_command）：明确只读的命令跳过 HITL 确认门直接执行。
  * 仅当命令是「单一、不含可疑 shell 元字符、可执行在只读白名单」时才判定为安全；
@@ -820,9 +844,10 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
       const query = strArg(json, "query") ?? resolvedCommand.args.trim();
       if (!query) return { ok: false, error: "用法：/search_sessions 关键词" };
 
-      const matchedSessions = runtime.searchChatSessions(query);
+      const matchedSessions = runtime.searchChatSessions(query).filter((session) =>
+        isSessionInCurrentWorkspace(runtime, context.activeChatId, session.id));
       if (matchedSessions.length === 0) {
-        return { ok: true, outputText: `没有会话包含“${query}”。`, data: [] };
+        return { ok: true, outputText: `当前工作区没有会话包含“${query}”。`, data: [] };
       }
 
       const sessionHits: Array<{
@@ -883,13 +908,16 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
     id: readSessionTool.id,
     command: readSessionTool.command,
     title: readSessionTool.title,
-    execute: async (resolvedCommand) => {
+    execute: async (resolvedCommand, context) => {
       const json = parseToolJsonArgs(resolvedCommand.args);
       const sessionId = strArg(json, "sessionId") ?? resolvedCommand.args.trim();
       if (!sessionId)
         return { ok: false, error: "用法：/read_session 会话 ID" };
       const session = runtime.getChatSessionById(sessionId);
       if (!session) return { ok: false, error: `未找到会话：${sessionId}` };
+      if (!isSessionInCurrentWorkspace(runtime, context.activeChatId, sessionId)) {
+        return { ok: false, error: "只能读取当前工作区中的历史会话。" };
+      }
 
       const query = strArg(json, "query");
       const normalizedQuery = query?.toLowerCase();
@@ -1494,20 +1522,15 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
             data: [],
           };
         }
-        const lines = queries.flatMap((query) => {
-          const queryItems = results.filter((result) => result.query === query);
-          if (queryItems.length === 0) return [];
-          return [
-            ...(queries.length > 1 ? [`查询「${query}」：`] : []),
-            ...queryItems.map((result, index) =>
-              `${index + 1}. ${result.title}\n   ${result.url}${result.snippet ? `\n   ${result.snippet}` : ""}`,
-            ),
-          ];
+        const lines = results.map((result) => {
+          const snippet = result.snippet.trim().slice(0, 200);
+          return `- [${result.title || new URL(result.url).hostname}](${result.url})${snippet ? ` — ${snippet}` : ""}`;
         });
         const outputText = [
-          `「${queries.join("、")}」搜索结果（${results.length} 条）：`,
+          "Sources:",
           ...lines,
           ...(queryErrors.length ? [`部分查询失败：${queryErrors.join("；")}`] : []),
+          "优先引用上方来源；摘要缺少关键细节时，最多用 /web_fetch 获取 3 个不同 URL。",
         ].join("\n");
         return {
           ok: true,
@@ -2824,7 +2847,9 @@ export function createLocalToolRegistry(runtime: LocalToolRuntime) {
           shellPath,
           sandboxMode: effectiveSandboxMode,
         });
-        window.dispatchEvent(new CustomEvent(SHELL_JOBS_CHANGED_EVENT));
+        window.dispatchEvent(new CustomEvent(SHELL_JOBS_CHANGED_EVENT, {
+          detail: { sessionId: runtime.activeChatId ?? "default" },
+        }));
         return {
           ok: true,
           outputText:

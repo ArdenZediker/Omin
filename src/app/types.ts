@@ -15,6 +15,10 @@ export type BasicSettings = {
   openMainShortcut: string;
   switchPreviousModelShortcut: string;
   busyEnterBehavior: "steer" | "followup";
+  /** 允许模型在当前工作空间内自动检索其它会话；默认关闭。 */
+  autoSearchSessionHistory: boolean;
+  /** 允许高置信度日常对话自动补充本地长期偏好；默认开启。 */
+  autoUpdatePersonaProfile: boolean;
   /** 全局「默认工作空间」：未单独配置工作目录的项目/任务会话自动共用此目录 */
   defaultWorkspacePath: string;
   /** 新建空间的目录根路径；留空时使用应用数据目录下的 spaces 文件夹。 */

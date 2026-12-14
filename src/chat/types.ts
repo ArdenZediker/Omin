@@ -130,6 +130,13 @@ export type SuggestedProjectMemory = {
   reason?: string | null;
 };
 
+export type SuggestedPersonaUpdate = {
+  field: "userName" | "assistantName" | "personaDescription" | "longTermMemory";
+  content: string;
+  reason?: string | null;
+  confidence?: number;
+};
+
 export type SuggestedSessionSummary = {
   title?: string | null;
   summary: string;
@@ -207,6 +214,8 @@ export type ChatExecutionResult = {
   usage: TokenUsage;
   estimated: boolean;
   costUsd: number;
+  /** 本轮是否启用了用户画像自动补充协议；未显式设置时按兼容旧结果处理。 */
+  personaExtractionEnabled?: boolean;
   /** 最近一次成功模型请求的上下文锚点；工具轮询等无法映射到持久化会话时为空。 */
   contextSample?: ContextUsageAnchor;
   knowledgeContext?: KnowledgeContextResult | null;
@@ -216,6 +225,7 @@ export type ChatExecutionResult = {
   compactionTraces?: CompactionTrace[];
   suggestedMemories?: SuggestedProjectMemory[];
   suggestedSummary?: SuggestedSessionSummary | null;
+  suggestedPersonaUpdates?: SuggestedPersonaUpdate[];
   /** 推理模型的思考链全文（如 R1 / Gemini 2.5 thinking） */
   reasoning?: string;
   /** 工具循环实际执行轮数（无工具时为 0） */

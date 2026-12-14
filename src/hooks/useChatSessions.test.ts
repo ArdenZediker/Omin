@@ -1,6 +1,16 @@
 import { renderHook, act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { mergePersonaFields } from "../chat/storage";
 import { useChatSessions } from "./useChatSessions";
+import { requestConfirmation } from "../chat/confirmationGate";
+
+vi.mock("../chat/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../chat/storage")>();
+  return {
+    ...actual,
+    mergePersonaFields: vi.fn(async () => ["longTermMemory"]),
+  };
+});
 
 // 删除会话要过破坏性确认门；测试里直接放行，否则会走「无监听器默认拒绝」分支。
 vi.mock("../chat/confirmationGate", () => ({
@@ -8,6 +18,79 @@ vi.mock("../chat/confirmationGate", () => ({
 }));
 
 describe("useChatSessions", () => {
+  it("discards an unsent draft when selecting another conversation without confirmation", () => {
+    const { result } = renderHook(() => useChatSessions({ persist: false }));
+    let savedId = "";
+    let draftId = "";
+    act(() => { savedId = result.current.createSessionFromMessages([{ role: "user", content: "已发送" }]).id; });
+    act(() => { draftId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+
+    expect(result.current.activeChatId).toBe(draftId);
+    expect(result.current.getChatSessionById(draftId)).not.toBeNull();
+    vi.mocked(requestConfirmation).mockClear();
+    act(() => { result.current.selectChatSession(savedId); });
+
+    expect(result.current.getChatSessionById(draftId)).toBeNull();
+    expect(result.current.chatSessions.map((session) => session.id)).toEqual([savedId]);
+    expect(result.current.messages).toEqual([{ role: "user", content: "已发送" }]);
+    expect(requestConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("discards unsent drafts when changing spaces or starting another new conversation", () => {
+    const { result } = renderHook(() => useChatSessions({ persist: false }));
+    let firstId = "";
+    let secondId = "";
+    let projectId = "";
+    act(() => { projectId = result.current.createCustomProjectProfile("另一个空间", { activate: false }).id; });
+    act(() => { firstId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+    act(() => { secondId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+
+    expect(result.current.getChatSessionById(firstId)).toBeNull();
+    expect(result.current.getChatSessionById(secondId)).not.toBeNull();
+    act(() => { result.current.selectProject(projectId); });
+    expect(result.current.getChatSessionById(secondId)).toBeNull();
+    expect(result.current.activeProjectId).toBe(projectId);
+    expect(result.current.activeChatId).toBeNull();
+  });
+
+  it("discards the empty draft when leaving the chat page", () => {
+    const { result, rerender } = renderHook(({ visible }) =>
+      useChatSessions({ persist: false, isChatVisible: visible }), { initialProps: { visible: true } });
+    let draftId = "";
+    act(() => { draftId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+    rerender({ visible: false });
+
+    expect(result.current.getChatSessionById(draftId)).toBeNull();
+    expect(result.current.activeChatId).toBeNull();
+    expect(result.current.messages).toEqual([]);
+  });
+
+  it("retains a draft after a message is sent even if its messages are later cleared", () => {
+    const { result } = renderHook(() => useChatSessions({ persist: false }));
+    let draftId = "";
+    act(() => { draftId = result.current.createSessionFromMessages([], undefined, undefined, { draft: true }).id; });
+    act(() => { result.current.updateChatSessionMessages(draftId, [{ role: "user", content: "开始对话" }]); });
+    act(() => { result.current.updateChatSessionMessages(draftId, []); });
+    act(() => { result.current.resetActiveChat(); });
+
+    expect(result.current.getChatSessionById(draftId)).not.toBeNull();
+  });
+
+  it("retains empty background and scheduled sessions when leaving the chat page", () => {
+    const { result, rerender } = renderHook(({ visible }) =>
+      useChatSessions({ persist: false, isChatVisible: visible }), { initialProps: { visible: true } });
+    let backgroundId = "";
+    let scheduledId = "";
+    act(() => {
+      backgroundId = result.current.createDetachedSession(result.current.activeProjectId, "后台运行").id;
+      scheduledId = result.current.createSessionFromMessages([]).id;
+    });
+    rerender({ visible: false });
+
+    expect(result.current.getChatSessionById(backgroundId)).not.toBeNull();
+    expect(result.current.getChatSessionById(scheduledId)).not.toBeNull();
+  });
+
   it("creates a session that is immediately available to imperative lookups", () => {
     const { result } = renderHook(() => useChatSessions({ persist: false }));
     let sessionId = "";
@@ -209,5 +292,33 @@ describe("useChatSessions", () => {
     const context = result.current.getRelatedContextForProject("项目会话摘要");
     expect(context.summaries).toContainEqual(expect.objectContaining({ summary: "项目会话摘要" }));
     expect(result.current.getProjectMemories(project.id)).toHaveLength(0);
+  });
+
+  it("owner 提交会话时增量合并高置信度长期偏好", () => {
+    vi.mocked(mergePersonaFields).mockClear();
+    const { result } = renderHook(() => useChatSessions({ persist: false, role: "owner" }));
+    let sessionId = "";
+    act(() => {
+      sessionId = result.current.createSessionFromMessages([{ role: "user", content: "记住我偏好" }]).id;
+    });
+
+    act(() => {
+      result.current.commitConversationContext(sessionId, [
+        { role: "user", content: "记住我偏好" },
+        { role: "project", content: "好的" },
+      ], {
+        content: "好的",
+        suggestedPersonaUpdates: [{
+          field: "longTermMemory",
+          content: "偏好中文回复",
+          confidence: 0.9,
+        }],
+      } as never);
+    });
+
+    expect(mergePersonaFields).toHaveBeenCalledWith([{
+      field: "longTermMemory",
+      content: "偏好中文回复",
+    }]);
   });
 });

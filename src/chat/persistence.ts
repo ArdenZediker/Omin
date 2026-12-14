@@ -121,7 +121,7 @@ export async function loadPersistedChatState(): Promise<PersistedChatState> {
 
   if (loadErrors.length) throw new Error(`本地数据读取失败，已暂停写入以保护现有数据。${loadErrors.join("；")}`);
 
-  // 缓存数据根路径，供 TS 侧解析兜底工作目录（与 Rust fallback_workspace_root 对应）。
+  // 缓存数据根路径，供 TS 侧解析应用默认工作目录（与 Rust default_workspace_root 对应）。
   // 即便此处失败也不影响加载——Rust 文件操作仍可解析兜底目录。
   if (canUseTauriStorage()) {
     try {

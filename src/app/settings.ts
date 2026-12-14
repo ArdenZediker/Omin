@@ -385,6 +385,8 @@ export function normalizeBasicSettings(settings: LegacyBasicSettings): BasicSett
   return {
     ...normalized,
     busyEnterBehavior: normalized.busyEnterBehavior === "followup" ? "followup" : DEFAULT_BASIC_SETTINGS.busyEnterBehavior,
+    autoSearchSessionHistory: normalized.autoSearchSessionHistory === true,
+    autoUpdatePersonaProfile: normalized.autoUpdatePersonaProfile !== false,
     spaceStorageRootPath: normalized.spaceStorageRootPath?.trim() ?? DEFAULT_BASIC_SETTINGS.spaceStorageRootPath,
     shellMode,
     sandboxMode,

@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
+  CircleStop,
   Eye,
   FileDown,
   FilePen,
@@ -180,6 +181,8 @@ export function iconByName(name?: string): LucideIcon | undefined {
     FileDown,
     FilePen,
     RefreshCw,
+    CircleStop,
+    ListChecks,
     Terminal: TerminalIcon,
   };
   return map[name];

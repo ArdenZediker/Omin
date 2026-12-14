@@ -18,12 +18,7 @@ import {
   isSubAgentActive,
   type SubAgentRunContext,
 } from "./subAgent";
-import { executeChatTurn } from "./engine";
 import { expertTeamRegistry, projectTeamTasks } from "../plugins/expertTeams";
-
-vi.mock("./engine", () => ({
-  executeChatTurn: vi.fn(),
-}));
 
 const expertTeamStorage = vi.hoisted(() => new Map<string, string>());
 vi.mock("../app/sqliteStorage", () => ({
@@ -42,7 +37,8 @@ vi.mock("../app/sqliteStorage", () => ({
   },
 }));
 
-const mockedExecuteChatTurn = vi.mocked(executeChatTurn);
+/** 子 Agent 统一经持久 Host 运行器执行；测试用 mock 运行器替代旧引擎。 */
+const runPersistentSubAgentMock = vi.fn<NonNullable<SubAgentRunContext["runPersistentSubAgent"]>>();
 
 function makeContext(overrides?: Partial<SubAgentRunContext>): SubAgentRunContext {
   return {
@@ -59,6 +55,7 @@ function makeContext(overrides?: Partial<SubAgentRunContext>): SubAgentRunContex
     ],
     executeToolCall: vi.fn(async () => "工具结果"),
     onToolStep: vi.fn(),
+    runPersistentSubAgent: runPersistentSubAgentMock,
     ...overrides,
   };
 }
@@ -261,23 +258,21 @@ describe("runSubAgent", () => {
     });
   }
 
-  it("专家模式：注入专家提示词、继承父会话工具并按 defaultSkillIds 过滤技能", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "专家报告", toolRounds: 1, usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, estimated: false } as never);
+  it("专家模式：注入专家提示词并继承父会话工具", async () => {
+    runPersistentSubAgentMock.mockResolvedValue({ content: "专家报告", toolRounds: 1, usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 }, estimated: false } as never);
     const { outputText } = await runSubAgent({
       args: JSON.stringify({ task: "写一篇周报", expertId: "writer-expert" }),
       context: makeExpertContext(expertManifest),
     });
 
     expect(outputText).toContain("专家报告");
-    const call = mockedExecuteChatTurn.mock.calls[0][0];
+    const call = runPersistentSubAgentMock.mock.calls[0][0];
     expect(call.systemPrompt).toContain("你是写作专家");
     expect(call.systemPrompt).toContain("子 Agent 运行规则");
     // 专家继承父会话全部可用工具，包括写工具与已纳入父会话的 MCP；安全门仍在执行器中。
-    expect(call.tools?.map((t) => t.name)).toEqual([
+    expect(call.tools.map((t) => t.name)).toEqual([
       "read_file", "write_file", "export_md", "web_search", "agent", "mcp__server__tool",
     ]);
-    expect(call.enabledSkillIds).toEqual(["weekly-report"]);
-    expect(call.enableKnowledgeContext).toBe(false);
   });
 
   it("团队专家优先交给持久会话 runner，继续继承父会话工具", async () => {
@@ -297,7 +292,33 @@ describe("runSubAgent", () => {
     expect(runPersistentExpert.mock.calls[0][0].tools.map((tool) => tool.name)).toEqual([
       "read_file", "write_file", "export_md", "web_search", "agent", "mcp__server__tool",
     ]);
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("runs ordinary sub-agents in an isolated durable Host session when enabled", async () => {
+    const runPersistentSubAgent = vi.fn(async (_options: Parameters<NonNullable<SubAgentRunContext["runPersistentSubAgent"]>>[0]) => ({
+      content: "持久子 Agent 报告",
+      usage: { promptTokens: 12, completionTokens: 6, totalTokens: 18 },
+      estimated: false,
+      toolRounds: 2,
+    }));
+    const context = makeContext({
+      parentSessionId: "parent-session",
+      parentRunId: "parent-run",
+      workspacePath: "D:/workspace",
+      runPersistentSubAgent,
+    });
+
+    const result = await runSubAgent({ args: "检查项目结构", context });
+
+    expect(result.outputText).toContain("持久子 Agent 报告");
+    expect(runPersistentSubAgent).toHaveBeenCalledOnce();
+    expect(runPersistentSubAgent.mock.calls[0][0]).toMatchObject({
+      task: "检查项目结构",
+      tools: [{ name: "read_file" }, { name: "web_search" }],
+      systemPrompt: expect.stringContaining("只读工具"),
+    });
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
   });
 
   it("专家 id 无法解析时返回错误文本", async () => {
@@ -306,11 +327,11 @@ describe("runSubAgent", () => {
       context: makeExpertContext(expertManifest),
     });
     expect(outputText).toContain("不存在");
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
   });
 
   it("delegates any enabled expert from a space without a local selection", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({
+    runPersistentSubAgentMock.mockResolvedValue({
       content: "专家报告",
       toolRounds: 1,
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
@@ -326,20 +347,19 @@ describe("runSubAgent", () => {
   });
 
   it("专家未绑定技能时仍可使用父会话工具（不报错）", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "纯文本产出", toolRounds: 0, usage: { promptTokens: 8, completionTokens: 4, totalTokens: 12 }, estimated: false } as never);
+    runPersistentSubAgentMock.mockResolvedValue({ content: "纯文本产出", toolRounds: 0, usage: { promptTokens: 8, completionTokens: 4, totalTokens: 12 }, estimated: false } as never);
     const noToolExpert = { ...expertManifest, defaultToolIds: [], defaultSkillIds: [] };
     const { outputText } = await runSubAgent({
       args: JSON.stringify({ task: "写段文案", expertId: "writer-expert" }),
       context: makeExpertContext(noToolExpert),
     });
     expect(outputText).toContain("纯文本产出");
-    expect(mockedExecuteChatTurn.mock.calls[0][0].tools?.map((tool) => tool.name)).toContain("write_file");
-    expect(mockedExecuteChatTurn.mock.calls[0][0].tools?.map((tool) => tool.name)).toContain("mcp__server__tool");
-    expect(mockedExecuteChatTurn.mock.calls[0][0].enabledSkillIds).toEqual([]);
+    expect(runPersistentSubAgentMock.mock.calls[0][0].tools.map((tool) => tool.name)).toContain("write_file");
+    expect(runPersistentSubAgentMock.mock.calls[0][0].tools.map((tool) => tool.name)).toContain("mcp__server__tool");
   });
 
-  it("以独立上下文调用引擎：白名单工具集、无知识检索/记忆抽取、任务作为 user 消息", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "子任务报告正文", toolRounds: 2, usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 }, estimated: false } as never);
+  it("以独立上下文调用持久 Host 运行器：白名单工具集、任务作为委派提示", async () => {
+    runPersistentSubAgentMock.mockResolvedValue({ content: "子任务报告正文", toolRounds: 2, usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 }, estimated: false } as never);
     const context = makeContext();
     const { outputText } = await runSubAgent({
       args: JSON.stringify({ task: "调研项目结构" }),
@@ -348,14 +368,11 @@ describe("runSubAgent", () => {
 
     expect(outputText).toContain("子 Agent 报告（2 轮工具调用）");
     expect(outputText).toContain("子任务报告正文");
-    expect(mockedExecuteChatTurn).toHaveBeenCalledTimes(1);
-    const call = mockedExecuteChatTurn.mock.calls[0][0];
+    expect(runPersistentSubAgentMock).toHaveBeenCalledTimes(1);
+    const call = runPersistentSubAgentMock.mock.calls[0][0];
     expect(call.model).toBe("gpt-test");
-    expect(call.messages).toEqual([{ role: "user", content: "调研项目结构" }]);
-    expect(call.tools?.map((t) => t.name)).toEqual(["read_file", "web_search"]);
-    expect(call.enableKnowledgeContext).toBe(false);
-    expect(call.enableMemoryExtraction).toBe(false);
-    expect(call.enableSummaryExtraction).toBe(false);
+    expect(call.task).toBe("调研项目结构");
+    expect(call.tools.map((t) => t.name)).toEqual(["read_file", "web_search"]);
     expect(context.executeToolCall).not.toHaveBeenCalled();
   });
 
@@ -373,7 +390,7 @@ describe("runSubAgent", () => {
     expect(startBackgroundSubAgent.mock.calls[0][0].tools.map((tool) => tool.name)).toEqual([
       "read_file", "web_search",
     ]);
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
   });
 
   it("background 派遣透传专家团身份供无人值守标记使用", async () => {
@@ -740,25 +757,25 @@ describe("runSubAgent", () => {
   });
 
   it("强弱路由：通用调研走 fast 档、专家委派走 capable 档（未配置则回落主模型）", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "报告", toolRounds: 1, usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 }, estimated: false } as never);
+    runPersistentSubAgentMock.mockResolvedValue({ content: "报告", toolRounds: 1, usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 }, estimated: false } as never);
 
-    // 通用调研：上下文带 fastModel → 引擎应使用 fast-model
+    // 通用调研：上下文带 fastModel → 运行器应使用 fast-model
     const fastContext = makeContext({ model: "main-model", capableModel: "cap-model", fastModel: "fast-model" });
     await runSubAgent({ args: JSON.stringify({ task: "快查资料" }), context: fastContext });
-    expect(mockedExecuteChatTurn.mock.calls[0][0].model).toBe("fast-model");
+    expect(runPersistentSubAgentMock.mock.calls[0][0].model).toBe("fast-model");
 
-    // 专家委派：上下文带 capableModel → 引擎应使用 cap-model（不走 fast）
+    // 专家委派：上下文带 capableModel → 运行器应使用 cap-model（不走 fast）
     await runSubAgent({ args: JSON.stringify({ task: "写周报", expertId: "writer-expert" }), context: makeExpertContext(expertManifest, { model: "main-model", capableModel: "cap-model", fastModel: "fast-model" }) });
-    expect(mockedExecuteChatTurn.mock.calls[1][0].model).toBe("cap-model");
+    expect(runPersistentSubAgentMock.mock.calls[1][0].model).toBe("cap-model");
 
     // 两档均未配置：回落主模型
     const fallthrough = makeContext({ model: "only-model" });
     await runSubAgent({ args: JSON.stringify({ task: "兜底任务" }), context: fallthrough });
-    expect(mockedExecuteChatTurn.mock.calls[2][0].model).toBe("only-model");
+    expect(runPersistentSubAgentMock.mock.calls[2][0].model).toBe("only-model");
   });
 
   it("推送开始/完成动作步骤到父运行时间线", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "报告", toolRounds: 1, usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 }, estimated: false } as never);
+    runPersistentSubAgentMock.mockResolvedValue({ content: "报告", toolRounds: 1, usage: { promptTokens: 6, completionTokens: 3, totalTokens: 9 }, estimated: false } as never);
     const onToolStep = vi.fn();
     await runSubAgent({ args: "做点调研", context: makeContext({ onToolStep }) });
     const labels = onToolStep.mock.calls.map(([step]) => (step as { label: string }).label);
@@ -767,7 +784,7 @@ describe("runSubAgent", () => {
   });
 
   it("子 Agent 内部工具步骤收进派遣卡片的嵌套 subSteps，不再平铺到父时间线", async () => {
-    mockedExecuteChatTurn.mockImplementation(async (options) => {
+    runPersistentSubAgentMock.mockImplementation(async (options) => {
       options.onToolStep?.({ type: "tool_call", name: "read_file", arguments: "{}", result: "内容" });
       return { content: "报告", toolRounds: 1, usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 }, estimated: false } as never;
     });
@@ -786,37 +803,14 @@ describe("runSubAgent", () => {
     expect(steps.some((step) => (step as { type: string }).type === "tool_call")).toBe(false);
   });
 
-  it("嵌套调用被拒绝（深度守卫）", async () => {
-    const context = makeContext({
-      // 子 Agent 内部再次发起 agent 调用 → 走同一 runSubAgent 路径
-      executeToolCall: async (toolCall) => {
-        const inner = await runSubAgent({ args: toolCall.arguments, context });
-        return inner.outputText;
-      },
-    });
-    mockedExecuteChatTurn.mockImplementation(async (options) => {
-      // 模拟子 Agent 的模型又发起了 agent 工具调用
-      const result = await options.executeToolCall!({
-        id: "call-nested",
-        name: "agent",
-        arguments: JSON.stringify({ task: "再嵌套一层" }),
-      });
-      return { content: result as string, toolRounds: 2, usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 }, estimated: false } as never;
-    });
-
-    const { outputText } = await runSubAgent({ args: "外层任务", context });
-    expect(outputText).toContain("嵌套子 Agent 派遣已拒绝");
-    expect(isSubAgentActive()).toBe(false);
-  });
-
-  it("引擎无内容返回时给出兜底提示", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "  ", toolRounds: 1, usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 }, estimated: false } as never);
+  it("运行器无内容返回时给出兜底提示", async () => {
+    runPersistentSubAgentMock.mockResolvedValue({ content: "  ", toolRounds: 1, usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 }, estimated: false } as never);
     const { outputText } = await runSubAgent({ args: "任务", context: makeContext() });
     expect(outputText).toContain("未返回有效报告");
   });
 
   it("成功时回传子 Agent 用量与工具轮数（并入主会话统计）", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({
+    runPersistentSubAgentMock.mockResolvedValue({
       content: "调研报告",
       toolRounds: 3,
       usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
@@ -827,8 +821,8 @@ describe("runSubAgent", () => {
     expect(result.toolRounds).toBe(3);
   });
 
-  it("引擎报告估算用量时透传 estimated 标记", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({
+  it("运行器报告估算用量时透传 estimated 标记", async () => {
+    runPersistentSubAgentMock.mockResolvedValue({
       content: "估算报告",
       toolRounds: 1,
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
@@ -839,19 +833,19 @@ describe("runSubAgent", () => {
   });
 
   it("失败/兜底路径不携带用量", async () => {
-    mockedExecuteChatTurn.mockRejectedValue(new Error("模型不可用"));
+    runPersistentSubAgentMock.mockRejectedValue(new Error("模型不可用"));
     const failed = await runSubAgent({ args: "任务", context: makeContext() });
     expect(failed.usage).toBeUndefined();
     expect(failed.toolRounds).toBeUndefined();
 
-    mockedExecuteChatTurn.mockResolvedValue({ content: "  ", toolRounds: 1, usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 }, estimated: false } as never);
+    runPersistentSubAgentMock.mockResolvedValue({ content: "  ", toolRounds: 1, usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 }, estimated: false } as never);
     const empty = await runSubAgent({ args: "任务", context: makeContext() });
     expect(empty.usage).toBeUndefined();
   });
 
-  it("批量并行派发：每个子任务独立调引擎，报告分节 + 用量聚合", async () => {
-    mockedExecuteChatTurn.mockImplementation(async (options) => {
-      const prompt = options.messages[0].content;
+  it("批量并行派发：每个子任务独立调用运行器，报告分节 + 用量聚合", async () => {
+    runPersistentSubAgentMock.mockImplementation(async (options) => {
+      const prompt = options.task;
       if (String(prompt).includes("调研 A")) {
         return { content: "A 报告", toolRounds: 2, usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 }, estimated: false } as never;
       }
@@ -863,7 +857,7 @@ describe("runSubAgent", () => {
       context: makeContext(),
     });
 
-    expect(mockedExecuteChatTurn).toHaveBeenCalledTimes(2);
+    expect(runPersistentSubAgentMock).toHaveBeenCalledTimes(2);
     expect(result.outputText).toContain("## 子任务 1：调研 A");
     expect(result.outputText).toContain("A 报告");
     expect(result.outputText).toContain("## 子任务 2：调研 B");
@@ -875,8 +869,8 @@ describe("runSubAgent", () => {
   });
 
   it("批量中单个子任务失败不影响其余（失败节报错误文本、不贡献用量）", async () => {
-    mockedExecuteChatTurn.mockImplementation(async (options) => {
-      const prompt = String(options.messages[0].content);
+    runPersistentSubAgentMock.mockImplementation(async (options) => {
+      const prompt = String(options.task);
       if (prompt.includes("会失败的任务")) {
         throw new Error("模型不可用");
       }
@@ -900,11 +894,11 @@ describe("runSubAgent", () => {
       context: makeContext(),
     });
     expect(result.outputText).toContain("拆分");
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
   });
 
   it("预算在父轮次的多次调用间共享，超额派遣不执行", async () => {
-    mockedExecuteChatTurn.mockResolvedValue({ content: "完成", toolRounds: 0, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, estimated: false } as never);
+    runPersistentSubAgentMock.mockResolvedValue({ content: "完成", toolRounds: 0, usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, estimated: false } as never);
     const context = makeContext({ dispatchBudget: { used: 0, max: 2 } });
     const first = await runSubAgent({ args: "第一次", context });
     const second = await runSubAgent({ args: "第二次", context });
@@ -914,7 +908,7 @@ describe("runSubAgent", () => {
     expect(second.status).toBe("completed");
     expect(third.status).toBe("rejected");
     expect(third.outputText).toContain("预算不足");
-    expect(mockedExecuteChatTurn).toHaveBeenCalledTimes(2);
+    expect(runPersistentSubAgentMock).toHaveBeenCalledTimes(2);
     expect(context.dispatchBudget.used).toBe(2);
   });
 
@@ -1104,8 +1098,8 @@ describe("runSubAgent", () => {
     expect(runExpertTeam).not.toHaveBeenCalled();
   });
 
-  it("引擎抛错时以错误文本返回（不向外抛出）", async () => {
-    mockedExecuteChatTurn.mockRejectedValue(new Error("模型不可用"));
+  it("运行器抛错时以错误文本返回（不向外抛出）", async () => {
+    runPersistentSubAgentMock.mockRejectedValue(new Error("模型不可用"));
     const { outputText } = await runSubAgent({ args: "任务", context: makeContext() });
     expect(outputText).toContain("子 Agent 执行失败");
     expect(outputText).toContain("模型不可用");
@@ -1117,7 +1111,7 @@ describe("runSubAgent", () => {
       context: makeContext({ tools: [{ name: "write_file", parameters: { type: "object", properties: {} } }] }),
     });
     expect(outputText).toContain("无可用工具");
-    expect(mockedExecuteChatTurn).not.toHaveBeenCalled();
+    expect(runPersistentSubAgentMock).not.toHaveBeenCalled();
   });
 });
 

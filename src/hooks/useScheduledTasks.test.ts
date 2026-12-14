@@ -147,6 +147,26 @@ describe("scheduled reminder lifecycle", () => {
     expect(result.current.issues[task.id].code).toBe("unknown");
   });
 
+  it("rechecks an initially missing outcome and clears the warning when completion arrives", async () => {
+    const { args, actions } = fixture();
+    args.desktopActions.readScheduledRunOutcome = vi.fn().mockResolvedValueOnce(null)
+      .mockResolvedValue({ status: "completed", report: "迟到的完成结果" });
+    const claim = (await args.stateStore!.claim(task.id, { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now)).record!;
+    await args.stateStore!.attachSession(claim, "late-session");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    expect(result.current.deliveries[task.id].status).toBe("unknown");
+    expect(result.current.issues[task.id].message).not.toContain("退出");
+    expect(result.current.runningTaskIds).not.toContain(task.id);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(await args.stateStore!.load(task.id)).toMatchObject({ status: "delivered", summary: "迟到的完成结果" });
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "delivered", message: undefined });
+    expect(result.current.issues[task.id]).toBeUndefined();
+    expect(actions.setDraft).not.toHaveBeenCalled();
+  });
+
   it("recovers an interrupted claim as a jumpable, manually retryable run", async () => {
     const { args, actions } = fixture();
     args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
@@ -225,6 +245,32 @@ describe("scheduled reminder lifecycle", () => {
       recovery: expect.objectContaining({ attempt: 1, authorization: "current-executor-policy" }),
     });
     expect(readScheduledRunOutcome).toHaveBeenCalledTimes(2);
+  });
+
+  it("resumes a previously unknown run only after matching queued input becomes visible", async () => {
+    const { args } = fixture();
+    args.scheduledTasks[0] = { ...args.scheduledTasks[0], target: "session" };
+    const runScheduledSessionTurn = vi.fn(async () => "恢复结果");
+    args.desktopActions.runScheduledSessionTurn = runScheduledSessionTurn;
+    args.desktopActions.readScheduledRunOutcome = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ status: "queued", promptId: "late-prompt", source: "scheduled" })
+      .mockResolvedValueOnce({ status: "queued", promptId: "late-prompt", source: "scheduled" })
+      .mockResolvedValue({ status: "completed", report: "恢复结果" });
+    const claim = (await args.stateStore!.claim(task.id,
+      { scheduledAt: now, slotKey: "2026-10-25T12:00" }, now, undefined,
+      scheduledTaskFingerprint(args.scheduledTasks[0]))).record!;
+    await args.stateStore!.attachSession(claim, "late-queued-session");
+    const { result } = renderHook(() => useScheduledTasks(args));
+    await flush();
+    expect(result.current.deliveries[task.id].status).toBe("unknown");
+    expect(runScheduledSessionTurn).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(runScheduledSessionTurn).toHaveBeenCalledExactlyOnceWith("late-queued-session", task.prompt,
+      expect.objectContaining({ runId: claim.claimId, resumePromptId: "late-prompt" }));
+    expect(await args.stateStore!.load(task.id)).toMatchObject({ status: "delivered", claimId: claim.claimId });
+    expect(result.current.history[claim.claimId]).toMatchObject({ status: "delivered", summary: "恢复结果" });
   });
 
   it("does not replay a queued run after its bound model changes", async () => {
@@ -524,6 +570,9 @@ describe("scheduled reminder lifecycle", () => {
     expect(await args.stateStore!.load(task.id)).toMatchObject({ claimId: record.claimId, status: "claimed" });
     expect(actions.setDraft).not.toHaveBeenCalled();
     expect(result.current.issues[task.id]).toBeUndefined();
+    expect(result.current.runningTaskIds).toContain(task.id);
+    await act(async () => { await result.current.runNow(task.id); });
+    expect(actions.setDraft).not.toHaveBeenCalled();
   });
 
   it("retries observation after a Host read failure without retiring or rerunning the claim", async () => {
