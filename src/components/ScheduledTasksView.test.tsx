@@ -42,21 +42,21 @@ describe("ScheduledTasksView action menu", () => {
   it("groups execution, editing, folder, history and delete actions inside the menu", () => {
     const onRunNow = vi.fn();
     const onTasksChange = vi.fn();
-    const onOpenTaskFolder = vi.fn(async () => {});
-    renderScheduledTasks({ tasks: [task], onRunNow, onTasksChange, onOpenTaskFolder });
+    const getSessionWorkspacePath = vi.fn(() => "D:/Code/omni/session");
+    renderScheduledTasks({ tasks: [task], onRunNow, onTasksChange, getSessionWorkspacePath });
     const taskSwitch = screen.getByRole("switch", { name: "暂停每日摘要", checked: true });
     expect(screen.queryByRole("button", { name: "立即运行" })).not.toBeInTheDocument();
     const trigger = screen.getByRole("button", { name: "更多操作：每日摘要" });
     fireEvent.click(trigger);
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["立即运行", "编辑", "打开文件夹", "运行历史", "删除"]);
+    const menuItems = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(menuItems.filter((label) => label !== "在应用中打开")).toEqual(["立即运行", "编辑", "运行历史", "删除"]);
+    expect(screen.getByRole("menuitem", { name: "在应用中打开" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "重命名" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "立即运行" }));
     expect(onRunNow).toHaveBeenCalledWith(task.id);
     fireEvent.click(taskSwitch);
     expect(onTasksChange.mock.calls[0][0]([task])[0]).toMatchObject({ id: task.id, enabled: false });
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹" }));
-    expect(onOpenTaskFolder).toHaveBeenCalledWith(task);
+    expect(getSessionWorkspacePath).toHaveBeenCalledWith(task);
   });
 
   it("enables paused tasks directly and prevents running a disabled or busy task", () => {
@@ -79,6 +79,27 @@ describe("ScheduledTasksView action menu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     expect(requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({ title: "删除定时任务" }));
     await vi.waitFor(() => expect(onDeleteTaskRecords).toHaveBeenCalledWith(task.id));
+  });
+
+  it("offers history and confirms a rerun when the previous result is unknown", async () => {
+    const onRetry = vi.fn();
+    const delivery = {
+      version: 1 as const, taskId: task.id, claimId: "unknown-run", claimedAt: 1,
+      scheduledAt: 1, slotKey: "2026-12-12T09:00", status: "unknown" as const,
+      message: "上次运行结果待确认", sessionId: "run-session",
+    };
+    renderScheduledTasks({ tasks: [task], deliveries: { [task.id]: delivery }, onRetry });
+    expect(screen.getByText("结果待确认")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "查看记录" })).toBeInTheDocument();
+    vi.mocked(requestConfirmation).mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "重新运行" }));
+    await vi.waitFor(() => expect(requestConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      title: "重新运行任务", summary: expect.stringContaining("可能重复执行"),
+    })));
+    expect(onRetry).not.toHaveBeenCalled();
+    vi.mocked(requestConfirmation).mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: "重新运行" }));
+    await vi.waitFor(() => expect(onRetry).toHaveBeenCalledExactlyOnceWith(task.id));
   });
 
   it("opens the task editor when requested from the chat sidebar", () => {

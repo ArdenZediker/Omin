@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { X, Check } from "lucide-react";
-import { ExpertIcon, SkillIcon } from "./icons/OmniIcons";
+import { SkillIcon } from "./icons/OmniIcons";
 import { pluginRegistry } from "../plugins/registry";
 import { expertDraftRegistry } from "../plugins/expertDrafts";
 import { canonicalizeExpertManifest, legacyExpertProfile, compileExpertTemplatePrompt } from "../plugins/expertProfiles";
@@ -219,31 +219,24 @@ export default function CreateExpertDialog({
         <div className="omni-dialog__header">
           <div>
             <h2 id="create-expert-title">{isEditing ? "编辑专家" : "创建专家草稿"}</h2>
-            <p className="omni-dialog__subtitle">
-              {isEditingInstalledExpert
-                ? "保存后生成该专家的更新草稿；重新发布前，当前已发布版本保持不变。"
-                : isEditing
-                  ? "保存后更新待发布草稿；发布并安装后才可用于对话和 Agent 委派。"
-                  : "按 Omni 专家定义完善档案，保存后进入草稿；发布并安装后才可用于对话和 Agent 委派。"}
-            </p>
           </div>
           <button type="button" className="omni-dialog__close" onClick={onClose} aria-label="关闭"><X size={18} strokeWidth={1.8} /></button>
         </div>
 
         <div className="omni-dialog__body">
-          <div className="omni-dialog__section-heading"><strong>基本信息</strong><span>用于目录展示和专家匹配</span></div>
+          <div className="omni-dialog__section-heading"><strong>基本信息</strong></div>
           <label className="omni-dialog__field"><span className="omni-dialog__label">专家名称</span><input data-dialog-initial-focus value={name} onChange={(event) => setName(event.target.value)} placeholder="如：周报分析顾问" maxLength={40} /></label>
           <label className="omni-dialog__field"><span className="omni-dialog__label">专家描述</span><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="说明专家解决什么问题、适用于什么场景" maxLength={160} /></label>
           <label className="omni-dialog__field"><span className="omni-dialog__label">分类</span><select value={category} onChange={(event) => setCategory(event.target.value)}>{EXPERT_CATEGORIES.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
           <label className="omni-dialog__field"><span className="omni-dialog__label">标签</span><input value={tagsText} onChange={(event) => setTagsText(event.target.value)} placeholder="用顿号或逗号分隔，例如：复盘、改进、团队协作" /></label>
 
-          <div className="omni-dialog__section-heading"><strong>专家定义</strong><span>这四项会原样进入 Omni 专家档案</span></div>
+          <div className="omni-dialog__section-heading"><strong>专家定义</strong></div>
           {field("角色定位", role, setRole, "这个专家是谁，擅长解决什么类型的问题？", 4)}
           {field("工作方法", methodology, setMethodology, "描述专家如何分析、判断和推进任务。", 5)}
           {field("行为边界", boundaries, setBoundaries, "说明不能臆造什么、遇到信息不足如何处理。", 4)}
           {field("交付物", deliverables, setDeliverables, "说明最终应该输出什么结果。", 3)}
 
-          <div className="omni-dialog__section-heading"><strong>使用示例</strong><span>至少提供两个真实提问，帮助用户直接召唤专家</span></div>
+          <div className="omni-dialog__section-heading"><strong>使用示例（至少两个）</strong></div>
           {examples.map((example, index) => (
             <div className="omni-dialog__example-fields" key={index}>
               <input value={example.title} onChange={(event) => setExamples((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, title: event.target.value } : item))} placeholder={`示例${index + 1}标题`} />
@@ -251,14 +244,13 @@ export default function CreateExpertDialog({
             </div>
           ))}
 
-          <div className="omni-dialog__section-heading"><strong>绑定技能</strong><span>只绑定当前可调用且与专家职责相关的技能；工具和已信任 MCP 由运行环境提供</span></div>
+          <div className="omni-dialog__section-heading"><strong>绑定技能</strong></div>
           <PluginChips icon={<SkillIcon size={16} strokeWidth={1.8} />} title="技能" hint="可多选" options={skillOptions} selected={selectedSkillIds} setSelected={setSelectedSkillIds} />
 
-          <p className="omni-dialog__hint"><ExpertIcon size={12} strokeWidth={1.8} /> 保存后会生成统一的 Omni ExpertProfile，并由系统编译运行时角色提示词。</p>
         </div>
         <div className="omni-dialog__footer">
           <button type="button" className="omni-dialog__button omni-dialog__button--secondary" onClick={onClose}>取消</button>
-          <button type="button" className="omni-dialog__button omni-dialog__button--primary" onClick={handleConfirm} disabled={!canSubmit}>{isEditing ? "保存修改" : "保存草稿"}</button>
+          <button type="button" className="omni-dialog__button omni-dialog__button--primary" onClick={handleConfirm} disabled={!canSubmit} title={isEditingInstalledExpert ? "保存为更新草稿，发布后生效" : "发布并安装后可用"}>{isEditing ? "保存修改" : "保存草稿"}</button>
         </div>
       </div>
     </>

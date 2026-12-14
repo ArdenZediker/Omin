@@ -130,7 +130,7 @@ export default function NotificationCenter({ issues, onRetryReminder, onOpenTask
       </div>
       {actionMessage && <p className="notification-center__feedback" role="status">{actionMessage}</p>}
       <div className="notification-center__list">
-        {visible.length === 0 ? <div className="notification-center__empty"><Bell size={26} strokeWidth={1.5} /><strong>{filter === "active" ? "暂无待处理事项" : "暂无通知"}</strong><p>保存状态和提醒异常会显示在这里</p></div> : visible.map(({ item, canRetry, canOpenTask, canOpenWorkspace, pending }) => {
+        {visible.length === 0 ? <div className="notification-center__empty"><Bell size={26} strokeWidth={1.5} /><strong>{filter === "active" ? "暂无待处理事项" : "暂无通知"}</strong></div> : visible.map(({ item, canRetry, canOpenTask, canOpenWorkspace, pending }) => {
           return <article key={item.id} className={`notification-center__item notification-center__item--${item.status}`}>
             <div className="notification-center__item-heading">
               {item.status === "resolved" ? <Check size={16} className="notification-center__state-icon" /> : item.status === "acknowledged" ? <Eye size={16} className="notification-center__state-icon" /> : item.status === "previous" ? <Clock3 size={16} className="notification-center__state-icon" /> : <CircleAlert size={16} className="notification-center__state-icon" />}

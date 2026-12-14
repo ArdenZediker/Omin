@@ -12,11 +12,7 @@ import {
   type ThemeSettings,
   type ThemeVariant,
 } from "../../app/settings";
-import {
-  HAS_OS_FILE_SANDBOX,
-  IS_MACOS_PLATFORM,
-  IS_WINDOWS_PLATFORM,
-} from "../../app/platform";
+import { HAS_OS_FILE_SANDBOX, IS_WINDOWS_PLATFORM } from "../../app/platform";
 import { modelRegistry } from "../../adapters/registry";
 import { requestConfirmation } from "../../chat/confirmationGate";
 import OmniSelect from "../ui/OmniSelect";
@@ -407,7 +403,6 @@ export default function BasicSettingsSection({
         <div className="omni-settings-group__heading">
           <div>
             <h3 id="basic-theme-heading" className="omni-settings-title">主题与外观</h3>
-            <p className="omni-settings-muted">主题会同步影响主窗口、设置界面、悬浮窗和悬浮球。</p>
           </div>
         </div>
 
@@ -422,7 +417,6 @@ export default function BasicSettingsSection({
             <div className="omni-theme-config__row omni-theme-config__row--switch">
               <div className="omni-theme-config__switch-copy">
                 <span className="omni-theme-config__label">分别设置浅色和深色模式</span>
-                <span className="omni-theme-config__hint">分别选择各自的主题、颜色和字体</span>
               </div>
               <OmniSwitch
                 checked={themeSettings.separateVariants}
@@ -463,7 +457,6 @@ export default function BasicSettingsSection({
         <div className="omni-settings-group__heading"><h3 id="basic-window-heading" className="omni-settings-title">悬浮与窗口</h3></div>
         <Actions label="开机自启">
           <OmniSwitch checked={basicSettings.autoLaunch} onChange={(checked) => onUpdateBasicSettings({ autoLaunch: checked })} ariaLabel="开机自启" />
-          <span className="omni-settings-muted text-xs">已保存开关，接入系统自启插件后生效。</span>
         </Actions>
         <Field label="最小化方式">
           <OmniSelect
@@ -489,11 +482,9 @@ export default function BasicSettingsSection({
         </Field>
         <Actions label="悬浮球">
           <OmniSwitch checked={basicSettings.showCompactBall} onChange={(checked) => onUpdateBasicSettings({ showCompactBall: checked })} ariaLabel="显示悬浮球" />
-          <span className="omni-settings-muted text-xs">控制主窗口隐藏后是否显示悬浮球。</span>
         </Actions>
         <Actions label="鼠标随航">
           <OmniSwitch checked={basicSettings.followCursorScreen} onChange={(checked) => onUpdateBasicSettings({ followCursorScreen: checked })} ariaLabel="鼠标随航" />
-          <span className="omni-settings-muted text-xs">鼠标跨屏时悬浮球会切换到所在屏幕，并尽量保留原来的相对位置。</span>
         </Actions>
       </section>
 
@@ -522,9 +513,6 @@ export default function BasicSettingsSection({
               <span className="omni-settings-muted text-xs">宽 × 高</span>
             </div>
           </Field>
-          <p className="omni-settings-muted pl-[136px] text-xs">
-            影响聊天/知识库主界面的默认窗口大小，不影响设置窗口、悬浮球和桌宠窗口。
-          </p>
         </div>
       </section>
 
@@ -540,7 +528,6 @@ export default function BasicSettingsSection({
               { value: "steer", label: "插话发送" },
             ]}
           />
-          <p className="omni-settings-muted text-xs">Ctrl/Cmd+Enter 执行另一种发送方式。</p>
         </Field>
         <Field label="打开主界面">
           <button
@@ -584,10 +571,6 @@ export default function BasicSettingsSection({
             )}
           </button>
         </Field>
-        <p className="omni-settings-muted pl-[136px] text-xs">
-          「打开主界面」是系统级全局快捷键，应用未聚焦时同样可用；若组合键已被其它程序占用，会自动回落到「仅窗口聚焦时生效」并在下方提示。
-          点击快捷键框后直接按键设置，Backspace / Delete / Esc 清空。
-        </p>
         {openMainShortcutNotice ? (
           <p
             className={`pl-[136px] text-xs ${
@@ -597,6 +580,24 @@ export default function BasicSettingsSection({
             {openMainShortcutNotice.text}
           </p>
         ) : null}
+      </section>
+
+      <section className="omni-settings-group" aria-labelledby="basic-conversation-heading">
+        <div className="omni-settings-group__heading"><h3 id="basic-conversation-heading" className="omni-settings-title">对话与上下文</h3></div>
+        <Actions label="历史会话检索">
+          <OmniSwitch
+            checked={basicSettings.autoSearchSessionHistory}
+            onChange={(checked) => onUpdateBasicSettings({ autoSearchSessionHistory: checked })}
+            ariaLabel="允许自动搜索当前工作空间的历史会话"
+          />
+        </Actions>
+        <Actions label="长期偏好自动补充">
+          <OmniSwitch
+            checked={basicSettings.autoUpdatePersonaProfile}
+            onChange={(checked) => onUpdateBasicSettings({ autoUpdatePersonaProfile: checked })}
+            ariaLabel="允许高置信度日常对话自动补充本地长期偏好"
+          />
+        </Actions>
       </section>
 
       <section className="omni-settings-group" aria-labelledby="basic-command-heading">
@@ -705,9 +706,6 @@ export default function BasicSettingsSection({
                   ? `当前生效：${shellStatus.value.name}（${shellStatus.value.source === "auto" ? "自动检测" : "自定义"}） · ${shellStatus.value.path} · 参数 ${shellStatus.value.launchArgs}${shellStatus.value.persistentSession ? " · 支持持久会话" : " · 使用单次命令执行"}`
                   : shellStatus.value?.message || "尚未配置可用的 Shell。"}
           </p>
-          <p className="omni-settings-muted">
-            「运行 Shell 命令」工具使用此设置。自动检测不会更改权限；自定义模式仅选择解释器，命令拦截、沙箱和写入确认仍按原策略执行。
-          </p>
         </div>
         {shellProbe && !shellProbe.probing && (
           <p
@@ -747,23 +745,12 @@ export default function BasicSettingsSection({
                 },
               ]}
             />
-            <p className="omni-settings-muted text-xs">选择新会话的默认权限模式；已打开的会话可在输入框旁单独调整。</p>
-            <p className="omni-settings-muted text-xs">
-              {IS_WINDOWS
-                ? "只读和工作区写入使用 Windows WRITE_RESTRICTED Token、能力 SID、目录 ACL 与 Low Integrity。受限模式会关闭持久 PTY，改为一次性执行；沙箱不可用时拒绝执行。"
-                : HAS_OS_FILE_SANDBOX && IS_MACOS_PLATFORM
-                  ? "只读和工作区写入使用 macOS Seatbelt（/usr/bin/sandbox-exec）统一禁止文件写入，仅工作区、/tmp 与用户临时目录可写。沙箱不可用时会拒绝执行，不会静默降级。"
-                  : "当前平台没有已实现的系统级文件沙箱，只提供“完全访问”；受限模式不会静默退化为普通执行。"}
-            </p>
           </div>
         </div>
       </section>
 
       <section className="omni-settings-group" aria-labelledby="basic-subagent-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-subagent-heading" className="omni-settings-title">子 Agent 模型</h3></div>
-        <p className="omni-settings-muted text-xs">
-          通过 agent 工具派出的子 Agent 可走「能力强 / 轻量」两档模型。未设置时回落到本轮主运行模型；轻量档未设置再回落能力强档。通用只读调研默认走轻量档，专家委派默认走能力强档，也可用 tier 参数显式覆盖。
-        </p>
         <Field label="能力强模型">
           <OmniSelect
             value={basicSettings.subAgentModel}

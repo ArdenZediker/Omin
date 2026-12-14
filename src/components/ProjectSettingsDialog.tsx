@@ -124,7 +124,7 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
       <div className="omni-dialog-backdrop" onClick={onClose} />
       <div
         ref={dialogRef}
-        className="omni-dialog omni-dialog--create-project"
+        className="omni-dialog omni-dialog--create-project omni-dialog--project-settings"
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-settings-title"
@@ -161,7 +161,7 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
                   「另存为预设」是**存**（把这份指令沉淀成一条预设）。
                   外层不能是 `<label>`：label 只关联第一个可标签元素，
                   包住按钮/选择器后点「指令」就去触发它们而不聚焦 textarea 了。 */}
-              <div className="omni-dialog__label-actions">
+              <div className="omni-dialog__label-actions" title="套用预设会覆盖已编辑的指令">
                 <OmniSelect
                   className="omni-select--preset"
                   ariaLabel="选择专家预设"
@@ -193,7 +193,7 @@ export default function ProjectSettingsDialog({ open, project, onClose, onUpdate
               placeholder="项目背景信息与规范：项目目标、团队习惯、风格偏好、输出约束等"
               rows={5}
             />
-            <p className="omni-dialog__hint">套用预设会覆盖「指令」中已编辑的内容</p>
+            <p className="omni-dialog__hint">套用预设会覆盖已编辑的指令</p>
             {notice && <p className="omni-dialog__hint">{notice}</p>}
           </div>
 

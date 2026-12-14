@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Loader2, Square, Terminal } from "lucide-react";
+import { SHELL_JOBS_CHANGED_EVENT } from "../chat/artifacts";
 
 export type ShellJobSummary = {
   jobId: string;
@@ -111,6 +112,18 @@ export default function ShellJobsPanel({ sessionId }: {
     setOutput(null);
     setError(null);
     void loadJobs();
+  }, [sessionId, loadJobs]);
+
+  useEffect(() => {
+    const onJobsChanged = (event: Event) => {
+      const changedSessionId = (event as CustomEvent<{
+        sessionId?: string;
+      }>).detail?.sessionId;
+      if (changedSessionId && changedSessionId !== sessionId) return;
+      void loadJobs({ quiet: true });
+    };
+    window.addEventListener(SHELL_JOBS_CHANGED_EVENT, onJobsChanged);
+    return () => window.removeEventListener(SHELL_JOBS_CHANGED_EVENT, onJobsChanged);
   }, [sessionId, loadJobs]);
 
   // Running session jobs refresh the list once per second. Finished jobs do not

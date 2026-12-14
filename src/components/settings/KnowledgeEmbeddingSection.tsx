@@ -157,9 +157,6 @@ export default function KnowledgeEmbeddingSection({ config, onChangeConfig, prov
         <div className="min-w-0">
           <h3 className="omni-knowledge-model-heading text-sm font-semibold">向量模型</h3>
         </div>
-        <span className="omni-knowledge-status-badge" data-state={normalizedConfig.enabled ? "enabled" : "disabled"}>
-          {normalizedConfig.enabled ? "已启用" : "已关闭"}
-        </span>
       </div>
 
       <label className="omni-knowledge-model-toggle flex items-center gap-2 text-sm">
@@ -171,7 +168,6 @@ export default function KnowledgeEmbeddingSection({ config, onChangeConfig, prov
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="omni-knowledge-model-list__title">模型列表</div>
-            <div className="omni-knowledge-model-list__hint">只展示列表，新增和编辑都通过弹窗完成。</div>
           </div>
           <button
             type="button"

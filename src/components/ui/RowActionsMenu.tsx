@@ -12,9 +12,10 @@ export type RowAction = {
   danger?: boolean;
 };
 
-export default function RowActionsMenu({ label, groups }: {
+export default function RowActionsMenu({ label, groups, footer }: {
   label: string;
   groups: RowAction[][];
+  footer?: ReactNode;
 }) {
   const menuId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -42,10 +43,14 @@ export default function RowActionsMenu({ label, groups }: {
     });
     const items = menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
     (focusLastRef.current ? items[items.length - 1] : items[0])?.focus();
+    const isNestedMenuTarget = (target: EventTarget | null) =>
+      target instanceof Element && target.closest('[data-omni-nested-menu="true"]') !== null;
     const onPointerDown = (event: PointerEvent) => {
+      if (isNestedMenuTarget(event.target)) return;
       if (!menu.contains(event.target as Node) && !trigger.contains(event.target as Node)) close();
     };
     const onScroll = (event: Event) => {
+      if (isNestedMenuTarget(event.target)) return;
       if (!menu.contains(event.target as Node)) close();
     };
     const onResize = () => close();
@@ -131,6 +136,11 @@ export default function RowActionsMenu({ label, groups }: {
               ))}
             </div>
           ))}
+          {footer && (
+            <div className="row-actions-menu__footer">
+              {footer}
+            </div>
+          )}
         </div>, document.body,
       )}
     </span>

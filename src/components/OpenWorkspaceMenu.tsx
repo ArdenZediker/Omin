@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import {
   getWorkspaceOpenAppIcon,
+  openPath,
   listWorkspaceOpenApps,
   openWorkspaceWith,
   type WorkspaceOpenApp,
@@ -49,6 +50,19 @@ function getRememberedChoice(id: string): WorkspaceOpenApp | null {
 type AppIconProps = {
   className?: string;
 };
+
+export function WorkspaceAppIcon({ appId, className = "open-workspace-menu__app-icon" }: {
+  appId: string;
+  className?: string;
+}) {
+  if (appId === "explorer") return <ExplorerIcon className={className} />;
+  if (appId === "vscode" || appId === "vscodeinsiders") {
+    return <VsCodeIcon className={className} />;
+  }
+  if (appId === "intellij") return <IntellijIcon className={className} />;
+  if (appId === "pycharm") return <PyCharmIcon className={className} />;
+  return <AppWindow className={className} size={18} strokeWidth={1.8} />;
+}
 
 function ExplorerIcon({ className }: AppIconProps) {
   return (
@@ -238,21 +252,7 @@ function PyCharmIcon({ className }: AppIconProps) {
   );
 }
 
-function EditorIcon({
-  appId,
-  className = "open-workspace-menu__app-icon",
-}: {
-  appId: string;
-  className?: string;
-}) {
-  if (appId === "explorer") return <ExplorerIcon className={className} />;
-  if (appId === "vscode" || appId === "vscodeinsiders") {
-    return <VsCodeIcon className={className} />;
-  }
-  if (appId === "intellij") return <IntellijIcon className={className} />;
-  if (appId === "pycharm") return <PyCharmIcon className={className} />;
-  return <AppWindow className={className} size={18} strokeWidth={1.8} />;
-}
+const EditorIcon = WorkspaceAppIcon;
 
 export default function OpenWorkspaceMenu({
   workspacePath,
@@ -387,7 +387,11 @@ export default function OpenWorkspaceMenu({
       if (!workspacePath || isOpening) return;
       setIsOpening(true);
       try {
-        await openWorkspaceWith(workspacePath, app.id);
+        if (app.id === "explorer") {
+          await openPath(workspacePath);
+        } else {
+          await openWorkspaceWith(workspacePath, app.id);
+        }
         setChoice(app.id);
         try {
           localStorage.setItem(CHOICE_STORAGE_KEY, app.id);

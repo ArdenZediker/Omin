@@ -28,7 +28,6 @@ import { countIncompleteToolSteps, isResolvedAsSuccess } from "../chat/stepSettl
 import { ExecutionTimeline, formatToolArgs, formatToolResult } from "./ExecutionTimeline";
 import ArtifactCards from "./ArtifactCards";
 import AttachmentChip from "./AttachmentChip";
-import TurnUsagePanel from "./TurnUsagePanel";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { savePastedFileAttachment, compressImageBlob } from "./attachmentUtils";
 import { ExpertIcon } from "./icons/OmniIcons";
@@ -91,6 +90,21 @@ function splitKnownCommands(content: string, selectedCommand?: string) {
   }
   if (cursor < content.length) segments.push({ text: content.slice(cursor), command: false });
   return segments.length > 0 ? segments : [{ text: content, command: false }];
+}
+
+function formatMessageClock(time: number, now: number = Date.now()) {
+  const date = new Date(time);
+  const reference = new Date(now);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const sameDay = date.getFullYear() === reference.getFullYear()
+    && date.getMonth() === reference.getMonth()
+    && date.getDate() === reference.getDate();
+  if (sameDay) return clock;
+  const dateLabel = date.getFullYear() === reference.getFullYear()
+    ? `${date.getMonth() + 1}/${date.getDate()}`
+    : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+  return `${dateLabel} ${clock}`;
 }
 
 interface ChatMessageProps {
@@ -188,7 +202,7 @@ function ChatMessage({
       arguments: string;
       result: string;
       isError?: boolean;
-      recovery?: "unknown-outcome" | "not-dispatched";
+      recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
       path?: string;
       fileDiff?: FileDiff;
     }> = (
@@ -746,7 +760,11 @@ function ChatMessage({
               </MessageActionButton>
             </>
           )}
-          {!isUser && message.turnUsage && <TurnUsagePanel usage={message.turnUsage} />}
+          {!isUser && (
+            <span className="message-turn-time" title="对话完成时间">
+              {formatMessageClock(Date.now())}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -788,20 +806,6 @@ function CompactionTraceList({ traces }: { traces?: CompactionTrace[] }) {
   );
 }
 
-function ThinkingIndicator() {
-  return (
-    <div className="message-thinking" role="status" aria-live="polite">
-      <span className="message-thinking__spinner" aria-hidden="true" />
-      <span>正在思考</span>
-      <span className="message-thinking__dots" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </span>
-    </div>
-  );
-}
-
 function RunningProgress() {
   const [startedAt] = useState(() => Date.now());
   const [now, setNow] = useState(startedAt);
@@ -816,7 +820,7 @@ function RunningProgress() {
       <span className="sr-only" role="status" aria-live="polite">回答仍在处理中</span>
       <div className="message-running-progress" aria-hidden="true">
         <LoaderCircle className="message-running-progress__spinner" size={14} />
-        <span>仍在处理中 · 用时 {formatProcessDuration(Math.max(1_000, now - startedAt))}</span>
+        <span>本轮进行中 · 用时 {formatProcessDuration(Math.max(1_000, now - startedAt))}</span>
         <span className="message-running-progress__dots">···</span>
       </div>
     </>
@@ -922,8 +926,20 @@ function ProcessBlock({
     || interrupted
   );
   const durationText = formatProcessDuration(turnDurationMs);
+  const lastStep = useSteps ? (steps as ChatStep[])[(steps as ChatStep[]).length - 1] : undefined;
+  const runningStage = isThinking
+    ? "正在分析请求"
+    : lastStep?.type === "model_retry"
+      ? "模型重试中"
+    : lastStep?.type === "tool_call" && lastStep.status === "running"
+      ? `${getToolActionMeta(lastStep.name).verb}中`
+      : lastStep?.type === "action" && lastStep.status === "running"
+        ? `${lastStep.label}中`
+        : hasReasoning || isStreaming
+          ? "正在思考"
+          : "执行中";
   const summaryText = isStreaming
-    ? "执行中"
+    ? runningStage
     : hasUnknownOutcome
       ? "工具结果待核对"
       : hasNotDispatched
@@ -974,24 +990,18 @@ function ProcessBlock({
           className={`message-process__chevron ${expanded ? "message-process__chevron--open" : ""}`}
         />
       </button>
-      {expanded && (
+      {expanded && !isThinking && (
         <div className="message-process__body">
-          {isThinking ? (
-            <div className="message-process__thinking">
-              <ThinkingIndicator />
-            </div>
-          ) : (
-            <ExecutionTimeline
-              steps={displaySteps}
-              legacyReasoning={!useSteps ? reasoning : undefined}
-              legacyTools={!useSteps ? toolCallResults : undefined}
-              isStreaming={isStreaming}
-              onOpenFileLocation={onOpenFileLocation}
-              onJumpToMessageAnchor={onJumpToMessageAnchor}
-              onOpenBackgroundSession={onOpenBackgroundSession}
-              getProjectLabel={getProjectLabel}
-            />
-          )}
+          <ExecutionTimeline
+            steps={displaySteps}
+            legacyReasoning={!useSteps ? reasoning : undefined}
+            legacyTools={!useSteps ? toolCallResults : undefined}
+            isStreaming={isStreaming}
+            onOpenFileLocation={onOpenFileLocation}
+            onJumpToMessageAnchor={onJumpToMessageAnchor}
+            onOpenBackgroundSession={onOpenBackgroundSession}
+            getProjectLabel={getProjectLabel}
+          />
         </div>
       )}
     </div>

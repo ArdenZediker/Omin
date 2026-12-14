@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { BrainCircuit, FileCode2, IdCard, MessageSquareQuote, Sparkles, UserRound } from "lucide-react";
 import OmniSelect from "../ui/OmniSelect";
 import type { PersonaConfig, PersonaStyle } from "../../chat/types";
 import {
@@ -26,30 +27,40 @@ const AGENTS_MD_LIMIT = 4000;
 const MEMORY_CARDS: Array<{
   key: PersonaFieldKey;
   title: string;
+  hint: string;
+  icon: typeof UserRound;
   placeholder: string;
   emptyText: string;
 }> = [
   {
     key: "userName",
     title: "Omni 对你的称呼",
+    hint: "让回复更自然地称呼你",
+    icon: UserRound,
     placeholder: "例如：小明、老板、主人",
     emptyText: "暂无内容，点击编辑添加",
   },
   {
     key: "assistantName",
     title: "Omni 的名字",
+    hint: "给助手一个固定身份",
+    icon: Sparkles,
     placeholder: "给 Omni 起一个专属名字，例如：小欧",
     emptyText: "暂无内容，点击编辑添加",
   },
   {
     key: "personaDescription",
     title: "Omni 的人设 / 人格描述",
+    hint: "定义语气、边界和协作方式",
+    icon: MessageSquareQuote,
     placeholder: "例如：你是一位冷静高效的编程搭档，说话直接、注重可执行性。",
     emptyText: "暂无内容，点击编辑添加",
   },
   {
     key: "longTermMemory",
     title: "Omni 的长期记忆记录",
+    hint: "记录偏好、习惯和长期背景",
+    icon: BrainCircuit,
     placeholder: "例如：用户是前端开发者，偏好 React + TypeScript；讨厌冗长解释。",
     emptyText: "暂无内容，点击编辑添加",
   },
@@ -64,6 +75,24 @@ function usePersonaConfig() {
       setConfig(loaded);
       setIsLoaded(true);
     });
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) => {
+      return listen("omni-persona-changed", () => {
+        if (disposed) return;
+        void loadPersonaConfig().then((loaded) => setConfig(loaded));
+      });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   const persistField = useCallback(async (key: PersonaFieldKey, value: string) => {
@@ -168,12 +197,13 @@ export default function PersonalizationSettingsSection() {
   }
 
   return (
-    <section className="space-y-5">
-      <div className="omni-settings-card space-y-5 rounded-xl border p-5">
-        <div className="flex items-start justify-between gap-4">
+    <section className="omni-personalization space-y-5">
+      <div className="omni-settings-card omni-persona-section rounded-xl border p-5">
+        <div className="omni-persona-section__head">
+          <div className="omni-persona-section__icon"><Sparkles size={16} strokeWidth={1.8} /></div>
           <div className="min-w-0 flex-1">
             <h3 className="omni-settings-title text-sm font-medium">基本风格和语调</h3>
-            <p className="omni-settings-muted mt-1 text-xs">设置 Omni 回复你的风格和语调。这不会影响 Omni 的功能。</p>
+            <p className="omni-persona-section__intro">决定 Omni 的默认表达方式，可随时调整。</p>
           </div>
           <OmniSelect
             value={config.style}
@@ -184,56 +214,60 @@ export default function PersonalizationSettingsSection() {
             }))}
             onChange={handleStyleChange}
             ariaLabel="选择回复风格"
-            className="w-full max-w-[160px] shrink-0"
+            className="omni-persona-style-select w-full max-w-[160px] shrink-0"
           />
         </div>
       </div>
 
-      <div className="omni-settings-card space-y-4 rounded-xl border p-5">
-        <div>
+      <div className="omni-settings-card omni-persona-section rounded-xl border p-5">
+        <div className="omni-persona-section__head">
+          <div className="omni-persona-section__icon"><IdCard size={16} strokeWidth={1.8} /></div>
+          <div className="min-w-0 flex-1">
           <h3 className="omni-settings-title text-sm font-medium">本地长期记忆文件</h3>
-          <p className="omni-settings-muted mt-1 text-xs">
-            以下内容保存在数据目录的 persona 文件夹（多个 .md 文件），每次对话都会注入，你可直接编辑。
-          </p>
-          <p className="omni-settings-muted mt-1 text-xs">
-            Omni 不会在后台静默改写它们：只有当你在对话里明确说出「以后都…」这类长期要求时，它才会主动提议写入，并在写入前弹窗征求你同意。
-          </p>
+          <p className="omni-persona-section__intro">这些内容保存在本地，用于持续保持上下文一致。</p>
+          </div>
         </div>
 
-        <div className="space-y-3">
+        <div className="omni-persona-memory-list space-y-2">
           {MEMORY_CARDS.map((card) => {
             const value = String(config[card.key] ?? "");
             const preview = truncatePreview(value);
+            const Icon = card.icon;
             return (
               <div
                 key={card.key}
-                className="omni-persona-memory-card group rounded-lg border p-3.5 transition-colors"
+                className="omni-persona-memory-card group flex items-center gap-3 rounded-lg border p-3 transition-colors"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h4 className="omni-settings-title text-sm font-medium">{card.title}</h4>
-                    <p className="omni-settings-muted mt-1 text-xs">
-                      {preview ?? card.emptyText}
-                    </p>
+                <span className="omni-persona-memory-card__icon"><Icon size={15} strokeWidth={1.7} /></span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h4 className="omni-settings-title text-[13px] font-medium">{card.title}</h4>
+                    {!value.trim() && <span className="omni-persona-memory-card__empty">待填写</span>}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => startEditing(card.key)}
-                    className="omni-knowledge-button omni-knowledge-button--secondary shrink-0 px-2.5 py-1 text-xs font-medium"
-                  >
-                    编辑
-                  </button>
+                  <p className="omni-settings-muted mt-0.5 truncate text-xs">
+                    {preview ?? card.hint}
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => startEditing(card.key)}
+                  className="omni-knowledge-button omni-knowledge-button--secondary shrink-0 px-2.5 py-1 text-xs font-medium"
+                >
+                  编辑
+                </button>
               </div>
             );
           })}
         </div>
       </div>
 
-      <div className="omni-settings-card space-y-5 rounded-xl border p-5">
-        <div className="omni-model-section-divider border-b pb-3">
-          <h3 className="omni-settings-title text-sm font-medium">自定义指令</h3>
-          <p className="omni-settings-muted mt-1 text-xs">告诉 Omni 你希望它始终遵循的规则和偏好，这会直接影响所有对话。</p>
+      <div className="omni-settings-card omni-persona-section rounded-xl border p-5">
+        <div className="omni-persona-section__head">
+          <div className="omni-persona-section__icon"><MessageSquareQuote size={16} strokeWidth={1.8} /></div>
+          <div className="min-w-0 flex-1">
+            <h3 className="omni-settings-title text-sm font-medium">自定义指令</h3>
+            <p className="omni-persona-section__intro">在每次对话开始前注入，适合简短、稳定的偏好。</p>
+          </div>
         </div>
 
         <div className="space-y-2">
@@ -245,19 +279,19 @@ export default function PersonalizationSettingsSection() {
             rows={6}
             className="omni-persona-textarea w-full resize-y rounded-lg px-3 py-2.5 text-sm"
           />
-          <div className="omni-settings-muted flex items-center justify-between text-xs">
-            <span>这些指令会应用于你的所有对话</span>
+          <div className="omni-settings-muted flex justify-end text-xs">
             <span>{customInstruction.length}/{CUSTOM_INSTRUCTION_LIMIT}</span>
           </div>
         </div>
       </div>
 
-      <div className="omni-settings-card space-y-5 rounded-xl border p-5">
-        <div className="omni-model-section-divider border-b pb-3">
-          <h3 className="omni-settings-title text-sm font-medium">AGENTS.md 指令文件</h3>
-          <p className="omni-settings-muted mt-1 text-xs">
-            仿 codex / deepseek-harness 的指令文件约定：一段自由格式的行为约定，人和 AI 都可直接编辑，会注入系统提示词。存在 AGENTS.override.md 时以它优先。
-          </p>
+      <div className="omni-settings-card omni-persona-section rounded-xl border p-5">
+        <div className="omni-persona-section__head">
+          <div className="omni-persona-section__icon"><FileCode2 size={16} strokeWidth={1.8} /></div>
+          <div className="min-w-0 flex-1">
+            <h3 className="omni-settings-title text-sm font-medium">AGENTS.md 指令文件</h3>
+            <p className="omni-persona-section__intro">用于描述项目级规则、角色和回答约束。</p>
+          </div>
         </div>
 
         <div className="space-y-2">
@@ -269,8 +303,7 @@ export default function PersonalizationSettingsSection() {
             rows={8}
             className="omni-persona-textarea w-full resize-y rounded-lg px-3 py-2.5 text-sm"
           />
-          <div className="omni-settings-muted flex items-center justify-between text-xs">
-            <span>自由格式，会写入 persona/AGENTS.md 并注入系统提示词</span>
+          <div className="omni-settings-muted flex justify-end text-xs">
             <span>{agentsMd.length}/{AGENTS_MD_LIMIT}</span>
           </div>
         </div>
@@ -288,7 +321,6 @@ export default function PersonalizationSettingsSection() {
               }}
             >
             <h3 className="omni-settings-title text-sm font-medium">{editingCard.title}</h3>
-            <p className="omni-settings-muted mt-1 text-xs">编辑后点击确认保存，内容会写入对应的 persona md 文件并注入系统提示词。</p>
             <textarea
               autoFocus
               value={draftValue}

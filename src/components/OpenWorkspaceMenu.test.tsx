@@ -4,16 +4,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
   getWorkspaceOpenAppIconMock,
   listWorkspaceOpenAppsMock,
+  openPathMock,
   openWorkspaceWithMock,
 } = vi.hoisted(() => ({
   getWorkspaceOpenAppIconMock: vi.fn(),
   listWorkspaceOpenAppsMock: vi.fn(),
+  openPathMock: vi.fn(),
   openWorkspaceWithMock: vi.fn(),
 }));
 
 vi.mock("../app/storageApi", () => ({
   getWorkspaceOpenAppIcon: getWorkspaceOpenAppIconMock,
   listWorkspaceOpenApps: listWorkspaceOpenAppsMock,
+  openPath: openPathMock,
   openWorkspaceWith: openWorkspaceWithMock,
 }));
 
@@ -33,6 +36,8 @@ describe("OpenWorkspaceMenu", () => {
     getWorkspaceOpenAppIconMock.mockResolvedValue(null);
     listWorkspaceOpenAppsMock.mockReset();
     listWorkspaceOpenAppsMock.mockResolvedValue(APPS);
+    openPathMock.mockReset();
+    openPathMock.mockResolvedValue(undefined);
     openWorkspaceWithMock.mockReset();
     openWorkspaceWithMock.mockResolvedValue(undefined);
   });
@@ -64,12 +69,8 @@ describe("OpenWorkspaceMenu", () => {
     expect(getWorkspaceOpenAppIconMock).not.toHaveBeenCalled();
     fireEvent.click(button);
 
-    await waitFor(() =>
-      expect(openWorkspaceWithMock).toHaveBeenCalledWith(
-        "D:/Code/omni",
-        "explorer",
-      ),
-    );
+    await waitFor(() => expect(openPathMock).toHaveBeenCalledWith("D:/Code/omni"));
+    expect(openWorkspaceWithMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "选择打开方式" }));
     await waitFor(() => expect(listWorkspaceOpenAppsMock).toHaveBeenCalledOnce());
   });

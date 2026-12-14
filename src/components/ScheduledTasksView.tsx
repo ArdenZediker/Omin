@@ -20,6 +20,7 @@ import { CapabilityIcon, KnowledgeBaseIcon } from "./icons/OmniIcons";
 import { pluginRegistry } from "../plugins/registry";
 import { loadKnowledgeLibrary } from "./knowledge/knowledgeApi";
 import RowActionsMenu from "./ui/RowActionsMenu";
+import OpenWorkspaceMenuItem from "./OpenWorkspaceMenuItem";
 
 type Props = {
   tasks: ScheduledTaskRecord[];
@@ -49,7 +50,7 @@ type Props = {
   /** 在后台创建空间项目，不改变当前聊天项目。 */
   onCreateProject?: (input: { title: string; workspacePath?: string }) => Promise<Pick<Project, "id" | "title"> | null>;
   getSessionProjectId?: (sessionId: string) => string | null;
-  onOpenTaskFolder?: (task: ScheduledTaskRecord) => Promise<void>;
+  getSessionWorkspacePath?: (task: ScheduledTaskRecord) => string;
   taskActionRequest?: { taskId: string; action: "edit" | "history" | "delete" } | null;
   onTaskActionHandled?: () => void;
 };
@@ -126,16 +127,16 @@ function formatTime(value?: number | null) {
 
 function taskStatus(task: ScheduledTaskRecord, delivery?: ScheduleDeliveryRecord, issue?: ScheduleIssue) {
   if (!task.enabled) return { label: "已暂停", tone: "muted" };
-  if (issue || delivery?.status === "failed" || delivery?.status === "unknown" || delivery?.status === "claimed") {
-    return { label: delivery?.status === "claimed" ? "结果待确认" : "投递异常", tone: "warning" };
-  }
+  if (delivery?.status === "claimed") return { label: "正在核对", tone: "warning" };
+  if (delivery?.status === "unknown") return { label: "结果待确认", tone: "warning" };
+  if (delivery?.status === "failed" || issue) return { label: "上次运行异常", tone: "warning" };
   return { label: "运行中", tone: "active" };
 }
 
 export default function ScheduledTasksView({
   tasks, deliveries, runningTaskIds, history, issues, onRetry, onRunNow, onDeleteTaskRecords, onTasksChange, currentModel, projects, onCreateProject, getSessionProjectId,
   onCreateChatSession, onJumpToChat, onBackToChat, onOpenKnowledge, onOpenMarketplace, onSettingsOpen, windowControls,
-  onOpenRunSession, onOpenTaskFolder, taskActionRequest, onTaskActionHandled,
+  onOpenRunSession, getSessionWorkspacePath, taskActionRequest, onTaskActionHandled,
 }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [section, setSection] = useState<Section>("tasks");
@@ -487,6 +488,23 @@ export default function ScheduledTasksView({
     }
   };
 
+  const retryTask = async (task: ScheduledTaskRecord, delivery: ScheduleDeliveryRecord) => {
+    if (delivery.status === "unknown") {
+      const approved = await requestConfirmation({
+        source: "ui:retry_scheduled_task",
+        title: "重新运行任务",
+        summary: "上次运行结果尚未确认，重新运行可能重复执行。建议先查看运行记录。",
+        riskLevel: "write",
+        details: [{ label: "任务", value: task.title }],
+        warning: "重新运行会创建一次新的执行，旧记录会保留。",
+        targets: [task.title],
+        confirmLabel: "重新运行",
+      });
+      if (!approved) return;
+    }
+    onRetry(task.id);
+  };
+
   useEffect(() => {
     if (!taskActionRequest || handledTaskActionRef.current === taskActionRequest) return;
     handledTaskActionRef.current = taskActionRequest;
@@ -508,13 +526,13 @@ export default function ScheduledTasksView({
           <div className="main-chat-nav__items">
             <button type="button" className="main-chat-nav__item no-drag" title="聊天" aria-label="聊天" onClick={onBackToChat}><MessageSquare size={18} strokeWidth={1.8} /></button>
             <button type="button" className="main-chat-nav__item no-drag" title="扩展中心" aria-label="扩展中心" onClick={onOpenMarketplace}><CapabilityIcon size={18} strokeWidth={1.8} /></button>
-            <button type="button" className="main-chat-nav__item main-chat-nav__item--active no-drag" title="定时任务" aria-label="定时任务" aria-current="page"><Clock3 size={18} strokeWidth={1.8} /></button>
+            <button type="button" className="main-chat-nav__item main-chat-nav__item--active no-drag" title="自动化任务" aria-label="自动化任务" aria-current="page"><Clock3 size={18} strokeWidth={1.8} /></button>
             <button type="button" className="main-chat-nav__item no-drag" title="知识库" aria-label="知识库" onClick={onOpenKnowledge}><KnowledgeBaseIcon size={18} strokeWidth={1.8} /></button>
           </div>
           <button type="button" className="main-chat-nav__item main-chat-nav__item--bottom no-drag" title="设置" aria-label="设置" onClick={onSettingsOpen}><Settings size={18} strokeWidth={1.8} /></button>
         </aside>
 
-        <aside className="scheduled-task-nav" aria-label="定时任务菜单">
+        <aside className="scheduled-task-nav" aria-label="自动化任务菜单">
           <div className="scheduled-task-nav__brand">
             <span className="scheduled-task-nav__brand-mark">
               <img src={omniIconSrc} alt="" />
@@ -524,10 +542,10 @@ export default function ScheduledTasksView({
               <span>桌面 AI 工作台</span>
             </span>
           </div>
-          <div className="scheduled-task-nav__header">定时任务</div>
+          <div className="scheduled-task-nav__header">自动化任务</div>
           <div className="scheduled-task-nav__list">
             <button type="button" className={`scheduled-task-nav__item${section === "tasks" ? " is-active" : ""}`} aria-current={section === "tasks" ? "page" : undefined} onClick={() => setSection("tasks")}>
-              <Clock3 size={16} strokeWidth={1.8} />定时任务
+              <Clock3 size={16} strokeWidth={1.8} />自动化任务
             </button>
             <button type="button" className={`scheduled-task-nav__item${section === "history" ? " is-active" : ""}`} aria-current={section === "history" ? "page" : undefined} onClick={() => { setHistoryTaskId(null); setSection("history"); }}>
               <History size={16} strokeWidth={1.8} />运行历史
@@ -538,8 +556,7 @@ export default function ScheduledTasksView({
         <main className="scheduled-task-main min-h-0 min-w-0 flex-1">
           <header className="omni-workbench-header scheduled-task-header drag-region">
             <div className="scheduled-task-header__copy">
-              <h1>{section === "tasks" ? "定时任务" : "运行历史"}</h1>
-              <p>{section === "tasks" ? "按计划提醒自己，并把内容送到合适的位置" : "查看每项任务最近一次执行结果"}</p>
+              <h1>{section === "tasks" ? "自动化任务" : "运行历史"}</h1>
             </div>
             <div className="scheduled-task-header__actions no-drag">
               {section === "tasks" && (
@@ -564,7 +581,7 @@ export default function ScheduledTasksView({
             </div>
           </header>
 
-          <section className="omni-workbench-content scheduled-task-page min-h-0 flex-1 overflow-y-auto" aria-label="定时任务列表">
+          <section className="omni-workbench-content scheduled-task-page min-h-0 flex-1 overflow-y-auto" aria-label="自动化任务列表">
             <div className="scheduled-task-toolbar">
               {section === "tasks" ? <div className="scheduled-task-filters" aria-label="任务状态">
                 {([
@@ -602,16 +619,21 @@ export default function ScheduledTasksView({
                                 ],
                                 [
                                   { id: "edit", label: "编辑", icon: <Pencil size={16} />, onSelect: () => openEdit(task) },
-                                  { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, disabled: !onOpenTaskFolder, onSelect: () => {
-                                    void onOpenTaskFolder?.(task).catch(() => setError("无法打开文件夹，请检查目录是否存在"));
-                                  } },
                                 ],
                                 [
                                   { id: "history", label: "运行历史", icon: <History size={16} />, onSelect: () => openTaskHistory(task.id) },
-                                  ...(delivery && delivery.status !== "delivered" && task.enabled ? [{ id: "retry", label: "重新提醒", icon: <Clock3 size={16} />, onSelect: () => onRetry(task.id) }] : []),
+                                  ...(delivery && (delivery.status === "failed" || delivery.status === "unknown") && task.enabled ? [{ id: "retry", label: "重新运行", icon: <Clock3 size={16} />, disabled: isRunning, onSelect: () => { void retryTask(task, delivery); } }] : []),
                                 ],
                                 [{ id: "delete", label: "删除", icon: <Trash2 size={16} />, danger: true, onSelect: () => { void confirmDelete(task); } }],
                               ]}
+                              footer={getSessionWorkspacePath ? (
+                                <div className="scheduled-task-menu__workspace-item">
+                                  <OpenWorkspaceMenuItem
+                                    workspacePath={getSessionWorkspacePath(task)}
+                                    onError={setError}
+                                  />
+                                </div>
+                              ) : undefined}
                             />
                           </div>
                           <button type="button" role="switch" aria-checked={task.enabled} aria-label={`${task.enabled ? "暂停" : "启用"}${task.title}`} className={`scheduled-task-switch${task.enabled ? " is-on" : ""}`} onClick={() => onTasksChange((current) => current.map((item) => item.id === task.id ? { ...item, enabled: !item.enabled, updatedAt: Date.now() } : item))}><span /></button>
@@ -622,6 +644,12 @@ export default function ScheduledTasksView({
                           <span className="scheduled-task-card-status">{status.label}</span>
                         </div>
                         {(issue || delivery?.message) && <p className="scheduled-task-issue">{issue?.message ?? delivery?.message}</p>}
+                        {!isRunning && delivery && (delivery.status === "unknown" || delivery.status === "failed") && (
+                          <div className="scheduled-task-meta">
+                            <button type="button" className="scheduled-task-recovery-action" onClick={() => openTaskHistory(task.id)}>查看记录</button>
+                            {task.enabled && <button type="button" className="scheduled-task-recovery-action" onClick={() => { void retryTask(task, delivery); }}>重新运行</button>}
+                          </div>
+                        )}
                       </div>
                     </article>
                   );
@@ -631,7 +659,6 @@ export default function ScheduledTasksView({
               <div className="scheduled-task-empty">
                 <div className="scheduled-task-empty-icon"><Clock3 size={22} strokeWidth={1.7} /></div>
                 <h2>{query ? "没有找到匹配的任务" : filter === "all" ? "安排一个定时提醒" : filter === "enabled" ? "当前没有运行中的任务" : "没有已暂停的任务"}</h2>
-                <p>{query ? "换个关键词试试。" : filter === "all" ? "选择提醒时间和投递位置，Omni 会在计划时间提醒你。" : "切换筛选或创建一个新任务。"}</p>
                 {!query && filter === "all" && <button type="button" className="scheduled-task-create" onClick={openTemplates}><Plus size={16} />从模板新建</button>}
               </div>
               )}
@@ -686,7 +713,6 @@ export default function ScheduledTasksView({
                   <div className="scheduled-task-empty">
                     <div className="scheduled-task-empty-icon"><History size={22} strokeWidth={1.7} /></div>
                     <h2>{query ? "没有找到匹配的记录" : "暂无运行记录"}</h2>
-                    <p>{query ? "换个关键词试试。" : "任务触发后，最近一次运行状态会显示在这里。"}</p>
                   </div>
                 )}
               </div>
@@ -698,7 +724,7 @@ export default function ScheduledTasksView({
       {templatePickerOpen && (
         <div className="omni-dialog-backdrop scheduled-task-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
           <section ref={dialogRef} className="omni-dialog scheduled-task-template-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-template-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape") closeEditor(); }}>
-            <header className="omni-dialog__header"><div><h2 id="scheduled-task-template-title">从模板添加</h2><p className="omni-dialog__subtitle">选择模板后确认计划，保存时自动开启定时会话</p></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
+            <header className="omni-dialog__header"><div><h2 id="scheduled-task-template-title">从模板添加</h2></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
             <div className="omni-dialog__body scheduled-task-template-grid">
               {TASK_TEMPLATES.map((template) => (
                 <button key={template.title} type="button" className="scheduled-task-template-card" onClick={() => applyTemplate(template)}>
@@ -715,7 +741,7 @@ export default function ScheduledTasksView({
       {creating && (
         <div className="omni-dialog-backdrop scheduled-task-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeEditor(); }}>
           <section ref={dialogRef} className="omni-dialog scheduled-task-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduled-task-dialog-title" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Escape" && resourcePickerOpen) { event.stopPropagation(); setResourcePickerOpen(false); } else if (event.key === "Escape") closeEditor(); }}>
-            <header className="omni-dialog__header"><div><h2 id="scheduled-task-dialog-title">{editing ? "编辑定时任务" : "新建定时任务"}</h2><p className="omni-dialog__subtitle">设置提醒内容、时间和接收位置</p></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
+            <header className="omni-dialog__header"><div><h2 id="scheduled-task-dialog-title">{editing ? "编辑定时任务" : "新建定时任务"}</h2></div><button type="button" className="omni-dialog__close" aria-label="关闭" onClick={closeEditor}><X size={18} /></button></header>
             <div className="omni-dialog__body scheduled-task-form">
               <label className="omni-dialog__field scheduled-task-field-inline"><span className="omni-dialog__label">任务名称</span><input data-dialog-initial-focus maxLength={80} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder="输入任务名称" /></label>
               <div className="scheduled-task-chatbox">
@@ -1110,7 +1136,6 @@ export default function ScheduledTasksView({
             <header className="omni-dialog__header">
               <div>
                 <h2 id="scheduled-task-space-title">新建空间</h2>
-                <p className="omni-dialog__subtitle">为定时任务创建独立上下文和工作目录</p>
               </div>
               <button type="button" className="omni-dialog__close" aria-label="关闭" disabled={spaceSaving} onClick={() => setSpaceDialogOpen(false)}><X size={18} /></button>
             </header>

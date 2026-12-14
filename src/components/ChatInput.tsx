@@ -1461,12 +1461,6 @@ export default function ChatInput({
             request={activeClarification}
           />
         </div>
-        <div className="chat-clarification__context">
-          <PermissionModeSelector scope={builtinScopeKey} />
-          <button type="button" className="chat-clarification__icon" title="停止生成" aria-label="停止生成" onClick={onStop}>
-            <Square size={13} fill="currentColor" aria-hidden="true" />
-          </button>
-        </div>
       </div>
     );
   }

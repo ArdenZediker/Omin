@@ -19,11 +19,6 @@ export default function KnowledgeAssetInspector({
       <div className="omni-knowledge-assets-view__header">
         <div>
           <div className="omni-knowledge-assets-view__title">图片资产</div>
-          <div className="omni-knowledge-assets-view__subtitle">
-            {assets.length > 0
-              ? `已提取 ${assets.length} 张图片，可在左侧切换查看。`
-              : "当前文档没有可浏览的嵌入图片。"}
-          </div>
         </div>
         {assets.length > 0 ? (
           <div className="omni-knowledge-assets-view__count">共 {assets.length} 张</div>
@@ -76,7 +71,6 @@ export default function KnowledgeAssetInspector({
                 <div className="omni-knowledge-assets-workspace__header">
                   <div>
                     <div className="omni-knowledge-assets-workspace__title">当前图片</div>
-                    <div className="omni-knowledge-assets-workspace__subtitle">先看预览，再看 OCR 和描述内容。</div>
                   </div>
                 </div>
 

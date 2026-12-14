@@ -341,7 +341,7 @@ describe("ChatMessage", () => {
     expect(screen.getByText("普通回答。")).toBeTruthy();
   });
 
-  it("在回答底部展示本轮精确用量，点击后显示模型与输入输出明细", async () => {
+  it("在回答底部展示完成时间，不再显示本轮用量胶囊", () => {
     render(
       <ChatMessage
         message={{
@@ -359,19 +359,12 @@ describe("ChatMessage", () => {
       />,
     );
 
-    const trigger = screen.getByRole("button", { name: "用量 51.1K tok" });
-    fireEvent.click(trigger);
-
-    const dialog = await screen.findByRole("dialog", { name: "本轮用量" });
-    expect(dialog).toHaveTextContent("51,100 tok");
-    expect(dialog).toHaveTextContent("gpt-4.1");
-    expect(dialog).toHaveTextContent("未缓存输入");
-    expect(dialog).toHaveTextContent("12,345 tok");
-    expect(dialog).toHaveTextContent("678 tok");
-    expect(dialog).not.toHaveTextContent("工具轮次");
+    expect(screen.queryByRole("button", { name: /^用量 / })).toBeNull();
+    expect(document.querySelector(".message-turn-time")).toBeTruthy();
+    expect(document.querySelector(".message-turn-time")?.textContent).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$|^\d{2}:\d{2}$/);
   });
 
-  it("展示估算用量并明确标注统计口径", async () => {
+  it("回答底部动作条不再展示估算用量入口", () => {
     render(
       <ChatMessage
         message={{
@@ -390,17 +383,12 @@ describe("ChatMessage", () => {
       />,
     );
 
-    const trigger = screen.getByRole("button", { name: "估算 51.1K tok" });
     const copyButton = screen.getByRole("button", { name: "复制" });
     const saveButton = screen.getByRole("button", { name: "存为 .md" });
-    expect(trigger.closest(".message-actions")).toHaveClass("message-actions--assistant");
-    expect(copyButton.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(saveButton.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    fireEvent.click(trigger);
-
-    const dialog = await screen.findByRole("dialog", { name: "本轮估算用量" });
-    expect(dialog).toHaveTextContent("≈ 51,100 tok");
-    expect(dialog).toHaveTextContent("模型未返回精确用量，此处为本地估算值");
+    expect(screen.queryByRole("button", { name: /^估算 / })).toBeNull();
+    expect(copyButton).toBeTruthy();
+    expect(saveButton).toBeTruthy();
+    expect(document.querySelector(".message-turn-time")).toBeTruthy();
   });
 
   it("没有 usage 或消息仍在流式输出时不展示用量入口", () => {
@@ -594,6 +582,59 @@ describe("ChatMessage", () => {
     expect(screen.getByText(label)).toBeTruthy();
     expect(container.querySelector(".exec-action__file, .exec-action--error")).toBeNull();
     expect(screen.queryByText(/查看所有变更/)).toBeNull();
+  });
+
+  it("内部收敛重复工具调用时按正常整理流程展示，不标记未派发或中断", () => {
+    const message: Message = {
+      role: "project",
+      content: "本轮搜索已停止，现有结果不足以可靠回答该问题。",
+      steps: [{
+        type: "action",
+        label: "已收敛",
+        title: "搜索调用已停止",
+        icon: "Search",
+        detail: "本轮 Web 搜索调用已达上限，已停止继续搜索。",
+      }],
+    };
+    const { container } = render(<ChatMessage message={message} index={6} />);
+
+    expect(screen.getByText("已完成")).toBeTruthy();
+    expect(container.querySelector(".message-process--stopped")).toBeNull();
+    expect(screen.queryByText("有工具未派发")).toBeNull();
+    fireEvent.click(container.querySelector(".message-process__toggle")!);
+    expect(screen.getByText("整理")).toBeTruthy();
+    expect(screen.getByText("已有信息")).toBeTruthy();
+    expect(screen.queryByText("搜索调用已停止")).toBeNull();
+    expect(screen.queryByText("本轮 Web 搜索调用已达上限，已停止继续搜索。")).toBeNull();
+    expect(screen.queryByText("未派发")).toBeNull();
+    expect(screen.queryByText("已中断")).toBeNull();
+  });
+
+  it("内部跳过凭据不显示工具行，也不把正常回复标为停止", () => {
+    const message: Message = {
+      role: "project",
+      content: "整理后的回答",
+      steps: [
+        { type: "reasoning", text: "根据已有信息整理回答。" },
+        ...["running", "interrupted"].map((status) => ({
+          type: "tool_call" as const,
+          id: status,
+          name: "web_search",
+          arguments: "{}",
+          result: "内部调用收敛",
+          isError: true,
+          recovery: "policy-stopped" as const,
+          status: status as "running" | "interrupted",
+        })),
+      ],
+    };
+    const { container } = render(<ChatMessage message={message} index={6} />);
+
+    expect(screen.getByText("已完成")).toBeTruthy();
+    fireEvent.click(container.querySelector(".message-process__toggle")!);
+    expect(screen.queryByText("Web Search")).toBeNull();
+    expect(screen.queryByText("已中断")).toBeNull();
+    expect(container.querySelector(".message-process--stopped, .exec-action--error")).toBeNull();
   });
 
   it("race 兜底：running 步骤带回成功 result（非流式）摘要显示「已完成」而非「已中断」", () => {

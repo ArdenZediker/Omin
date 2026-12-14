@@ -674,6 +674,11 @@
   border-radius: 26px;
 }
 
+.omni-dialog--create-project.omni-dialog--project-settings {
+  height: auto;
+  max-height: min(860px, calc(100vh - 40px));
+}
+
 .omni-dialog--create-project .omni-dialog__header {
   padding: 18px var(--create-project-inset) 0;
   border-bottom: 0;

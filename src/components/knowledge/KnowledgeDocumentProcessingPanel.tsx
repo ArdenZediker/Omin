@@ -19,7 +19,6 @@ export default function KnowledgeDocumentProcessingPanel({
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-semibold text-[var(--omni-app-text)]">处理状态</div>
-          <div className="mt-1 text-xs text-[var(--omni-app-muted)]">查看当前文档的处理进度与错误摘要</div>
         </div>
         <span className="shrink-0 rounded-none border border-[var(--omni-panel-border)] bg-[var(--omni-panel-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--omni-app-muted)]">
           {getProcessingStatusLabel(document.processingStatus)}

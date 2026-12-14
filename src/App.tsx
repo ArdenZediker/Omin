@@ -165,6 +165,7 @@ function MainApp() {
   useThemeSync(false);
   useWindowRoundedCorners(!isCompactWindow);
   const { openPrompt } = usePromptDialog();
+  const [view, setView] = useState<"chat" | "knowledge" | "scheduled-tasks">(getStoredMainView);
   const {
     activeProject,
     activeProjectId,
@@ -207,7 +208,7 @@ function MainApp() {
     updateChatSessionMessages,
     updateProjectMemory,
     updateProjectProfile,
-  } = useChatSessions({ persist: true, role: isCompactWindow ? "follower" : "owner" });
+  } = useChatSessions({ persist: true, role: isCompactWindow ? "follower" : "owner", isChatVisible: view === "chat" });
 
   const {
     characterMenuPosition,
@@ -247,7 +248,6 @@ function MainApp() {
   } = useCompactWindowState({ isCompactWindow });
 
   const [currentModel, setCurrentModel] = useState("");
-  const [view, setView] = useState<"chat" | "knowledge" | "scheduled-tasks">(getStoredMainView);
   const [openMarketplace, setOpenMarketplace] = useState(false);
   const [scheduledTaskActionRequest, setScheduledTaskActionRequest] = useState<{
     taskId: string;
@@ -464,7 +464,7 @@ function MainApp() {
     const binding = createExpertSessionBinding(manifest);
     if (!binding) return;
     setView("chat");
-    createSessionFromMessages([], activeProjectId, binding);
+    createSessionFromMessages([], activeProjectId, binding, { draft: true });
     setInputFocusKey((key) => key + 1);
   }, [activeProjectId, createSessionFromMessages]);
 
@@ -1180,7 +1180,7 @@ function MainApp() {
           onCancelPendingInput={handleRemovePendingAgentHostInput}
           onUpdateComposerQueue={handleUpdateComposerQueue}
           busyEnterBehavior={basicSettings.busyEnterBehavior}
-          supportsGenerationInput={import.meta.env.VITE_OMNI_AGENT_HOST !== "0"}
+          supportsGenerationInput
           onSetOpenChatMenu={setOpenChatMenu}
           onSettingsOpen={desktopActions.openSettings}
           onShareChat={handleShareChat}
@@ -1270,15 +1270,15 @@ function MainApp() {
               return createCustomProjectProfile({ title, workspacePath: fixedWorkspacePath }, { activate: false });
             }}
             getSessionProjectId={(sessionId) => getChatSessionById(sessionId)?.projectId ?? null}
-            onOpenTaskFolder={async (task) => {
+            getSessionWorkspacePath={(task) => {
               const session = task.sessionId ? getChatSessionById(task.sessionId) : null;
               const project = projects.find((item) => item.id === (task.projectId ?? session?.projectId));
-              await openPath(resolveSessionWorkspace({
+              return resolveSessionWorkspace({
                 sessionId: session?.id,
                 session,
                 sessionProject: project,
                 defaultWorkspacePath,
-              }));
+              });
             }}
             onBackToChat={() => setView("chat")}
             onOpenKnowledge={() => setView("knowledge")}

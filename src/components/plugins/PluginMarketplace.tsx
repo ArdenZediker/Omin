@@ -2317,9 +2317,6 @@ export default function PluginMarketplace({
                   </button>
                 )}
               </div>
-              <p className="plugin-marketplace__subtitle">
-                参考 SkillHub / DeepSeek Harness，发现可安装的插件与技能
-              </p>
             </>
           )}
 
@@ -2962,7 +2959,6 @@ export default function PluginMarketplace({
                           <div className="plugin-marketplace__empty plugin-marketplace__empty--my-experts">
                             <UsersRound size={40} strokeWidth={1.8} />
                             <p>暂无可用专家团</p>
-                            <span>将多个专家组合起来，设置成员分工和可复用的协作流程。</span>
                           </div>
                         ) : expertTeams.length > 0 ? (
                           <div className="plugin-marketplace__grid">

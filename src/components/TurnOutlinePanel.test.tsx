@@ -6,6 +6,11 @@ const mocks = vi.hoisted(() => ({
   readAgentHostTurnPrefix: vi.fn(),
   onForkFromOutline: vi.fn(),
 }));
+const shellJobsMocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: shellJobsMocks.invoke,
+}));
 
 vi.mock("../app/agentHostRuntime", () => ({
   readAgentHostTurnOutlineWindow: mocks.readAgentHostTurnOutlineWindow,
@@ -18,9 +23,42 @@ vi.mock("../app/sqliteStorage", () => ({
   saveSqliteBackedValue: vi.fn(),
 }));
 
+const { openPathMock } = vi.hoisted(() => ({
+  openPathMock: vi.fn(async () => undefined),
+}));
+
+vi.mock("../app/storageApi", () => ({
+  openPath: openPathMock,
+  openWorkspaceWith: vi.fn(async () => undefined),
+  listWorkspaceOpenApps: vi.fn(async () => []),
+  getWorkspaceOpenAppIcon: vi.fn(async () => null),
+  createProjectWorkspace: vi.fn(async () => ""),
+}));
+
+vi.mock("./OpenWorkspaceMenu", () => ({
+  default: () => null,
+  WorkspaceAppIcon: () => null,
+}));
+
+vi.mock("./OpenWorkspaceMenuItem", () => ({
+  default: () => <div data-omni-nested-menu="true">在应用中打开</div>,
+}));
+
+vi.mock("./TerminalPanel", () => ({
+  TerminalGuide: ({ onOpen }: { onOpen: (shell: { name: string; path: string }) => void }) => (
+    <>
+      <button type="button" onClick={() => onOpen({ name: "PowerShell", path: "C:/PowerShell/pwsh.exe" })}>终端入口 PowerShell</button>
+      <button type="button" onClick={() => onOpen({ name: "cmd.exe", path: "C:/Windows/cmd.exe" })}>终端入口 cmd.exe</button>
+    </>
+  ),
+  default: () => <div data-testid="terminal-panel" />,
+}));
+
 import { PromptDialogProvider } from "./PromptDialog";
+import { ConfirmationDialog } from "./ConfirmationDialog";
 import MainChatView from "./MainChatView";
 import { DEFAULT_PROJECT_ID } from "../chat/storage";
+import { SHELL_JOBS_CHANGED_EVENT } from "../chat/artifacts";
 import type { ChatSession } from "../chat/types";
 
 globalThis.ResizeObserver = class {
@@ -100,6 +138,10 @@ describe("MainChatView 会话操作菜单", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readAgentHostTurnOutlineWindow.mockResolvedValue({ turns: [], hasMore: false });
+    shellJobsMocks.invoke.mockImplementation((command: string) => {
+      if (command === "shell_job_list") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
   });
 
   it.each([DEFAULT_PROJECT_ID, "space-1"])("renames a session in %s without selecting or deleting it", async (projectId) => {
@@ -131,6 +173,95 @@ describe("MainChatView 会话操作菜单", () => {
   });
 });
 
+describe("MainChatView 会话后台任务入口", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.readAgentHostTurnOutlineWindow.mockResolvedValue({ turns: [], hasMore: false });
+    shellJobsMocks.invoke.mockImplementation((command: string) => {
+      if (command === "shell_job_list") return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+  });
+
+  it("hides empty tabs, ignores other sessions, and reveals current-session jobs", async () => {
+    render(<PromptDialogProvider><MainChatView {...baseProps()} /></PromptDialogProvider>);
+
+    await waitFor(() => expect(shellJobsMocks.invoke).toHaveBeenCalledWith("shell_job_list", {
+      sessionId: "session-1",
+    }));
+    expect(screen.queryByRole("tab", { name: "后台任务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "技能证据" })).not.toBeInTheDocument();
+    expect(document.querySelector(".chat-topic-panel__tabs")).toBeNull();
+    expect(screen.getByRole("button", { name: /产物/ })).toBeInTheDocument();
+
+    shellJobsMocks.invoke.mockClear();
+    fireEvent(window, new CustomEvent(SHELL_JOBS_CHANGED_EVENT, {
+      detail: { sessionId: "another-session" },
+    }));
+    expect(shellJobsMocks.invoke).not.toHaveBeenCalled();
+
+    const jobs = [{
+      jobId: "job-current",
+      status: "completed",
+      command: "pnpm test",
+      exitCode: 0,
+      startedAtMs: Date.UTC(2026, 11, 7, 1, 2, 3),
+      finishedAtMs: Date.UTC(2026, 11, 7, 1, 3, 3),
+    }];
+    shellJobsMocks.invoke.mockImplementation((command: string) => {
+      if (command === "shell_job_list") return Promise.resolve(jobs);
+      return Promise.resolve(undefined);
+    });
+    fireEvent(window, new CustomEvent(SHELL_JOBS_CHANGED_EVENT, {
+      detail: { sessionId: "session-1" },
+    }));
+
+    expect(await screen.findByRole("tab", { name: "后台任务" })).toBeInTheDocument();
+    expect(await screen.findByText("pnpm test")).toBeInTheDocument();
+  });
+
+  it("opens a new start page with plus while keeping existing pages available", async () => {
+    render(<PromptDialogProvider><MainChatView {...baseProps()} /></PromptDialogProvider>);
+
+    expect(screen.queryByRole("button", { name: "新建工作区页面" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /变更/ })[0]);
+    expect(document.querySelector(".chat-topic-pages [role='tab'][aria-selected='true']")).toHaveTextContent("变更");
+    expect(screen.getByRole("button", { name: "关闭变更页面" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "关闭开始页面" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "新建工作区页面" }));
+    expect(screen.getAllByRole("tab", { name: "开始" })).toHaveLength(1);
+    expect(document.querySelector(".chat-topic-pages [role='tab'][aria-selected='true']")).toHaveTextContent("开始");
+    expect(screen.queryByRole("button", { name: "新建工作区页面" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭开始页面" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭变更页面" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /产物/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "变更" }));
+    expect(screen.queryByRole("button", { name: "新建工作区页面" })).not.toBeInTheDocument();
+    expect(document.querySelector(".chat-topic-pages [role='tab'][aria-selected='true']")).toHaveTextContent("变更");
+    fireEvent.click(screen.getByRole("button", { name: "关闭变更页面" }));
+    expect(document.querySelector(".chat-topic-pages [role='tab'][aria-selected='true']")).toHaveTextContent("开始");
+
+    fireEvent.click(screen.getByRole("button", { name: "终端入口 PowerShell" }));
+    expect(screen.getByRole("tab", { name: "PowerShell" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("terminal-panel").parentElement).not.toHaveAttribute("hidden");
+
+    fireEvent.click(screen.getByRole("button", { name: "新建工作区页面" }));
+    fireEvent.click(screen.getByRole("button", { name: "终端入口 cmd.exe" }));
+    expect(screen.getByRole("tab", { name: "cmd.exe" })).toHaveAttribute("aria-selected", "true");
+    const terminalPages = document.querySelectorAll(".chat-topic-page-content");
+    expect(terminalPages).toHaveLength(2);
+    expect(terminalPages[0]).toHaveAttribute("hidden");
+    expect(terminalPages[1]).not.toHaveAttribute("hidden");
+    fireEvent.click(screen.getByRole("tab", { name: "PowerShell" }));
+    expect(screen.getByRole("tab", { name: "PowerShell" })).toHaveAttribute("aria-selected", "true");
+    expect(terminalPages[0]).not.toHaveAttribute("hidden");
+    expect(terminalPages[1]).toHaveAttribute("hidden");
+  });
+});
+
 describe("MainChatView 定时任务菜单", () => {
   it("routes scheduled session actions to the task without renaming or deleting its chat", async () => {
     mocks.readAgentHostTurnOutlineWindow.mockResolvedValue({ turns: [], hasMore: false });
@@ -151,6 +282,88 @@ describe("MainChatView 定时任务菜单", () => {
     expect(props.onDeleteChat).not.toHaveBeenCalled();
     expect(props.onRenameChat).not.toHaveBeenCalled();
     await waitFor(() => expect(mocks.readAgentHostTurnOutlineWindow).toHaveBeenCalled());
+  });
+});
+
+describe("MainChatView 空间列表", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    openPathMock.mockResolvedValue(undefined);
+  });
+
+  it.each([false, true])("uses the shared confirmation dialog before deleting a space (approved=%s)", async (approved) => {
+    const props = baseProps();
+    props.projects = [{
+      id: "space-1", kind: "custom", title: "研究空间", description: "", workspacePath: "D:/workspace",
+      allowedToolIds: [], allowedSkillIds: [], memoryScope: "project", createdAt: 1, updatedAt: 1,
+    }];
+    props.onDeleteProject = vi.fn(async () => true);
+    render(<PromptDialogProvider><MainChatView {...props} /><ConfirmationDialog /></PromptDialogProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "从列表中移除" }));
+
+    expect(screen.getByRole("alertdialog", { name: "删除空间" })).toHaveClass("confirm-dialog--destructive");
+    expect(screen.getByText("将删除该空间及其全部会话和记忆。")).toBeInTheDocument();
+    expect(document.querySelector(".chat-history-panel__project-dropdown")).toBeNull();
+    expect(props.onDeleteProject).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: approved ? "确认删除" : "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    if (approved) {
+      expect(props.onDeleteProject).toHaveBeenCalledExactlyOnceWith("space-1");
+    } else {
+      expect(props.onDeleteProject).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps section collapse control before the label and toggles space expansion", () => {
+    const props = baseProps();
+    props.projects = [{
+      id: "space-1", kind: "custom", title: "技能空间", description: "", workspacePath: "D:/workspace",
+      allowedToolIds: [], allowedSkillIds: [], memoryScope: "project", createdAt: 1, updatedAt: 1,
+    }];
+    props.chatSessions = [{
+      id: "session-space", projectId: "space-1", title: "空间会话", messages: [], createdAt: 1, updatedAt: 1,
+    } as unknown as ChatSession];
+    props.activeProjectId = "space-1";
+    props.activeSession = props.chatSessions[0];
+    render(<PromptDialogProvider><MainChatView {...props} /></PromptDialogProvider>);
+
+    const spaceSectionHead = screen.getByText("空间").parentElement;
+    expect(spaceSectionHead?.firstElementChild?.getAttribute("aria-label")).toBe("收起空间");
+    expect(screen.getByText("任务").parentElement?.firstElementChild?.getAttribute("aria-label")).toBe("收起任务");
+
+    fireEvent.click(screen.getByText("技能空间"));
+    expect(props.onSelectProject).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".chat-history-panel__space--active")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /更多操作：空间会话/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("技能空间"));
+    expect(props.onSelectProject).toHaveBeenCalledTimes(2);
+    expect(document.querySelector(".chat-history-panel__space--active")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /更多操作：空间会话/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("技能空间"));
+    expect(props.onSelectProject).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("button", { name: /更多操作：空间会话/ })).toBeInTheDocument();
+  });
+
+  it("keeps the space menu open when clicking its nested workspace submenu", () => {
+    const props = baseProps();
+    props.projects = [{
+      id: "space-1", kind: "custom", title: "技能空间", description: "", workspacePath: "D:/workspace",
+      allowedToolIds: [], allowedSkillIds: [], memoryScope: "project", createdAt: 1, updatedAt: 1,
+    }];
+    render(<PromptDialogProvider><MainChatView {...props} /></PromptDialogProvider>);
+
+    const spaceHead = screen.getByText("技能空间").closest(".chat-history-panel__space-head")!;
+    fireEvent.contextMenu(spaceHead);
+    const nested = document.querySelector('[data-omni-nested-menu="true"]')!;
+    fireEvent.pointerDown(nested);
+
+    expect(screen.getByText("重命名")).toBeInTheDocument();
+    expect(screen.getByText("技能空间")).toBeInTheDocument();
   });
 });
 

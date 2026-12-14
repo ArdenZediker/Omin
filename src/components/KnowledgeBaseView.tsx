@@ -1684,12 +1684,10 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                     {!isKnowledgeLibraryReady ? (
                       <div className="omni-knowledge-empty-state flex flex-col items-center justify-center px-8 py-12 text-center">
                         <div className="omni-knowledge-empty-state__title text-lg font-semibold tracking-[-0.02em]">正在加载知识库</div>
-                        <div className="omni-knowledge-empty-state__desc mt-2 text-sm">请稍候，系统会读取当前已有的知识库。</div>
                       </div>
                     ) : library.collections.length === 0 ? (
                       <div className="omni-knowledge-empty-state flex w-full max-w-md flex-col items-center justify-center px-8 py-12 text-center">
                         <div className="omni-knowledge-empty-state__title text-2xl font-semibold tracking-[-0.03em]">还没有知识库</div>
-                        <div className="omni-knowledge-empty-state__desc mt-2 text-sm">先新建一个知识库，再上传文件或文件夹。</div>
                         {uploadError ? (
                           <div className="omni-knowledge-empty-state__error mt-3 rounded-lg border px-4 py-2 text-sm">
                             {uploadError}
@@ -1712,7 +1710,6 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                     ) : (
                       <div className="omni-knowledge-empty-state flex flex-col items-center justify-center px-8 py-12 text-center">
                         <div className="omni-knowledge-empty-state__title text-lg font-semibold tracking-[-0.02em]">当前知识库暂无文档</div>
-                        <div className="omni-knowledge-empty-state__desc mt-2 text-sm">请使用右上角上传按钮导入文件。</div>
                         {uploadError ? (
                           <div className="omni-knowledge-empty-state__error mt-3 rounded-lg border px-4 py-2 text-sm">
                             {uploadError}
@@ -1747,9 +1744,6 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
               <div className="min-w-0">
                 <div className="text-base font-semibold text-[var(--omni-app-text)]">
                   {editingCollection?.name ?? collectionSettingsDraft.name} · 知识库设置
-                </div>
-                <div className="mt-1 text-sm text-[var(--omni-app-muted)]">
-                  配置当前知识库的基础信息，以及图片 / 音频多模态分析策略。
                 </div>
               </div>
               <button
@@ -1787,10 +1781,7 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
 
               <section className="omni-knowledge-collection-settings__section">
                 <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="omni-knowledge-collection-settings__section-title">多模态</div>
-                    <div className="mt-1 text-sm text-[var(--omni-app-muted)]">分析结果会并入知识内容，继续沿用当前的检索和问答链路。</div>
-                  </div>
+                  <div className="omni-knowledge-collection-settings__section-title">多模态</div>
                   <label className="omni-knowledge-collection-settings__switch">
                     <OmniSwitch
                       checked={collectionSettingsDraft.multimodalConfig.enabled}
@@ -1912,15 +1903,6 @@ export default function KnowledgeBaseView({ onSettingsOpen, onBackToChat, onOpen
                   </div>
                 </div>
 
-                <div className="mt-4 rounded-xl border border-[var(--omni-panel-border)] bg-[var(--omni-soft-bg)] px-4 py-3 text-sm text-[var(--omni-app-muted)]">
-                  <div className="flex items-center gap-2 font-medium text-[var(--omni-app-text)]">
-                    <CapabilityIcon size={15} strokeWidth={1.8} className="omni-knowledge-capability-icon omni-knowledge-capability-icon--image" />
-                    <span>当前入库策略</span>
-                  </div>
-                  <div className="mt-2 leading-6">
-                    原始文件照常保存，图片和音频分析结果会作为附加文本并入知识内容，再进入当前分片与向量检索链路。
-                  </div>
-                </div>
               </section>
 
               {collectionSettingsError ? (

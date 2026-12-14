@@ -175,10 +175,6 @@ export default function KnowledgeMultimodalSection({ config, onChangeConfig, pro
     });
   };
 
-  const statusText =
-    normalizedConfig.models.length === 0
-      ? "未配置模型"
-      : `${imageModels.length} 个图片模型 / ${audioModels.length} 个音频模型`;
   const editingStoredModel = editingModel
     ? normalizedConfig.models.find((model) => model.id === editingModel.id) ?? null
     : null;
@@ -190,19 +186,12 @@ export default function KnowledgeMultimodalSection({ config, onChangeConfig, pro
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="omni-knowledge-model-heading text-sm font-semibold">多模态模型</h3>
-          <p className="omni-knowledge-model-description mt-1 text-xs leading-5">
-            管理知识库可复用的图片与音频分析模型。知识库级多模态设置会从这里选择具体模型。
-          </p>
         </div>
-        <span className="omni-knowledge-status-badge" data-state={normalizedConfig.models.length > 0 ? "configured" : "empty"}>
-          {statusText}
-        </span>
       </div>
 
       <div className="grid gap-3 lg:grid-cols-2">
         <label className="omni-knowledge-model-default rounded-xl border p-4">
           <div className="omni-knowledge-model-list__title">图片默认模型</div>
-          <div className="omni-knowledge-model-list__hint mt-1">知识库启用图片分析时，优先使用这里选中的模型；再次选择当前模型可取消默认。</div>
           <OmniSelect
             value={normalizedConfig.activeImageModelId}
             onChange={(value) => toggleDefaultModel("image", value)}
@@ -215,7 +204,6 @@ export default function KnowledgeMultimodalSection({ config, onChangeConfig, pro
 
         <label className="omni-knowledge-model-default rounded-xl border p-4">
           <div className="omni-knowledge-model-list__title">音频默认模型</div>
-          <div className="omni-knowledge-model-list__hint mt-1">知识库启用音频分析时，优先使用这里选中的模型；再次选择当前模型可取消默认。</div>
           <OmniSelect
             value={normalizedConfig.activeAudioModelId}
             onChange={(value) => toggleDefaultModel("audio", value)}
@@ -231,7 +219,6 @@ export default function KnowledgeMultimodalSection({ config, onChangeConfig, pro
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="omni-knowledge-model-list__title">模型列表</div>
-            <div className="omni-knowledge-model-list__hint">每条模型记录只对应一种能力，便于知识库侧直接选择与校验。</div>
           </div>
           <button
             type="button"
@@ -308,7 +295,6 @@ export default function KnowledgeMultimodalSection({ config, onChangeConfig, pro
                 <h3 id="knowledge-multimodal-model-dialog-title" className="omni-knowledge-model-dialog__title">
                   {normalizedConfig.models.some((model) => model.id === editingModel.id) ? "编辑多模态模型" : "新增多模态模型"}
                 </h3>
-                <p className="omni-knowledge-model-dialog__hint mt-1 text-xs">每条模型记录只绑定一种能力，便于知识库按图片或音频分别选择。</p>
               </div>
               <button onClick={closeModelForm} aria-label="关闭" className="omni-knowledge-model-dialog__close" type="button">
                 <X size={16} strokeWidth={1.8} />

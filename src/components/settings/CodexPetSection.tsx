@@ -111,18 +111,6 @@ export default function CodexPetSection({
                 {isDesktopPetAwake ? "收起宠物" : "唤醒宠物"}
               </button>
             </div>
-            <div className="omni-pet-format-hint omni-model-section-divider mt-2 rounded-xl border px-3 py-2 text-xs leading-5">
-              <div className="omni-settings-title font-medium">宠物包格式</div>
-              <div className="mt-0.5">
-                选择一个宠物包文件夹，需包含 <code className="omni-pet-code rounded px-1">pet.json</code> 和贴图文件，
-                可使用 Codex 同款宠物文件。
-                <code className="omni-pet-code ml-1 rounded px-1">pet.json</code> 字段：
-                <code className="omni-pet-code ml-1 rounded px-1">id</code>、
-                <code className="omni-pet-code ml-1 rounded px-1">displayName</code>、
-                <code className="omni-pet-code ml-1 rounded px-1">description</code>、
-                <code className="omni-pet-code ml-1 rounded px-1">spritesheetPath</code>。
-              </div>
-            </div>
             {importStatus ? (
               <div
                 className={`omni-pet-import-status mt-3 rounded-lg border px-3 py-2 text-xs ${

@@ -21,7 +21,7 @@ describe("CreateProjectDialog", () => {
     });
   });
 
-  it("uses the compact reference layout without preset controls", () => {
+  it("shows folder guidance without preset controls", () => {
     render(<CreateProjectDialog open onClose={vi.fn()} onCreate={vi.fn()} />);
 
     expect(screen.getByRole("heading", { name: "新建空间" })).toBeTruthy();

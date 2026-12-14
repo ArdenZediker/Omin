@@ -81,8 +81,8 @@ export default function StorageSettingsSection({
     () => getOutputRootSetting() !== "",
   );
 
-  // 兜底工作目录提示：设置页打开时按需拉取当前数据根，拼出 fallback-workspace 真实路径。
-  const [fallbackWorkspaceHint, setFallbackWorkspaceHint] = useState("");
+  // 默认工作目录提示：设置页打开时按需拉取当前数据根，拼出 workspace 真实路径。
+  const [defaultWorkspaceHint, setDefaultWorkspaceHint] = useState("");
   const defaultSpaceStorageRoot = info?.path
     ? `${info.path.replace(/[\\/]+$/, "")}${info.path.includes("\\") ? "\\" : "/"}spaces`
     : "应用数据目录 / spaces";
@@ -95,7 +95,7 @@ export default function StorageSettingsSection({
           info.path.endsWith("/") || info.path.endsWith("\\")
             ? info.path
             : `${info.path}/`;
-        setFallbackWorkspaceHint(`${base}fallback-workspace`);
+        setDefaultWorkspaceHint(`${base}workspace`);
       })
       .catch(() => {});
     return () => {
@@ -282,19 +282,11 @@ export default function StorageSettingsSection({
         <h3 className="omni-settings-title text-sm font-medium">
           产物归档位置
         </h3>
-        <p className="omni-settings-muted mt-1 text-xs">
-          导出的文件（文档/表格/演示/Markdown）默认存放到「会话工作目录下的{" "}
-          <code className="omni-model-code rounded px-1">
-            Omni-导出
-          </code>{" "}
-          文件夹」，并按「日期 / 项目 / 会话」自动分子目录。产物属于你的项目文件，可随项目一起
-          git 提交、团队共享；因此它不包含在应用备份中，删除会话也不会删除它。通常无需设置。
-        </p>
       </div>
 
       <div className="space-y-3">
-        <div className="grid grid-cols-[120px_1fr] gap-4">
-          <label className="omni-settings-label pt-2 text-right text-sm">
+        <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
+          <label className="omni-settings-label text-right text-sm">
             归档位置
           </label>
           <div className="space-y-2">
@@ -311,7 +303,7 @@ export default function StorageSettingsSection({
                   setUseOutputOverride(next);
                 }}
               />
-              固定归档到其它目录（覆盖默认的会话工作目录位置）
+              自定义归档目录
             </label>
 
             {useOutputOverride && (
@@ -338,22 +330,9 @@ export default function StorageSettingsSection({
                     清除
                   </button>
                 </div>
-                <p className="omni-model-hint text-xs">
-                  设置后，所有导出将固定落到此目录（按「日期 / 项目 / 会话」分子目录），
-                  不再跟随会话工作目录。注意：该目录不在应用备份范围内。
-                </p>
               </div>
             )}
 
-            {!useOutputOverride && (
-              <p className="omni-model-hint text-xs">
-                默认：导出到会话工作目录下的{" "}
-                <code className="omni-model-code rounded px-1">
-                  Omni-导出
-                </code>
-                。如想把生成文件固定归档到别处，勾选上方选项即可。
-              </p>
-            )}
           </div>
         </div>
       </div>
@@ -389,9 +368,6 @@ export default function StorageSettingsSection({
             ) : null}
           </div>
         </div>
-        <p className="omni-settings-muted pl-[136px] text-xs">
-          新建空间会在此根目录下创建独立文件夹；留空时使用 <code className="omni-model-code rounded px-1 py-0.5 text-[11px]">{defaultSpaceStorageRoot}</code>。更改位置只影响之后创建的空间，已有空间继续使用各自记录的目录。
-        </p>
       </div>
 
       <div className="omni-model-section-divider space-y-4 border-t pt-4">
@@ -409,7 +385,8 @@ export default function StorageSettingsSection({
               onChange={(e) =>
                 onUpdateBasicSettings({ defaultWorkspacePath: e.target.value })
               }
-              placeholder="未设置时任务会话不绑定工作目录"
+              placeholder={defaultWorkspaceHint || "使用应用默认目录"}
+              title="更改仅影响新会话；空间单独指定的目录优先"
               className="omni-knowledge-model-input h-9 w-full rounded-[8px] px-3 text-sm"
             />
             <button
@@ -432,19 +409,6 @@ export default function StorageSettingsSection({
             </button>
           </div>
         </div>
-        <p className="omni-settings-muted pl-[136px] text-xs">
-          未单独配置工作目录的项目与任务会话，自动共用此目录作为工作空间；在项目设置里单独填了「工作目录」的会以项目为准。留空时，未绑定会话将使用兜底工作目录：
-          {fallbackWorkspaceHint ? (
-            <code className="omni-model-code ml-1 rounded px-1 py-0.5 text-[11px]">
-              {fallbackWorkspaceHint}
-            </code>
-          ) : (
-            <span className="ml-1">
-              （应用数据目录内的 fallback-workspace）
-            </span>
-          )}
-          。
-        </p>
       </div>
 
       <div className="omni-model-section-divider space-y-4 border-t pt-4">
@@ -539,13 +503,7 @@ export default function StorageSettingsSection({
         )}
 
         <p className="omni-settings-muted text-xs leading-5">
-          迁移目标必须是空目录，迁移完成后需重启应用；源目录会保留，不会自动删除。不要把数据目录放进云同步盘（OneDrive / Dropbox /
-          百度网盘等）或网络盘——SQLite 的 WAL 模式在这些位置可能静默损坏。
-          软件安装在{" "}
-          <code className="omni-model-code rounded px-1">
-            Program Files
-          </code>{" "}
-          等只读位置时，会自动改用应用数据目录。
+          请选择空的本地目录，迁移后需重启；避免使用网盘或网络目录。
         </p>
       </div>
 
@@ -575,13 +533,9 @@ export default function StorageSettingsSection({
             >
               {busy === "export" ? "导出中…" : "导出备份…"}
             </button>
-            <span className="omni-settings-muted text-xs">
-              导出为 .zip，含数据库、知识库与全部对话记录。
-            </span>
           </div>
           <p className="omni-settings-muted pl-[136px] text-xs leading-5">
-            备份包含 API Key 等敏感配置；设置密码后会用 AES-256
-            加密整个压缩包，导入时须输入相同密码。
+            备份含 API Key，建议设置加密密码。
           </p>
         </div>
       </div>
@@ -646,9 +600,6 @@ export default function StorageSettingsSection({
             >
               {busy === "import" ? "恢复中…" : "导入并恢复"}
             </button>
-            <span className="omni-settings-muted text-xs">
-              恢复后会把数据位置切换到所选目录。
-            </span>
           </div>
         </div>
       </div>

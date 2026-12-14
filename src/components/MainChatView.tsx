@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { openPath } from "../app/storageApi";
 import type {
   CSSProperties,
   Dispatch,
+  MouseEvent,
   ReactNode,
   RefObject,
   SetStateAction,
@@ -16,7 +16,9 @@ import {
   Clock,
   Clock3,
   CirclePlay,
+  Compass,
   FolderOpen,
+  GitCompareArrows,
   LayoutTemplate,
   MessageSquare,
   MoreHorizontal,
@@ -37,6 +39,7 @@ import {
   Settings2,
   Share2,
   Star,
+  Terminal,
   Trash2,
   X,
   BookOpen,
@@ -51,6 +54,7 @@ import { listActiveMcpTools } from "../plugins/mcp";
 import type { ContextUsageSnapshot, ContextUsageItem } from "./ContextUsagePanel";
 import { CapabilityIcon, ExpertIcon, ExpertTeamIcon, KnowledgeBaseIcon, SkillIcon } from "./icons/OmniIcons";
 import { DEFAULT_PROJECT_ID, isUserCreatedSpace } from "../chat/storage";
+import { requestConfirmation } from "../chat/confirmationGate";
 import type { KnowledgeCollection } from "../chat/knowledgeTypes";
 import type {
   ProjectDraft,
@@ -73,8 +77,8 @@ import {
 import type { ScheduledTaskRecord } from "../chat/types";
 import ArtifactsPanel from "./ArtifactsPanel";
 import ChangesPanel from "./ChangesPanel";
-import ShellJobsPanel from "./ShellJobsPanel";
-import { aggregateSkillUsage } from "./mainChatViewUtils";
+import ShellJobsPanel, { type ShellJobSummary } from "./ShellJobsPanel";
+import TerminalPanel, { TerminalGuide } from "./TerminalPanel";
 import { openArtifactPath } from "./ArtifactCards";
 import type { ChangeEntry } from "../chat/toolActionMap";
 import {
@@ -104,14 +108,13 @@ import {
   readAgentHostTurnOutlineWindow,
   readAgentHostTurnPrefix,
 } from "../app/agentHostRuntime";
-import { readAgentHostSkillUsage } from "../app/agentHostRuntime";
 import type {
-  AgentHostSkillUsageEvidence,
   AgentHostTurnOutlineEntry,
 } from "../app/agentHostRuntime";
 import CreateProjectDialog from "./CreateProjectDialog";
 import CreateExpertDialog from "./CreateExpertDialog";
 import OpenWorkspaceMenu from "./OpenWorkspaceMenu";
+import OpenWorkspaceMenuItem from "./OpenWorkspaceMenuItem";
 import { reportNotification, resolveNotification } from "../app/notificationStore";
 import ProjectSettingsDialog from "./ProjectSettingsDialog";
 import ProjectGroupManagerDialog from "./chat/ProjectGroupManagerDialog";
@@ -154,17 +157,19 @@ type SessionGroup = {
 };
 
 type SidePanelTab =
+  | "home"
   | "artifacts"
   | "changes"
   | "runs"
-  | "skills"
-  | "jobs";
+  | "jobs"
+  | "terminal";
 
-type ProjectDeleteConfirmState = {
-  projectId: string;
-  title: string;
-  message: string;
-} | null;
+type SidePanelPage = {
+  id: string;
+  type: SidePanelTab;
+  shellPath?: string;
+  shellName?: string;
+};
 
 type ProjectNoticeState = {
   tone: "success" | "error";
@@ -471,7 +476,64 @@ export default function MainChatView({
     boolean | null
   >(null);
   const [composerHeight, setComposerHeight] = useState(0);
-  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>("artifacts");
+  const [sidePanelPages, setSidePanelPages] = useState<SidePanelPage[]>([
+    { id: "start", type: "home" },
+  ]);
+  const [activeSidePanelPageId, setActiveSidePanelPageId] = useState("start");
+  const sidePanelPageIdRef = useRef(0);
+  const activeSidePanelPage = sidePanelPages.find((page) => page.id === activeSidePanelPageId)
+    ?? sidePanelPages[0];
+  const sidePanelTab = activeSidePanelPage?.type ?? "home";
+  const openSidePanelPage = useCallback((type: SidePanelTab, options?: { shellPath?: string; shellName?: string }) => {
+    const current = sidePanelPages.find((page) => page.id === activeSidePanelPageId);
+    if (current?.type === "home") {
+      setSidePanelPages((pages) => pages.map((page) => page.id === current.id
+        ? { ...page, type, shellPath: options?.shellPath, shellName: options?.shellName }
+        : page));
+      return;
+    }
+    const existing = type === "terminal" ? undefined : sidePanelPages.find((page) => page.type === type);
+    if (existing) {
+      setActiveSidePanelPageId(existing.id);
+      return;
+    }
+    const id = `${type}-${++sidePanelPageIdRef.current}`;
+    setSidePanelPages((pages) => [...pages, { id, type, shellPath: options?.shellPath, shellName: options?.shellName }]);
+    setActiveSidePanelPageId(id);
+  }, [activeSidePanelPageId, sidePanelPages]);
+  const addSidePanelPage = useCallback(() => {
+    const id = `start-${++sidePanelPageIdRef.current}`;
+    setSidePanelPages((pages) => [...pages, { id, type: "home" }]);
+    setActiveSidePanelPageId(id);
+  }, []);
+  const closeSidePanelPage = useCallback((pageId: string) => {
+    if (sidePanelPages.length <= 1) {
+      setSidePanelPages([{ id: "start", type: "home" }]);
+      setActiveSidePanelPageId("start");
+      return;
+    }
+    const index = sidePanelPages.findIndex((page) => page.id === pageId);
+    const nextPages = sidePanelPages.filter((page) => page.id !== pageId);
+    setSidePanelPages(nextPages);
+    if (activeSidePanelPageId === pageId) {
+      setActiveSidePanelPageId(nextPages[Math.max(0, index - 1)].id);
+    }
+  }, [activeSidePanelPageId, sidePanelPages]);
+  useEffect(() => {
+    setSidePanelPages([{ id: "start", type: "home" }]);
+    setActiveSidePanelPageId("start");
+  }, [activeChatId]);
+  const [shellJobsSession, setShellJobsSession] = useState<{
+    sessionId: string;
+    jobIds: string[];
+  } | null>(null);
+  const hasSessionShellJobs = shellJobsSession?.sessionId === activeChatId &&
+    shellJobsSession.jobIds.length > 0;
+  useEffect(() => {
+    if (hasSessionShellJobs) return;
+    const jobsPage = sidePanelPages.find((page) => page.type === "jobs");
+    if (jobsPage) closeSidePanelPage(jobsPage.id);
+  }, [closeSidePanelPage, hasSessionShellJobs, sidePanelPages]);
   const [showPluginMarketplace, setShowPluginMarketplace] = useState(
     openMarketplace ?? false,
   );
@@ -506,7 +568,6 @@ export default function MainChatView({
       ? entry.messageIndex === turnPreview.entry.messageIndex
       : entry.turn === turnPreview.entry.turn) ?? turnPreview.entry
     : null;
-  const [hostSkillUsage, setHostSkillUsage] = useState<AgentHostSkillUsageEvidence[]>([]);
   const [marketplaceFilter, setMarketplaceFilter] = useState<{
     kind: PluginKind;
     category: string;
@@ -590,7 +651,7 @@ export default function MainChatView({
       ).length;
       setArtifactCount(count);
       if (count > prevArtifactCountRef.current && count > 0) {
-        setSidePanelTab("artifacts");
+        openSidePanelPage("artifacts");
       }
       prevArtifactCountRef.current = count;
     };
@@ -602,18 +663,45 @@ export default function MainChatView({
     window.addEventListener(ARTIFACTS_CHANGED_EVENT, onArtifactsChanged);
     return () =>
       window.removeEventListener(ARTIFACTS_CHANGED_EVENT, onArtifactsChanged);
-  }, [activeProject, activeChatId]);
+  }, [activeProject, activeChatId, openSidePanelPage]);
 
-  // /bash 后台任务启动后自动展开右侧任务面板，避免用户找不到任务入口。
   useEffect(() => {
-    const onShellJobsChanged = () => {
-      setTopicPanelManualVisible(true);
-      setSidePanelTab("jobs");
+    if (!activeChatId) return;
+    let cancelled = false;
+    let requestId = 0;
+    let knownJobIds = new Set<string>();
+    const refreshJobs = async (autoOpen: boolean) => {
+      const currentRequest = ++requestId;
+      try {
+        const jobs = await invoke<ShellJobSummary[]>("shell_job_list", {
+          sessionId: activeChatId,
+        });
+        if (cancelled || currentRequest !== requestId) return;
+        const hasNewJobs = jobs.some((job) => !knownJobIds.has(job.jobId));
+        knownJobIds = new Set(jobs.map((job) => job.jobId));
+        setShellJobsSession({ sessionId: activeChatId, jobIds: [...knownJobIds] });
+        if (autoOpen && hasNewJobs) {
+          setTopicPanelManualVisible(true);
+          openSidePanelPage("jobs");
+        } else if (jobs.length === 0) {
+          if (sidePanelTab === "jobs") closeSidePanelPage(activeSidePanelPageId);
+        }
+      } catch {
+        return;
+      }
     };
+    const onShellJobsChanged = (event: Event) => {
+      const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (sessionId && sessionId !== activeChatId) return;
+      void refreshJobs(true);
+    };
+    void refreshJobs(false);
     window.addEventListener(SHELL_JOBS_CHANGED_EVENT, onShellJobsChanged);
-    return () =>
+    return () => {
+      cancelled = true;
       window.removeEventListener(SHELL_JOBS_CHANGED_EVENT, onShellJobsChanged);
-  }, []);
+    };
+  }, [activeChatId, activeSidePanelPageId, closeSidePanelPage, openSidePanelPage, sidePanelTab]);
 
   const resetTurnOutline = useCallback(() => {
     setTurnOutline([]);
@@ -830,24 +918,6 @@ export default function MainChatView({
     void onForkFromOutline(activeChatId ?? "", turn, messages.slice(0, messageIndex + 1));
   }, [activeChatId, forkFromTurn, messages, onForkFromOutline, turnOutline]);
 
-  // Skill evidence for unloaded Host turns is durable but not present in the
-  // local transcript. Load it only when the evidence tab is opened and merge it
-  // with the already projected messages; never mutate the transcript.
-  useEffect(() => {
-    if (!activeChatId || sidePanelTab !== "skills") return;
-    let cancelled = false;
-    readAgentHostSkillUsage(activeChatId)
-      .then((evidence) => {
-        if (!cancelled) setHostSkillUsage(evidence);
-      })
-      .catch(() => {
-        if (!cancelled) setHostSkillUsage([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeChatId, sidePanelTab, messages]);
-
   // 点击消息中的产物卡片时：展开右侧边栏并切换到产物 tab，让产物在面板中打开。
   // ArtifactsPanel 自己监听同事件；这里同时保证面板可见。
   useEffect(() => {
@@ -855,12 +925,12 @@ export default function MainChatView({
       const detail = (event as CustomEvent<{ artifactId: string }>).detail;
       if (!detail?.artifactId) return;
       setTopicPanelManualVisible(true);
-      setSidePanelTab("artifacts");
+      openSidePanelPage("artifacts");
     };
     window.addEventListener(OPEN_ARTIFACT_EVENT, onOpenArtifact);
     return () =>
       window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpenArtifact);
-  }, []);
+  }, [openSidePanelPage]);
 
   // 点击 /search_files 命中行：解析为绝对路径后直接用系统默认应用打开。
   // 过程资料不属于产物，不再登记到产物面板。
@@ -965,8 +1035,8 @@ export default function MainChatView({
   const handleOpenChangesPanel = useCallback((entries: ChangeEntry[]) => {
     setChangesEntries(entries);
     setTopicPanelManualVisible(true);
-    setSidePanelTab("changes");
-  }, []);
+    openSidePanelPage("changes");
+  }, [openSidePanelPage]);
 
   // 一级 kind 切换时把 source 重置到该 kind 的默认视图（与 Marketplace 内部
   // 受控分支的「不再自动同步 kind→source」配对，保证切回 skill 仍先看到 SkillHub）。
@@ -1066,8 +1136,6 @@ export default function MainChatView({
     setMarketplaceSource("local");
     setMarketplaceNonce((current) => current + 1);
   }, [newMcp, setMarketplaceSource]);
-  const [projectDeleteConfirm, setProjectDeleteConfirm] =
-    useState<ProjectDeleteConfirmState>(null);
   const [projectSearchQuery, setProjectSearchQuery] = useState("");
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [taskSectionCollapsed, setTaskSectionCollapsed] = useState(false);
@@ -1469,34 +1537,44 @@ export default function MainChatView({
       showProjectNotice("复制失败，请检查剪贴板权限", "error");
     }
   }, [activeSession, onShareChat, showProjectNotice]);
-  const openSessionFolder = (session: ChatSession) => {
-    const workspace = resolveSessionWorkspace({
-      sessionId: session.id,
-      session,
-      sessionProject: projects.find((project) => project.id === session.projectId),
-      defaultWorkspacePath,
-    });
-    void openPath(workspace).catch(() => showProjectNotice("无法打开文件夹，请检查目录是否存在", "error"));
-  };
+  const renderWorkspaceMenuItem = (workspacePath: string) => (
+    <div className="chat-history-panel__menu-workspace-item">
+      <OpenWorkspaceMenuItem
+        workspacePath={workspacePath}
+        onError={(message) => showProjectNotice(`无法打开工作目录：${message}`, "error")}
+      />
+    </div>
+  );
+  const resolveSessionWorkspacePath = (session: ChatSession) => resolveSessionWorkspace({
+    sessionId: session.id,
+    session,
+    sessionProject: projects.find((project) => project.id === session.projectId),
+    defaultWorkspacePath,
+  });
   const renderSessionActions = (session: ChatSession) => {
     const task = scheduledTaskBySessionId.get(session.id);
     if (task && onScheduledTaskAction) {
       const running = scheduledRunningTaskIds.includes(task.id);
-      return <RowActionsMenu label={`更多操作：${session.title || "未命名会话"}`} groups={[
-        [
-          { id: "run", label: running ? "正在运行" : "立即运行", icon: <Play size={16} />, disabled: running || !task.enabled, onSelect: () => onScheduledTaskAction(task.id, "run") },
-          { id: "toggle", label: task.enabled ? "暂停" : "启用", icon: task.enabled ? <PauseCircle size={16} /> : <CirclePlay size={16} />, onSelect: () => onScheduledTaskAction(task.id, "toggle") },
-        ],
-        [
-          { id: "edit", label: "编辑", icon: <Pencil size={16} />, onSelect: () => onScheduledTaskAction(task.id, "edit") },
-          { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, onSelect: () => openSessionFolder(session) },
-        ],
-        [{ id: "history", label: "运行历史", icon: <Clock3 size={16} />, onSelect: () => {
-          setTopicPanelManualVisible(true);
-          setSidePanelTab("runs");
-        } }],
-        [{ id: "delete", label: "删除", icon: <Trash2 size={16} />, danger: true, onSelect: () => onScheduledTaskAction(task.id, "delete") }],
-      ]} />;
+      return (
+        <RowActionsMenu
+          label={`更多操作：${session.title || "未命名会话"}`}
+          groups={[
+            [
+              { id: "run", label: running ? "正在运行" : "立即运行", icon: <Play size={16} />, disabled: running || !task.enabled, onSelect: () => onScheduledTaskAction(task.id, "run") },
+              { id: "toggle", label: task.enabled ? "暂停" : "启用", icon: task.enabled ? <PauseCircle size={16} /> : <CirclePlay size={16} />, onSelect: () => onScheduledTaskAction(task.id, "toggle") },
+            ],
+            [
+              { id: "edit", label: "编辑", icon: <Pencil size={16} />, onSelect: () => onScheduledTaskAction(task.id, "edit") },
+            ],
+            [{ id: "history", label: "运行历史", icon: <Clock3 size={16} />, onSelect: () => {
+              setTopicPanelManualVisible(true);
+              openSidePanelPage("runs");
+            } }],
+            [{ id: "delete", label: "删除", icon: <Trash2 size={16} />, danger: true, onSelect: () => onScheduledTaskAction(task.id, "delete") }],
+          ]}
+          footer={renderWorkspaceMenuItem(resolveSessionWorkspacePath(session))}
+        />
+      );
     }
     return (
     <RowActionsMenu
@@ -1514,12 +1592,29 @@ export default function MainChatView({
               () => showProjectNotice("复制失败，请检查剪贴板权限", "error"),
             );
           } },
-          { id: "folder", label: "打开文件夹", icon: <FolderOpen size={16} />, onSelect: () => openSessionFolder(session) },
         ],
         [{ id: "delete", label: "删除会话", icon: <Trash2 size={16} />, danger: true, onSelect: () => onDeleteChat(session) }],
       ]}
+        footer={renderWorkspaceMenuItem(resolveSessionWorkspacePath(session))}
     />
     );
+  };
+  const openSessionActionsFromContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const trigger = event.currentTarget.querySelector<HTMLButtonElement>(
+      ".row-actions-menu__trigger",
+    );
+    if (trigger?.getAttribute("aria-expanded") !== "true") {
+      trigger?.click();
+    }
+  };
+  const toggleSpaceExpanded = (projectId: string) => {
+    setExpandedSpaces((current) => {
+      const next = new Set(current);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
   };
   const activeSessionWorkspace = useMemo(
     () => resolveSessionWorkspace({
@@ -1684,8 +1779,8 @@ export default function MainChatView({
   }, [activeChatId, chatSessions, messages.length, onSelectChat, scheduledRunHistory, scheduledTasks]);
 
   useEffect(() => {
-    if (activeScheduledRun?.task) setSidePanelTab("runs");
-  }, [activeScheduledRun?.task?.id, activeChatId]);
+    if (activeScheduledRun?.task) openSidePanelPage("runs");
+  }, [activeScheduledRun?.task?.id, activeChatId, openSidePanelPage]);
 
   useEffect(() => {
     isMessagesAtBottomRef.current = isMessagesAtBottom;
@@ -1949,10 +2044,10 @@ export default function MainChatView({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
+      if (target instanceof Element && target.closest('[data-omni-nested-menu="true"]')) return;
       const activeMenu = projectCardMenuRefs.current[openProjectCardMenuId];
       if (activeMenu?.contains(target)) return;
       setOpenProjectCardMenuId(null);
-      setProjectDeleteConfirm(null);
     };
 
     window.addEventListener("pointerdown", handlePointerDown);
@@ -2001,12 +2096,20 @@ export default function MainChatView({
     setEditingProjectGroupDraft("");
   };
 
-  const handleConfirmDeleteProject = async () => {
-    if (!projectDeleteConfirm) return;
-    const deleted = await onDeleteProject(projectDeleteConfirm.projectId);
-    if (!deleted) return;
-    setProjectDeleteConfirm(null);
+  const handleDeleteProject = async (project: Project) => {
     setOpenProjectCardMenuId(null);
+    const approved = await requestConfirmation({
+      source: "ui:delete_project",
+      title: "删除空间",
+      summary: "将删除该空间及其全部会话和记忆。",
+      riskLevel: "destructive",
+      details: [],
+      targets: [project.title],
+      warning: "删除后无法恢复。",
+      confirmLabel: "确认删除",
+    });
+    if (!approved) return;
+    await onDeleteProject(project.id);
   };
 
   return (
@@ -2047,8 +2150,8 @@ export default function MainChatView({
           <button
             type="button"
             className="main-chat-nav__item no-drag"
-            title="定时任务"
-            aria-label="定时任务"
+            title="自动化任务"
+            aria-label="自动化任务"
             onClick={onOpenScheduledTasks}
           >
             <Clock3 size={18} strokeWidth={1.8} />
@@ -2128,9 +2231,6 @@ export default function MainChatView({
             <div className="chat-history-panel__projects">
               <div className="chat-history-panel__section task-section">
                 <div className="chat-history-panel__section-head">
-                  <span className="chat-history-panel__section-label">
-                    任务
-                  </span>
                   <button
                     type="button"
                     className="chat-history-panel__section-toggle"
@@ -2145,6 +2245,9 @@ export default function MainChatView({
                       <ChevronDown size={14} strokeWidth={1.8} />
                     )}
                   </button>
+                  <span className="chat-history-panel__section-label">
+                    任务
+                  </span>
                   <span className="chat-history-panel__section-count">
                     {standaloneSessions.length}
                   </span>
@@ -2172,6 +2275,7 @@ export default function MainChatView({
                           tabIndex={0}
                           className={`chat-history-panel__session ${activeChatId === session.id ? "chat-history-panel__session--active" : ""}`}
                           onClick={() => onSelectChat(session.id)}
+                          onContextMenu={openSessionActionsFromContextMenu}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
@@ -2214,12 +2318,6 @@ export default function MainChatView({
 
               <div className="chat-history-panel__section space-section">
                 <div className="chat-history-panel__section-head">
-                  <span className="chat-history-panel__section-label">
-                    空间
-                  </span>
-                  <span className="chat-history-panel__section-count">
-                    {filteredCustomProjects.length}
-                  </span>
                   <button
                     type="button"
                     className="chat-history-panel__section-toggle"
@@ -2234,6 +2332,12 @@ export default function MainChatView({
                       <ChevronDown size={14} strokeWidth={1.8} />
                     )}
                   </button>
+                  <span className="chat-history-panel__section-label">
+                    空间
+                  </span>
+                  <span className="chat-history-panel__section-count">
+                    {filteredCustomProjects.length}
+                  </span>
 
                   <div className="chat-history-panel__section-actions">
                     <div
@@ -2308,15 +2412,14 @@ export default function MainChatView({
                               tabIndex={0}
                               aria-expanded={isExpanded}
                               className="chat-history-panel__space-head"
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setOpenProjectCardMenuId(project.id);
+                              }}
                               onClick={() => {
                                 onSelectProject(project.id);
-                                setExpandedSpaces((current) => {
-                                  const next = new Set(current);
-                                  if (next.has(project.id))
-                                    next.delete(project.id);
-                                  else next.add(project.id);
-                                  return next;
-                                });
+                                toggleSpaceExpanded(project.id);
                               }}
                               onKeyDown={(event) => {
                                 if (
@@ -2325,11 +2428,7 @@ export default function MainChatView({
                                 ) {
                                   event.preventDefault();
                                   onSelectProject(project.id);
-                                  setExpandedSpaces((current) => {
-                                    const next = new Set(current);
-                                    next.add(project.id);
-                                    return next;
-                                  });
+                                  toggleSpaceExpanded(project.id);
                                 }
                               }}
                             >
@@ -2413,68 +2512,13 @@ export default function MainChatView({
                                 </button>
                                 {openProjectCardMenuId === project.id && (
                                   <div className="chat-history-panel__project-dropdown">
-                                    {projectDeleteConfirm?.projectId ===
-                                    project.id ? (
-                                      <div className="chat-topic-panel__menu-confirm chat-history-panel__project-dropdown-confirm">
-                                        <div className="chat-topic-panel__menu-confirm-title">
-                                          {projectDeleteConfirm.title}
-                                        </div>
-                                        <div className="chat-topic-panel__menu-confirm-message">
-                                          {projectDeleteConfirm.message}
-                                        </div>
-                                        <div className="chat-topic-panel__menu-confirm-actions">
-                                          <button
-                                            type="button"
-                                            className="chat-topic-panel__menu-button"
-                                            onClick={(event) => {
-                                              event.stopPropagation();
-                                              setProjectDeleteConfirm(null);
-                                            }}
-                                          >
-                                            取消
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="chat-topic-panel__menu-button chat-topic-panel__menu-button--danger"
-                                            onClick={(event) => {
-                                              event.stopPropagation();
-                                              handleConfirmDeleteProject();
-                                            }}
-                                          >
-                                            确认删除
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={!project.workspacePath}
-                                          onClick={async (event) => {
-                                            event.stopPropagation();
-                                            setOpenProjectCardMenuId(null);
-                                            if (!project.workspacePath) return;
-                                            try {
-                                              await openPath(
-                                                project.workspacePath,
-                                              );
-                                            } catch (error) {
-                                              showProjectNotice(
-                                                `无法打开文件夹：${
-                                                  (error as Error)?.message ??
-                                                  String(error)
-                                                }`,
-                                                "error",
-                                              );
-                                            }
-                                          }}
-                                        >
-                                          <FolderOpen
-                                            size={13}
-                                            strokeWidth={1.8}
+                                        <div className="chat-history-panel__project-dropdown-workspace">
+                                          <OpenWorkspaceMenuItem
+                                            workspacePath={project.workspacePath ?? ""}
+                                            disabled={!project.workspacePath}
+                                            onError={(message) => showProjectNotice(`无法打开工作目录：${message}`, "error")}
                                           />
-                                          <span>打开文件夹</span>
-                                        </button>
+                                        </div>
                                         <button
                                           type="button"
                                           onClick={(event) => {
@@ -2513,11 +2557,7 @@ export default function MainChatView({
                                               className="chat-history-panel__project-dropdown-danger"
                                               onClick={(event) => {
                                                 event.stopPropagation();
-                                                setProjectDeleteConfirm({
-                                                  projectId: project.id,
-                                                  title: "从列表中移除",
-                                                  message: `确认将“${project.title}”从列表中移除吗？相关会话和记忆会一并删除。`,
-                                                });
+                                                void handleDeleteProject(project);
                                               }}
                                             >
                                               <Trash2
@@ -2528,8 +2568,6 @@ export default function MainChatView({
                                             </button>
                                           </>
                                         )}
-                                      </>
-                                    )}
                                   </div>
                                 )}
                               </span>
@@ -2560,6 +2598,7 @@ export default function MainChatView({
                                       tabIndex={0}
                                       className={`chat-history-panel__session ${activeChatId === session.id ? "chat-history-panel__session--active" : ""}`}
                                       onClick={() => onSelectChat(session.id)}
+                                      onContextMenu={openSessionActionsFromContextMenu}
                                       onKeyDown={(event) => {
                                         if (
                                           event.key === "Enter" ||
@@ -2839,7 +2878,7 @@ export default function MainChatView({
                     </div>
                     <div className="main-chat-toolbar__project-copy main-chat-toolbar__project-copy--single-line">
                       <strong>{currentTopicTitle}</strong>
-                      {activeScheduledRun?.task ? <span className="main-chat-toolbar__schedule-badge">定时任务</span> : null}
+                      {activeScheduledRun?.task ? <span className="main-chat-toolbar__schedule-badge">自动化任务</span> : null}
                     </div>
                   </>
                 )}
@@ -3098,11 +3137,6 @@ export default function MainChatView({
                           <img src={omniIconSrc} alt="Omni" />
                         </div>
                         <h2>从当前项目开始</h2>
-                        <p>
-                          {isEmptyGuideCompact
-                            ? "直接输入问题开始对话。需要推荐起步方式时可展开引导。"
-                            : "你可以直接输入问题，也可以从下方选择一个起点。后续任务、工具和技能会默认归属当前项目。"}
-                        </p>
                       </div>
                       {isEmptyGuideCompact && (
                         <button
@@ -3308,68 +3342,86 @@ export default function MainChatView({
 
       <aside className="chat-topic-panel">
         <div className="chat-topic-panel__body">
-          <div className="chat-topic-panel__tabs">
-            {activeScheduledRun?.task ? (
-              <button
-                type="button"
-                className={`chat-topic-panel__tab ${sidePanelTab === "runs" ? "chat-topic-panel__tab--active" : ""}`}
-                onClick={() => setSidePanelTab("runs")}
-              >
-                <span>运行记录</span>
+          <div className="chat-topic-pages" role="tablist" aria-label="工作区页面">
+            {sidePanelPages.map((page) => {
+              const title = page.type === "home" ? "开始"
+                : page.type === "artifacts" ? "产物"
+                : page.type === "changes" ? "变更"
+                : page.type === "jobs" ? "后台任务"
+                : page.type === "terminal" ? page.shellName ?? "终端" : "运行记录";
+              return (
+                <div key={page.id} className={`chat-topic-pages__item${page.id === activeSidePanelPageId ? " is-active" : ""}`}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={page.id === activeSidePanelPageId}
+                    className="chat-topic-pages__select"
+                    onClick={() => setActiveSidePanelPageId(page.id)}
+                  >
+                    {title}
+                    {page.type === "artifacts" && artifactCount > 0 ? <span className="chat-topic-guide__badge">{artifactCount > 99 ? "99+" : artifactCount}</span> : null}
+                  </button>
+                  <button type="button" className="chat-topic-pages__close" aria-label={`关闭${title}页面`} onClick={() => closeSidePanelPage(page.id)}>
+                    <X size={12} strokeWidth={1.8} />
+                  </button>
+                </div>
+              );
+            })}
+            {!sidePanelPages.some((page) => page.type === "home") ? (
+              <button type="button" className="chat-topic-pages__add" aria-label="新建工作区页面" title="新建页面" onClick={addSidePanelPage}>
+                <Plus size={16} strokeWidth={1.8} />
               </button>
             ) : null}
-            <button
-              type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "artifacts" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => setSidePanelTab("artifacts")}
-            >
-              <span>产物</span>
-              {artifactCount > 0 ? (
-                <span className="chat-topic-panel__tab-badge">
-                  {artifactCount > 99 ? "99+" : artifactCount}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "changes" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => {
-                setTopicPanelManualVisible(true);
-                setSidePanelTab("changes");
-              }}
-            >
-              <span>变更</span>
-            </button>
-            <button
-              type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "skills" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => setSidePanelTab("skills")}
-            >
-              <span>技能证据</span>
-            </button>
-            <button
-              type="button"
-              className={`chat-topic-panel__tab ${sidePanelTab === "jobs" ? "chat-topic-panel__tab--active" : ""}`}
-              onClick={() => {
-                setTopicPanelManualVisible(true);
-                setSidePanelTab("jobs");
-              }}
-            >
-              <span>后台任务</span>
-            </button>
           </div>
+          {sidePanelTab === "home" ? (
+            <div className="chat-topic-guide" aria-label="工作区工具">
+              <Compass className="chat-topic-guide__hero" size={48} strokeWidth={1.6} aria-hidden="true" />
+              <div className="chat-topic-guide__entries">
+                <button type="button" className="chat-topic-guide__entry" onClick={() => openSidePanelPage("artifacts")}>
+                  <FolderOpen size={22} strokeWidth={1.8} />
+                  <span className="chat-topic-guide__entry-copy"><strong>产物</strong><small>查看本次对话生成的文件和内容</small></span>
+                  {artifactCount > 0 ? <span className="chat-topic-guide__badge">{artifactCount > 99 ? "99+" : artifactCount}</span> : null}
+                </button>
+                <button type="button" className="chat-topic-guide__entry" onClick={() => openSidePanelPage("changes")}>
+                  <GitCompareArrows size={22} strokeWidth={1.8} />
+                  <span className="chat-topic-guide__entry-copy"><strong>变更</strong><small>查看对话中修改的文件</small></span>
+                </button>
+                {activeScheduledRun?.task ? (
+                  <button type="button" className="chat-topic-guide__entry" onClick={() => openSidePanelPage("runs")}>
+                    <Clock3 size={22} strokeWidth={1.8} />
+                    <span className="chat-topic-guide__entry-copy"><strong>运行记录</strong><small>查看自动化任务的运行结果</small></span>
+                  </button>
+                ) : null}
+                {hasSessionShellJobs ? (
+                  <button type="button" className="chat-topic-guide__entry" onClick={() => openSidePanelPage("jobs")}>
+                    <Terminal size={22} strokeWidth={1.8} />
+                    <span className="chat-topic-guide__entry-copy"><strong>后台任务</strong><small>查看当前对话中的后台命令</small></span>
+                  </button>
+                ) : null}
+                <TerminalGuide onOpen={(shell) => openSidePanelPage("terminal", {
+                  shellPath: shell?.path,
+                  shellName: shell?.name === "命令提示符" ? "cmd.exe" : shell?.name,
+                })} />
+              </div>
+            </div>
+          ) : null}
 
-          {sidePanelTab === "artifacts" ? (
+          {sidePanelPages.some((page) => page.type === "artifacts") ? (
+            <div className="chat-topic-page-content" hidden={sidePanelTab !== "artifacts"}>
             <ArtifactsPanel
               projectId={activeProject?.id ?? null}
               sessionId={activeChatId}
               onJumpToSession={onSelectChat}
+              onClose={() => closeSidePanelPage(activeSidePanelPageId)}
             />
+            </div>
           ) : null}
 
-          {sidePanelTab === "changes" ? (
+          {sidePanelPages.some((page) => page.type === "changes") ? (
+            <div className="chat-topic-page-content" hidden={sidePanelTab !== "changes"}>
             <ChangesPanel
               changes={changesEntries}
+              onClose={() => closeSidePanelPage(activeSidePanelPageId)}
               onRevert={async (entry) => {
                 if (!entry.path) return false;
                 try {
@@ -3379,62 +3431,28 @@ export default function MainChatView({
                   return false;
                 }
 
-          {sidePanelTab === "skills" ? (() => {
-            const skillEvidence = aggregateSkillUsage(
-              [...messages, ...hostSkillUsage.map((record) => ({
-                role: "project",
-                content: "",
-                skillUsage: [record],
-              })) as Message[]],
-              pluginRegistry,
-            );
-            return (
-              <div className="chat-topic-panel__section">
-                <div className="chat-topic-panel__section-title">
-                  <BookOpen size={13} strokeWidth={1.8} />
-                  <span>技能证据</span>
-                  <span className="chat-topic-panel__section-count">{skillEvidence.length}</span>
-                </div>
-                {skillEvidence.length === 0 ? (
-                  <div className="chat-topic-panel__empty">本轮会话还没有技能证据</div>
-                ) : (
-                  <div className="chat-topic-panel__list skill-evidence-list">
-                    {skillEvidence.map((entry) => {
-                      const stateLabel = entry.lastState === "explicit-user-invoked" ? "用户调用"
-                        : entry.lastState === "loaded-by-model" ? "已加载"
-                        : entry.lastState === "load-failed" ? "加载失败"
-                        : "目录可见";
-                      const turnSummary = [
-                        entry.loadedTurns.length ? `加载 ${entry.loadedTurns.length} 轮` : "",
-                        entry.failedTurns.length ? `失败 ${entry.failedTurns.length} 轮` : "",
-                      ].filter(Boolean).join(" · ") || "仅目录可见";
-                      return (
-                        <div
-                          key={entry.skillId}
-                          className="chat-topic-panel__item skill-evidence-item"
-                          title={`${entry.skillId}${entry.lastVersion ? ` v${entry.lastVersion}` : ""}${entry.lastFailureReason ? ` · ${entry.lastFailureReason}` : ""}`}
-                        >
-                          <span className="chat-topic-panel__item-copy">
-                            <span className="chat-topic-panel__item-title">{entry.displayName}</span>
-                            <span className="chat-topic-panel__item-meta">{stateLabel} · {turnSummary}</span>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })() : null}
-
-          {sidePanelTab === "jobs" ? (
-            <ShellJobsPanel sessionId={activeChatId} />
-          ) : null}
               }}
             />
+            </div>
           ) : null}
 
-          {sidePanelTab === "runs" && activeScheduledRun?.task ? (() => {
+          {sidePanelPages.some((page) => page.type === "jobs") && hasSessionShellJobs ? (
+            <div className="chat-topic-page-content" hidden={sidePanelTab !== "jobs"}>
+              <ShellJobsPanel key={activeChatId} sessionId={activeChatId} />
+            </div>
+          ) : null}
+
+          {sidePanelPages.filter((page) => page.type === "terminal").map((page) => (
+            <div key={page.id} className="chat-topic-page-content" hidden={page.id !== activeSidePanelPageId}>
+              <TerminalPanel
+                cwd={activeSessionWorkspace}
+                shellPath={page.shellPath}
+                active={sidePanelTab === "terminal" && page.id === activeSidePanelPageId}
+              />
+            </div>
+          ))}
+
+          {sidePanelPages.some((page) => page.type === "runs") && activeScheduledRun?.task ? <div className="chat-topic-page-content" hidden={sidePanelTab !== "runs"}>{(() => {
             const task = activeScheduledRun.task;
             const runs = scheduledRunHistory
               .filter((entry) => entry.taskId === task.id)
@@ -3501,7 +3519,7 @@ export default function MainChatView({
                 )}
               </div>
             );
-          })() : null}
+          })()}</div> : null}
         </div>
       </aside>
         </div>

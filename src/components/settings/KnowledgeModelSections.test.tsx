@@ -28,11 +28,12 @@ import { getDefaultKnowledgeEmbeddingConfig } from "../../chat/knowledgeEmbeddin
 import { getDefaultKnowledgeMultimodalConfig } from "../../chat/knowledgeMultimodal";
 
 describe("知识库模型设置", () => {
-  it("向量模型状态徽标、列表与弹窗使用主题语义类", async () => {
+  it("向量模型列表与弹窗使用主题语义类", async () => {
     const config = getDefaultKnowledgeEmbeddingConfig();
     render(<KnowledgeEmbeddingSection config={config} onChangeConfig={vi.fn()} />);
 
-    expect(screen.getByText("已关闭")).toHaveClass("omni-knowledge-status-badge");
+    expect(screen.queryByText("已关闭")).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "启用知识库向量化" })).toBeInTheDocument();
     expect(screen.getByText("添加模型")).toHaveClass("omni-knowledge-button--secondary");
 
     fireEvent.click(screen.getByText("添加模型"));

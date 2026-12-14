@@ -62,7 +62,6 @@ export default function KnowledgeCollectionSidebar({
       <div className="flex items-center justify-between gap-3 border-b border-[var(--omni-panel-border)] px-3 py-3">
         <div className="min-w-0">
           <div className="truncate text-base font-semibold tracking-[-0.02em] text-[var(--omni-app-text)]">文件</div>
-          <div className="mt-0.5 text-xs text-[var(--omni-app-muted)]">知识库与分类</div>
         </div>
       </div>
 

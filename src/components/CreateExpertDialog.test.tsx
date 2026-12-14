@@ -117,7 +117,7 @@ describe("CreateExpertDialog", () => {
 
     fillExpertForm("检索专家");
 
-    expect(screen.getByText(/工具和已信任 MCP 由运行环境提供/)).toBeTruthy();
+    expect(screen.queryByText(/工具和已信任 MCP 由运行环境提供/)).toBeNull();
     expect(screen.queryByText("工具")).toBeNull();
     expect(screen.queryByText("MCP 连接器")).toBeNull();
 
@@ -165,7 +165,7 @@ describe("CreateExpertDialog", () => {
 
     // 标题与按钮为编辑态
     expect(screen.getByText("编辑专家")).toBeTruthy();
-    expect(screen.getByText("保存后生成该专家的更新草稿；重新发布前，当前已发布版本保持不变。")).toBeTruthy();
+    expect(screen.queryByText("保存后生成该专家的更新草稿；重新发布前，当前已发布版本保持不变。")).toBeNull();
     fireEvent.change(screen.getByPlaceholderText("这个专家是谁，擅长解决什么类型的问题？"), { target: { value: "修改后的角色" } });
     const selectedSkill = screen.getByRole("button", { name: /代码审查/ });
     expect(selectedSkill.className).toContain("omni-dialog__plugin-chip--active");

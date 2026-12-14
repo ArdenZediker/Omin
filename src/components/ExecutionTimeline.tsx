@@ -153,6 +153,9 @@ export function ExecutionTimeline({
             : []),
         ];
   const visibleItems = items.filter((step, index) => {
+    if (step.type === "tool_call" && step.recovery === "policy-stopped") {
+      return false;
+    }
     if (step.type !== "action" || !step.expertTeamId || !step.backgroundRunId) return true;
     return !items.some((candidate, candidateIndex) =>
       candidateIndex < index
@@ -290,14 +293,15 @@ export function ExecutionTimeline({
           );
         }
         if (step.type === "action") {
-          const Icon = iconByName(step.icon) ?? TerminalIcon;
+          const isPolicySummary = step.title === "搜索调用已停止" || step.title === "工具调用已停止";
+          const Icon = iconByName(isPolicySummary ? "ListChecks" : step.icon) ?? TerminalIcon;
           return (
             <ActionStep
               key={`a-${index}`}
               icon={Icon}
-              verb={step.label}
-              title={step.title}
-              argsSummary={step.detail ?? ""}
+              verb={isPolicySummary ? "整理" : step.label}
+              title={isPolicySummary ? "已有信息" : step.title}
+              argsSummary={isPolicySummary ? "" : step.detail ?? ""}
               file={step.file}
               subSteps={step.subSteps}
               dispatchStatus={step.status}
@@ -416,7 +420,7 @@ function ActionStep({
   onJumpToMessageAnchor?: (anchor: string) => void;
   file?: { path: string; badge: string };
   isError?: boolean;
-  recovery?: "unknown-outcome" | "not-dispatched";
+  recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
   isRunning?: boolean;
   isInterrupted?: boolean;
   hasSuccessResult?: boolean;
@@ -451,11 +455,14 @@ function ActionStep({
   const showSpinner = (isRunning && !effectivelyResolved) || dispatchStatus === "running";
   const showInterrupted =
     (isInterrupted && !effectivelyResolved) || dispatchStatus === "interrupted";
+  const showPolicyStopped = recovery === "policy-stopped";
   const stateClass = recovery === "unknown-outcome"
     ? "exec-action--outcome-unknown"
     : recovery === "not-dispatched"
       ? "exec-action--not-dispatched"
-      : showSpinner
+      : showPolicyStopped
+        ? "exec-action--not-dispatched"
+        : showSpinner
         ? "exec-action--running"
         : showInterrupted
           ? "exec-action--interrupted"
@@ -477,6 +484,8 @@ function ActionStep({
               ? "结果待核对"
               : recovery === "not-dispatched"
                 ? "未派发"
+                : recovery === "policy-stopped"
+                  ? "已拦截"
                 : showSpinner
                   ? `正在${verb}`
                   : showInterrupted
