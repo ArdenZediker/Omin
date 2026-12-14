@@ -42,6 +42,8 @@ export const DEFAULT_BASIC_SETTINGS: BasicSettings = {
   openMainShortcut: DEFAULT_OPEN_MAIN_SHORTCUT,
   switchPreviousModelShortcut: UNSET_SHORTCUT,
   busyEnterBehavior: "steer",
+  autoSearchSessionHistory: false,
+  autoUpdatePersonaProfile: true,
   defaultWorkspacePath: "",
   spaceStorageRootPath: "",
   shellMode: "auto",

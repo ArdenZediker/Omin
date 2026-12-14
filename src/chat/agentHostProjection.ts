@@ -30,6 +30,7 @@ interface PendingTurn {
   turn: number;
   model: string;
   finalAssistant?: AgentMessage;
+  interruptedAssistant?: AgentMessage;
   reasoning: string;
   calls: Map<string, { name: string; arguments: string }>;
   toolResults: ChatToolCallResult[];
@@ -38,6 +39,7 @@ interface PendingTurn {
   usage: ReturnType<typeof emptyAgentUsage>;
   sawUsage: boolean;
   catalogSkills: import("../adapters/types").SkillUsageRecord[];
+  policyStopSummary?: boolean;
   completedSeq: number;
   reason?: Extract<AgentEvent, { type: "turn/completed" }>["payload"]["reason"];
 }
@@ -93,9 +95,10 @@ function createRecoveredMessage(
   orphaned: boolean,
   agentHost: AgentHostTurnMetadata,
 ): Message {
-  const content = turn.finalAssistant ? textBlocks(turn.finalAssistant) : "";
+  const visibleAssistant = turn.interruptedAssistant ?? turn.finalAssistant;
+  const content = visibleAssistant ? textBlocks(visibleAssistant) : "";
   const reasoning = (
-    turn.finalAssistant ? reasoningBlocks(turn.finalAssistant) : ""
+    visibleAssistant ? reasoningBlocks(visibleAssistant) : ""
   ) || turn.reasoning;
   const toolRounds = new Set(turn.toolResults.map((item) => item.round ?? 0)).size;
   const hasUsage = turn.sawUsage && turn.usage.totalTokens > 0;
@@ -214,6 +217,7 @@ export function projectAgentHostTurns(
       case "assistant/message": {
         const turn = ensureTurn(event.payload.turn);
         turn.finalAssistant = event.payload.message;
+        turn.interruptedAssistant = undefined;
         for (const call of toolCallBlocks(event.payload.message)) {
           turn.calls.set(toolCallKey(event.payload.step, call.id), {
             name: call.name,
@@ -226,12 +230,48 @@ export function projectAgentHostTurns(
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }
+      case "assistant/attempt": {
+        const turn = ensureTurn(event.payload.turn);
+        if (event.payload.usage) {
+          addAgentUsage(turn.usage, event.payload.usage);
+          turn.sawUsage = true;
+        }
+        if (event.payload.interrupted) {
+          const content: AgentMessage["content"] = [];
+          for (const chunk of event.payload.stream) {
+            const type = chunk.type === "text-delta" ? "text" : "reasoning";
+            const previous = content[content.length - 1];
+            if (previous?.type === type) previous.text += chunk.text;
+            else content.push({ type, text: chunk.text });
+          }
+          turn.interruptedAssistant = {
+            id: event.payload.attemptId,
+            role: "assistant",
+            content,
+            createdAt: event.at,
+          };
+        }
+        turn.completedSeq = Math.max(turn.completedSeq, event.seq);
+        break;
+      }
       case "tool/call": {
         const turn = ensureTurn(event.payload.turn);
         turn.calls.set(toolCallKey(event.payload.step, event.payload.call.id), {
           name: event.payload.call.name,
           arguments: event.payload.call.arguments,
         });
+        const existing = turn.steps.find((step): step is Extract<ChatStep, { type: "tool_call" }> =>
+          step.type === "tool_call" && step.id === event.payload.call.id);
+        if (!existing) {
+          turn.steps.push({
+            type: "tool_call",
+            id: event.payload.call.id,
+            name: event.payload.call.name,
+            arguments: event.payload.call.arguments,
+            result: "",
+            status: "running",
+          });
+        }
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }
@@ -240,7 +280,23 @@ export function projectAgentHostTurns(
         const key = toolCallKey(event.payload.step, event.payload.callId);
         const call = turn.calls.get(key);
         turn.calls.delete(key);
+        const runningStep = turn.steps.findIndex((step): step is Extract<ChatStep, { type: "tool_call" }> =>
+          step.type === "tool_call" && step.id === event.payload.callId);
         const result = textBlocks(event.payload.message);
+        if (event.payload.recovery === "policy-stopped") {
+          if (runningStep >= 0) turn.steps.splice(runningStep, 1);
+          if (!turn.policyStopSummary) {
+            turn.policyStopSummary = true;
+            turn.steps.push({
+              type: "action",
+              label: "整理",
+              title: "已有信息",
+              icon: "ListChecks",
+            });
+          }
+          turn.completedSeq = Math.max(turn.completedSeq, event.seq);
+          break;
+        }
         turn.toolResults.push({
           id: event.payload.callId,
           name: event.payload.name,
@@ -252,7 +308,7 @@ export function projectAgentHostTurns(
           round: event.payload.step,
           ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
         });
-        turn.steps.push({
+        const step: Extract<ChatStep, { type: "tool_call" }> = {
           type: "tool_call",
           id: event.payload.callId,
           name: event.payload.name,
@@ -262,7 +318,9 @@ export function projectAgentHostTurns(
           ...(event.payload.skillUsage ? { skillUsage: event.payload.skillUsage } : {}),
           ...(event.payload.recovery ? { recovery: event.payload.recovery } : {}),
           ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
-        });
+        };
+        if (runningStep >= 0) turn.steps.splice(runningStep, 1, step);
+        else turn.steps.push(step);
         turn.completedSeq = Math.max(turn.completedSeq, event.seq);
         break;
       }

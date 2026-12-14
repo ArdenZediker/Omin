@@ -90,6 +90,16 @@ export interface AgentToolDefinition {
 
 export class AgentToolRegistry {
   private readonly tools = new Map<string, AgentToolDefinition>();
+  private capturedFrom?: AgentToolRegistry;
+  private capturedSchemas?: AgentToolSchema[];
+
+  capture(): AgentToolRegistry {
+    const snapshot = new AgentToolRegistry();
+    for (const tool of this.tools.values()) snapshot.tools.set(tool.name, tool);
+    snapshot.capturedFrom = this;
+    snapshot.capturedSchemas = structuredClone(this.schemas());
+    return snapshot;
+  }
 
   register(tool: AgentToolDefinition): () => void {
     if (this.tools.has(tool.name)) {
@@ -104,11 +114,12 @@ export class AgentToolRegistry {
   }
 
   get(name: string): AgentToolDefinition | undefined {
-    return this.tools.get(name);
+    const tool = this.tools.get(name);
+    return this.capturedFrom && this.capturedFrom.get(name) !== tool ? undefined : tool;
   }
 
   async executionMode(name: string, argumentsText: string): Promise<ToolExecutionMode> {
-    const tool = this.tools.get(name);
+    const tool = this.get(name);
     if (!tool) return "exclusive";
     if (tool.isConcurrencySafe) {
       try {
@@ -123,6 +134,7 @@ export class AgentToolRegistry {
   }
 
   schemas(): AgentToolSchema[] {
+    if (this.capturedSchemas) return structuredClone(this.capturedSchemas);
     return [...this.tools.values()].map((tool) => ({
       name: tool.name,
       description: tool.description,

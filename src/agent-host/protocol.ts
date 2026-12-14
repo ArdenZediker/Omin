@@ -24,7 +24,7 @@ export interface HostToolResultKey {
 
 export interface HostToolResultReceipt extends HostToolResultKey {
   isError: boolean;
-  recovery?: "unknown-outcome" | "not-dispatched";
+  recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
 }
 
 export type HostRequest =
@@ -53,7 +53,7 @@ export type HostRequest =
       kind: "request";
       id: string;
       command: "session.create";
-      params: { cwd: string; title?: string; project?: { id: string; title?: string }; history?: AgentMessage[] };
+      params: { cwd: string; title?: string; project?: { id: string; title?: string }; history?: AgentMessage[]; contextRefresh?: boolean };
     }
   | {
       kind: "request";
@@ -97,6 +97,28 @@ export type HostRequest =
         trace: import("../chat/compactionTrace").CompactionTrace;
         beforeMessageCount: number;
         afterMessageCount: number;
+        messages?: import("../agent-core").AgentMessage[];
+      };
+    }
+  | {
+      kind: "request";
+      id: string;
+      command: "session.context-refresh";
+      params: { sessionId: AgentSessionId; enabled: boolean; providerId?: string };
+    }
+  | {
+      kind: "request";
+      id: string;
+      command: "session.context";
+      params: {
+        sessionId: AgentSessionId;
+        requestId: string;
+        turn: number;
+        step: number;
+        system?: string;
+        sections?: import("../agent-core").AgentContextSection[];
+        catalogSkills?: import("../adapters/types").SkillUsageRecord[];
+        error?: string;
       };
     }
   | {
@@ -107,6 +129,7 @@ export type HostRequest =
         sessionId: AgentSessionId;
         content: string;
         images?: AgentImage[];
+        userContext?: import("../agent-core").AgentUserContext;
         model: AgentModelConfig;
         system?: string;
         catalogSkills?: import("../adapters/types").SkillUsageRecord[];
@@ -136,6 +159,7 @@ export type HostRequest =
         promptId: string;
         content: string;
         images?: AgentImage[];
+        userContext?: import("../agent-core").AgentUserContext;
         model: AgentModelConfig;
         expectedTurn?: number;
       };
@@ -264,7 +288,7 @@ export type HostResult =
   | { removed: boolean }
   | { running: boolean }
   | { events: AgentEvent[] }
-  | { events: AgentEvent[]; running: boolean }
+  | { events: AgentEvent[]; running: boolean; assistantStream: import("../agent-core").AgentAssistantStreamBaseline }
   | { outcome: AgentRunOutcome | null }
   | { receipts: HostToolResultReceipt[] }
   | { tools: AgentToolSchema[] }

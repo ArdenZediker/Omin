@@ -42,5 +42,10 @@ export interface ModelRequest {
 }
 
 export interface ModelProvider {
+  prepareCall?(config: AgentModelConfig, signal: AbortSignal): Promise<PreparedModelCall>;
+  stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>;
+}
+
+export interface PreparedModelCall {
   stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>;
 }

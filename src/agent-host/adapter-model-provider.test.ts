@@ -86,6 +86,37 @@ describe("AdapterModelProvider", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the prepared adapter after provider reconfiguration and removal", async () => {
+    const adapters: FakeAdapter[] = [];
+    const provider = new AdapterModelProvider((_name, _protocol, config) => {
+      const adapter = new FakeAdapter(config);
+      adapters.push(adapter);
+      return adapter;
+    });
+    provider.configureProvider({ provider: "test", apiKey: "first", protocol: "openai" });
+    const firstRequest = request([]);
+    const first = await provider.prepareCall(firstRequest.config, firstRequest.signal);
+    provider.configureProvider({ provider: "test", apiKey: "second", protocol: "openai" });
+    const second = await provider.prepareCall(firstRequest.config, firstRequest.signal);
+    provider.removeProvider("test");
+    for await (const _event of first.stream(firstRequest)) {}
+    expect(adapters[0].seenRequest).toBeDefined();
+    expect(adapters[1].seenRequest).toBeUndefined();
+    for await (const _event of second.stream(firstRequest)) {}
+    expect(adapters[1].seenRequest).toBeDefined();
+    await expect(provider.prepareCall(MODEL, firstRequest.signal)).rejects.toThrow("not configured");
+  });
+
+  it("rejects changed prepared model configuration before dispatch", async () => {
+    const adapter = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
+    const provider = new AdapterModelProvider(() => adapter);
+    provider.configureProvider({ provider: "test", apiKey: "secret", protocol: "openai" });
+    const modelRequest = request([]);
+    const prepared = await provider.prepareCall(modelRequest.config, modelRequest.signal);
+    expect(() => prepared.stream({ ...modelRequest, config: { ...MODEL, model: "changed" } })).toThrow("configuration changed");
+    expect(adapter.seenRequest).toBeUndefined();
+  });
+
   it("maps Agent messages, stream deltas, usage, and tool calls", async () => {
     const fake = new FakeAdapter({ apiKey: "secret", protocol: "openai" });
     const provider = new AdapterModelProvider(() => fake);

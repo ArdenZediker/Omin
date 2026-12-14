@@ -151,6 +151,20 @@ export class AgentHost {
         this.trackSession(sessionId);
         return { sessionId };
       }
+      case "session.context-refresh":
+        this.trackSession(request.params.sessionId);
+        await this.runtime.configureContextRefresh(request.params.sessionId, request.params.enabled, request.params.providerId);
+        return {};
+      case "session.context":
+        this.trackSession(request.params.sessionId);
+        await this.runtime.provideStepContext(request.params.sessionId, request.params.turn, request.params.step, {
+          requestId: request.params.requestId,
+          ...(request.params.system ? { system: request.params.system } : {}),
+          ...(request.params.sections ? { sections: request.params.sections } : {}),
+          ...(request.params.catalogSkills?.length ? { catalogSkills: request.params.catalogSkills } : {}),
+          ...(request.params.error ? { error: request.params.error } : {}),
+        });
+        return {};
       case "session.fork": {
         const sessionId = await this.runtime.forkSession(
           request.params.sessionId,
@@ -209,6 +223,7 @@ export class AgentHost {
             beforeMessageCount: request.params.beforeMessageCount,
             afterMessageCount: request.params.afterMessageCount,
           },
+          request.params.messages,
         );
         return {};
       case "session.prompt":
@@ -220,6 +235,7 @@ export class AgentHost {
           request.params.content,
           {
             model: request.params.model,
+            ...(request.params.userContext ? { userContext: request.params.userContext } : {}),
             ...(request.params.system ? { system: request.params.system } : {}),
             ...(catalogSkills.length ? { catalogSkills } : {}),
             ...(request.params.images?.length ? { images: request.params.images } : {}),
@@ -258,12 +274,13 @@ export class AgentHost {
         return { promptId };
       }
       case "session.composer-input": {
-        const { sessionId, promptId, content, model, images, expectedTurn } = request.params;
+        const { sessionId, promptId, content, model, images, userContext, expectedTurn } = request.params;
         this.trackSession(sessionId);
         return {
           mode: await this.runtime.submitComposerInput(sessionId, promptId, content, {
             model,
             images,
+            userContext,
             catalogSkills: this.catalogSkillsBySession.get(sessionId),
           }, expectedTurn),
         };

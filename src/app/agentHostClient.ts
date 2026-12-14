@@ -15,6 +15,7 @@ import type {
   HostResult,
 } from "../agent-host/protocol";
 import { modelRegistry } from "../adapters/registry";
+import { resolveContextWindow } from "../adapters/chatOptions";
 import type { ChatToolParam } from "../adapters/types";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
 
@@ -258,11 +259,16 @@ export function createAgentModelConfig(
   if (!model) {
     throw new Error(`No model configuration found for: ${modelId}`);
   }
-  const reasoningEffort = overrides.reasoningEffort ?? model.defaultReasoningEffort;
+  const reasoningEffort = overrides.reasoningEffort
+    ?? model.defaultReasoningEffort
+    ?? (model.thinking ? "medium" : undefined);
   return {
     provider: overrides.provider ?? model.provider,
     model: overrides.model ?? model.requestModelId ?? model.id,
-    maxContextWindow: overrides.maxContextWindow ?? model.maxContextWindow ?? model.maxTokens,
+    maxContextWindow: resolveContextWindow({
+      maxTokens: overrides.maxTokens ?? model.maxOutput,
+      maxContextWindow: overrides.maxContextWindow ?? model.maxContextWindow,
+    }),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(overrides.maxTokens !== undefined
       ? { maxTokens: overrides.maxTokens }
@@ -270,6 +276,11 @@ export function createAgentModelConfig(
         ? { maxTokens: model.maxOutput }
         : {}),
     ...(overrides.temperature !== undefined ? { temperature: overrides.temperature } : {}),
+    ...(overrides.unsupportedParams?.length
+      ? { unsupportedParams: overrides.unsupportedParams }
+      : model.unsupportedParams?.length
+        ? { unsupportedParams: model.unsupportedParams }
+        : {}),
   };
 }
 
@@ -278,6 +289,7 @@ export async function createAgentSession(
   title?: string,
   history?: AgentMessage[],
   project?: { id: string; title?: string },
+  contextRefresh = false,
 ): Promise<AgentSessionId> {
   const result = await requestAgentHost<{ sessionId: AgentSessionId }>(
     "session.create",
@@ -286,9 +298,32 @@ export async function createAgentSession(
       ...(title ? { title } : {}),
       ...(project?.id ? { project } : {}),
       ...(history?.length ? { history } : {}),
+      ...(contextRefresh ? { contextRefresh: true } : {}),
     },
   );
   return result.sessionId;
+}
+
+export async function configureAgentSessionContextRefresh(sessionId: AgentSessionId, enabled: boolean, providerId?: string): Promise<void> {
+  await requestAgentHost("session.context-refresh", { sessionId, enabled, ...(providerId ? { providerId } : {}) });
+}
+
+export async function provideAgentSessionContext(
+  sessionId: AgentSessionId,
+  turn: number,
+  step: number,
+  context: { requestId: string; system?: string; sections?: import("../agent-core").AgentContextSection[]; catalogSkills?: import("../adapters/types").SkillUsageRecord[]; error?: string },
+): Promise<void> {
+  await requestAgentHost("session.context", {
+    sessionId,
+    requestId: context.requestId,
+    turn,
+    step,
+    ...(context.system ? { system: context.system } : {}),
+    ...(context.sections ? { sections: context.sections } : {}),
+    ...(context.catalogSkills?.length ? { catalogSkills: context.catalogSkills } : {}),
+    ...(context.error ? { error: context.error } : {}),
+  });
 }
 
 export async function forkAgentSession(
@@ -358,11 +393,13 @@ export async function compactAgentSession(
   sessionId: AgentSessionId,
   trace: import("../chat/compactionTrace").CompactionTrace,
   counts: { beforeMessageCount: number; afterMessageCount: number },
+  messages?: AgentMessage[],
 ): Promise<void> {
   await requestAgentHost("session.compact", {
     sessionId,
     trace,
     ...counts,
+    ...(messages ? { messages } : {}),
   });
 }
 
@@ -374,12 +411,14 @@ export async function promptAgentSession(
   images?: AgentImage[],
   run?: AgentRunIdentity,
   catalogSkills?: import("../adapters/types").SkillUsageRecord[],
+  userContext?: import("../agent-core").AgentUserContext,
 ): Promise<string> {
   const result = await requestAgentHost<{ promptId: string }>("session.prompt", {
     sessionId,
     content,
     ...(catalogSkills?.length ? { catalogSkills } : {}),
     ...(images?.length ? { images } : {}),
+    ...(userContext ? { userContext } : {}),
     model,
     ...(system ? { system } : {}),
     ...(run ? { run } : {}),

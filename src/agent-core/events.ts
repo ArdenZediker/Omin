@@ -32,6 +32,8 @@ interface AgentEventBase<TType extends string, TPayload> {
   type: TType;
   at: number;
   payload: TPayload;
+  /** False only for process-local notifications that never enter the event store. */
+  durable?: false;
 }
 
 export type AgentEvent =
@@ -42,6 +44,8 @@ export type AgentEvent =
       project?: { id: string; title?: string };
       /** Existing conversation imported from the Omni store when the Host session was created. */
       history?: AgentMessage[];
+      /** Whether the Host asks its client for a fresh runtime context per step. */
+      contextRefresh?: boolean;
       /** Durable prefix source when this session was forked. */
       fork?: {
         sessionId: AgentSessionId;
@@ -67,6 +71,34 @@ export type AgentEvent =
       beforeMessageCount: number;
       /** Request-message count after pressure compaction. */
       afterMessageCount: number;
+      /** Rewritten model-visible history; absent on legacy trace-only receipts. */
+      messages?: AgentMessage[];
+    }>
+  | AgentEventBase<"agent/pre-step", {
+      requestId: string;
+      turn: number;
+      step: number;
+      messages: AgentMessage[];
+      config: AgentModelConfig;
+    }>
+  | AgentEventBase<"session/context", {
+      requestId?: string;
+      turn: number;
+      step: number;
+      system?: string;
+      sections?: import("./types").AgentContextSection[];
+      replacesSeq?: number;
+      changes?: { added: string[]; updated: string[]; removed: string[] };
+      catalogSkills?: import("../adapters/types").SkillUsageRecord[];
+      error?: string;
+    }>
+  | AgentEventBase<"session/context-refresh", {
+      enabled: boolean;
+    }>
+  | AgentEventBase<"runtime/context", {
+      turn: number;
+      step: number;
+      message: AgentMessage;
     }>
   | AgentEventBase<"agent/status", {
       status: "idle" | "running";
@@ -115,10 +147,17 @@ export type AgentEvent =
       turn: number;
       config: AgentModelConfig;
       system?: string;
+      systemContextFingerprint?: string;
+      toolSchemaFingerprint?: string;
+      requestFingerprint?: string;
+      messageCount?: number;
       context?: {
         estimatedTokens: number;
         heuristicTokens?: number;
         budgetTokens: number;
+        mode?: "pressure" | "context-overflow";
+        reservedCompletionTokens?: number;
+        progress?: boolean;
         prunedToolResults: number;
         droppedMessages?: number;
       };
@@ -144,10 +183,23 @@ export type AgentEvent =
       step: number;
       chunk: AgentStreamChunk;
     }>
+  | AgentEventBase<"assistant/stream", import("./assistant-stream").AgentAssistantStreamFrame>
+  | AgentEventBase<"assistant/attempt", {
+      turn: number;
+      step: number;
+      attemptId: string;
+      stream: AgentStreamChunk[];
+      streamRecords?: import("./assistant-stream").AgentStreamRecord[];
+      usage?: AgentTokenUsage;
+      error?: { message: string };
+      interrupted?: boolean;
+    }>
   | AgentEventBase<"assistant/message", {
       turn: number;
       step: number;
       message: AgentMessage;
+      attemptId?: string;
+      streamRecords?: import("./assistant-stream").AgentStreamRecord[];
       usage?: AgentTokenUsage;
       interrupted?: boolean;
     }>
@@ -172,7 +224,7 @@ export type AgentEvent =
       };
       /** Durable, content-free references to artifacts persisted by the client tool. */
       artifacts?: import("../chat/artifacts").Artifact[];
-      recovery?: "unknown-outcome" | "not-dispatched";
+      recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
     }>
   | AgentEventBase<"step/completed", {
       turn: number;

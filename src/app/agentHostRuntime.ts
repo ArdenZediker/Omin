@@ -4,6 +4,7 @@ import type {
   AgentImage,
   AgentMessage,
   AgentRunIdentity,
+  AgentAssistantStreamBaseline,
   AgentUsage,
 } from "../agent-core";
 import { invoke } from "@tauri-apps/api/core";
@@ -16,6 +17,7 @@ import {
   toolCallBlocks,
 } from "../agent-core";
 import type { AgentRunOutcome } from "../agent-core/run-projection";
+import { AgentHostAssistantStream } from "./agentHostAssistantStream";
 import type {
   AgentHostTurnMetadata,
   ChatToolCall,
@@ -33,7 +35,6 @@ import type {
 } from "../chat/types";
 import type { WorkspaceChangesSummary } from "../chat/fileDiff";
 import type { ToolCallOutcome } from "../chat/engine";
-import { compactHistoryNow } from "../chat/engine";
 import type { CompactionTrace } from "../chat/compactionTrace";
 import type { KnowledgeContextResult } from "../chat/knowledgeTypes";
 import { findBackgroundDispatchTurn } from "../chat/backgroundRunDetails";
@@ -49,6 +50,7 @@ import {
 } from "../chat/agentHostProjection";
 
 export type { AgentHostTurnOutlineEntry };
+export { createAgentModelConfig };
 
 /** Host 事件中的持久技能证据；轮次号用于跨轮聚合。 */
 export type AgentHostSkillUsageEvidence = SkillUsageRecord & { turn?: number };
@@ -59,14 +61,15 @@ import {
   acknowledgeAgentHostClientToolCall,
   cancelAgentSession,
   configureAgentSessionTools,
+  configureAgentSessionContextRefresh,
   createAgentModelConfig,
   createAgentSession,
   deleteAgentSession,
   forkAgentSession,
   ensureAgentHost,
   failAgentHostClientToolCall,
-  compactAgentSession,
   promptAgentSession,
+  provideAgentSessionContext,
   readAgentEvents,
   readAgentHostClientToolDeliveries,
   respondAgentHostClientToolCall,
@@ -81,14 +84,23 @@ import {
   waitAgentSessionIdle,
 } from "./agentHostClient";
 
-export async function inspectAgentHostRun(omniSessionId: string): Promise<{ hostSessionId: string; events: AgentEvent[]; running: boolean }> {
+export async function inspectAgentHostRun(omniSessionId: string): Promise<{
+  hostSessionId: string;
+  events: AgentEvent[];
+  running: boolean;
+  assistantStream: AgentAssistantStreamBaseline;
+}> {
   const sessionId = readSessionMap()[omniSessionId]?.hostSessionId;
-  if (!sessionId) return { hostSessionId: "", events: [], running: false };
+  if (!sessionId) return { hostSessionId: "", events: [], running: false, assistantStream: { revision: 0 } };
   await rehydrateAgentHostProviders(await startAgentHost());
-  const snapshot = await requestAgentHost<{ events: AgentEvent[]; running: boolean }>("session.inspect", { sessionId });
+  const snapshot = await requestAgentHost<{
+    events: AgentEvent[];
+    running: boolean;
+    assistantStream: AgentAssistantStreamBaseline;
+  }>("session.inspect", { sessionId });
   return readSessionMap()[omniSessionId]?.hostSessionId === sessionId
     ? { ...snapshot, hostSessionId: sessionId }
-    : { hostSessionId: "", events: [], running: false };
+    : { hostSessionId: "", events: [], running: false, assistantStream: { revision: 0 } };
 }
 
 /**
@@ -400,6 +412,7 @@ export interface AgentHostTurnOptions {
   history: Message[];
   prompt: string;
   images?: AgentImage[];
+  userContext?: import("../agent-core").AgentUserContext;
   modelId: string;
   system?: string;
   knowledgeContext?: KnowledgeContextResult | null;
@@ -407,6 +420,12 @@ export interface AgentHostTurnOptions {
   skillUsage?: SkillUsageRecord[];
   /** Host 发送前压力压缩的只读轨迹；已压缩历史不持久化。 */
   onCompactionTrace?: (trace: CompactionTrace) => void;
+  /** Rebuild project/persona/knowledge/skill context before each Host model step. */
+  refreshContext?: (messages: Message[], turn: number, step: number, config: import("../agent-core").AgentModelConfig) => Promise<{
+    system?: string;
+    sections?: import("../agent-core").AgentContextSection[];
+    skillUsage?: SkillUsageRecord[];
+  }>;
   tools?: ChatToolParam[];
   executeClientToolCall?: (
     call: ChatToolCall,
@@ -416,6 +435,8 @@ export interface AgentHostTurnOptions {
   runIdentity?: AgentRunIdentity;
   /** Omni project identity persisted on new Host sessions for run-detail labels. */
   project?: { id: string; title?: string };
+  /** Complete UI model preferences, so Host requests match the normal chat engine. */
+  modelConfig?: import("../agent-core").AgentModelConfig;
   /** Marks scheduled/recovered runs so client tools cannot hang on a missing UI. */
   unattended?: boolean;
   resumeQueuedRun?: { promptId: string; runId: string };
@@ -424,6 +445,8 @@ export interface AgentHostTurnOptions {
   onToolStep?: (step: ChatStep) => void;
   onInterruptedTurn?: (turn: AgentHostTurnMetadata) => void;
   onInterruptedQueue?: (replies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>) => void;
+  /** Projects each completed Host turn before the whole queued run settles. */
+  onTurnCompleted?: (replies: NonNullable<ChatExecutionResult["agentHostTurnReplies"]>) => void;
   onPromptAdmitted?: (promptId: string) => void;
   onPromptQueued?: (sessionId: string, promptId: string) => void;
 }
@@ -433,6 +456,7 @@ export interface AgentHostSteerOptions {
   content: string;
   images?: AgentImage[];
   modelId: string;
+  modelConfig?: import("../agent-core").AgentModelConfig;
   system?: string;
   skillUsage?: SkillUsageRecord[];
   /** Upper bound for waiting until the current Host turn enters running state. */
@@ -451,7 +475,9 @@ interface AgentHostComposerInputOptions {
   promptId: string;
   content: string;
   images?: AgentImage[];
+  userContext?: import("../agent-core").AgentUserContext;
   modelId: string;
+  modelConfig?: import("../agent-core").AgentModelConfig;
   expected?: AgentHostSteerOptions["expected"];
 }
 
@@ -523,6 +549,10 @@ export function toAgentHostHistory(messages: Message[]): AgentMessage[] {
       role: message.role === "project" ? "assistant" : message.role,
       content: messageBlocks(message),
       createdAt: Date.now(),
+      ...(message.role === "user" ? { userContext: {
+        hasAttachments: Boolean(message.hasAttachments || message.attachments?.length),
+        ...(message.selectedKnowledgeCollection ? { selectedKnowledgeCollection: message.selectedKnowledgeCollection } : {}),
+      } } : {}),
       ...(message.role === "tool"
         ? {
             source: {
@@ -596,6 +626,26 @@ function eventMessageText(event: Extract<AgentEvent, { type: "tool/result" }>): 
   return textBlocks(event.payload.message);
 }
 
+function messagesForContextRefresh(snapshot: readonly AgentMessage[]): Message[] {
+  return snapshot.map((message) => {
+    const content = textBlocks(message);
+    const reasoning = reasoningBlocks(message);
+    const calls = toolCallBlocks(message);
+    return {
+      role: message.role,
+      content,
+      ...(message.userContext ?? {}),
+      ...(reasoning ? { reasoning } : {}),
+      ...(message.content.some((block) => block.type === "image")
+        ? { images: message.content.flatMap((block) => block.type === "image" ? [{ ...block.image }] : []) }
+        : {}),
+      ...(calls.length ? { toolCalls: calls } : {}),
+      ...(typeof message.source?.callId === "string" ? { toolCallId: message.source.callId } : {}),
+      ...(typeof message.source?.name === "string" ? { toolCallName: message.source.name } : {}),
+    };
+  });
+}
+
 /**
  * Executes one Host turn and projects its durable events back into the existing
  * Omni chat result contract. The Host remains the owner of turn state and tool
@@ -625,27 +675,8 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
   }
   options.signal?.throwIfAborted();
 
-  if (options.history.length > 0) {
-    try {
-      const pressure = await compactHistoryNow({
-        model: options.modelId,
-        requestMessages: options.history,
-        trigger: "precheck",
-        signal: options.signal,
-      });
-      if (pressure.compaction?.trace) {
-        options.onCompactionTrace?.(pressure.compaction.trace);
-        await compactAgentSession(hostSessionId, pressure.compaction.trace, {
-          beforeMessageCount: options.history.length,
-          afterMessageCount: pressure.messages.length,
-        });
-      }
-    } catch {
-      // Pressure compaction is advisory only; never block the Host turn.
-    }
-  }
-
   const startedAt = performance.now();
+  const contextProviderId = crypto.randomUUID();
   const omniSessionId = options.omniSessionId;
   const turnEvents: AgentEvent[] = [];
   const usage = emptyAgentUsage();
@@ -660,6 +691,7 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
   const toolResults: ChatToolCallResult[] = [];
   const toolResultsByTurn = new Map<number, ChatToolCallResult[]>();
   const toolStepsByTurn = new Map<number, ChatStep[]>();
+  const policyStopSummaryTurns = new Set<number>();
   const skillUsageMap = new Map<string, SkillUsageRecord>();
   for (const record of options.skillUsage ?? []) {
     skillUsageMap.set(`${record.state}:${record.skillId}:${record.contentHash}`, record);
@@ -670,6 +702,9 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
   >>();
   const pendingCalls = new Map<string, ChatToolCall>();
   const clientToolControllers = new Map<string, AbortController>();
+  const assistantStream = new AgentHostAssistantStream();
+  const deliveredEventSeqs = new Set<number>();
+  let firstObservedTurn: number | undefined;
   const seenClientCalls = new Set<string>();
   const earlyClientCancels = new Set<string>();
   const toolKey = (turn: number, step: number, callId: string) => `${turn}:${step}:${callId}`;
@@ -697,6 +732,7 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
     unlistenClientTools?.();
     if (cancelSettleTimer !== undefined) clearTimeout(cancelSettleTimer);
     options.signal?.removeEventListener("abort", onAbort);
+    void configureAgentSessionContextRefresh(hostSessionId, false, contextProviderId).catch(() => undefined);
   };
   const settleRejected = (error: unknown) => {
     if (closed) return;
@@ -809,6 +845,39 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
     });
   };
 
+  const emittedTurns = new Set<number>();
+  const emitCompletedTurn = (turn: AgentHostTurnMetadata) => {
+    if (!options.onTurnCompleted || emittedTurns.has(turn.turn) || terminalError) return;
+    const promptIdsByTurn = new Map<number, string[]>();
+    for (const event of turnEvents) {
+      if (event.type !== "user/message") continue;
+      const promptIds = promptIdsByTurn.get(event.payload.turn) ?? [];
+      promptIds.push(event.payload.message.id);
+      promptIdsByTurn.set(event.payload.turn, promptIds);
+    }
+    const reply = projectAgentHostTurns(turnEvents, hostSessionId)
+      .filter(({ agentHost }) => agentHost.turn === turn.turn && promptIdsByTurn.has(agentHost.turn))
+      .map(({ agentHost, message }) => {
+        const results = toolResultsByTurn.get(agentHost.turn);
+        const steps = toolStepsByTurn.get(agentHost.turn);
+        const skillUsage = results?.flatMap((result) => result.skillUsage ? [result.skillUsage] : []) ?? [];
+        if (emittedTurns.size === 0) skillUsage.unshift(...(options.skillUsage ?? []));
+        return {
+          turn: agentHost.turn,
+          promptIds: promptIdsByTurn.get(agentHost.turn) ?? [],
+          message: {
+            ...message,
+            ...(results?.length ? { toolCallResults: results } : {}),
+            ...(steps?.length ? { steps } : {}),
+            ...(skillUsage.length ? { skillUsage } : {}),
+          },
+        };
+      })[0];
+    if (!reply) return;
+    emittedTurns.add(turn.turn);
+    options.onTurnCompleted([reply]);
+  };
+
   try {
     const executeClientToolCall = options.executeClientToolCall;
     if (executeClientToolCall) {
@@ -904,13 +973,38 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
         return resultPromise;
       }
     }
-    unlisten = await subscribeAgentHostEvents((notification) => {
-      if (closed || !submissionStarted || notification.kind !== "event") return;
-      const event = notification.event;
-      if (event.sessionId !== hostSessionId) return;
-      if (event.type !== "assistant/chunk") turnEvents.push(event);
+    const presentEvent = (event: AgentEvent) => {
+      if (closed) return;
+      if (event.durable !== false) {
+        if (deliveredEventSeqs.has(event.seq)) return;
+        deliveredEventSeqs.add(event.seq);
+      }
+      if (event.durable !== false && event.type !== "assistant/chunk") turnEvents.push(event);
 
       switch (event.type) {
+        case "session/compacted":
+          options.onCompactionTrace?.(event.payload.trace);
+          break;
+        case "agent/pre-step":
+          if (options.refreshContext) {
+            void options.refreshContext(
+              messagesForContextRefresh(event.payload.messages),
+              event.payload.turn,
+              event.payload.step,
+              event.payload.config,
+            ).then((context) => provideAgentSessionContext(hostSessionId, event.payload.turn, event.payload.step, {
+              requestId: event.payload.requestId,
+              ...(context.system ? { system: context.system } : {}),
+              ...(context.sections ? { sections: context.sections } : {}),
+              ...(context.skillUsage?.length ? { catalogSkills: context.skillUsage } : {}),
+            })).catch(async (error: unknown) => {
+              await provideAgentSessionContext(hostSessionId, event.payload.turn, event.payload.step, {
+                requestId: event.payload.requestId,
+                error: error instanceof Error ? error.message : String(error),
+              }).catch(() => undefined);
+            });
+          }
+          break;
         case "user/message":
           options.onPromptAdmitted?.(event.payload.message.id);
           break;
@@ -942,14 +1036,68 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
             pendingCalls.set(toolKey(event.payload.turn, event.payload.step, call.id), call);
           }
           break;
-        case "tool/call":
-          pendingCalls.set(toolKey(event.payload.turn, event.payload.step, event.payload.call.id), event.payload.call);
+        case "assistant/attempt":
+          if (event.payload.usage) addAgentUsage(usage, event.payload.usage);
           break;
+        case "tool/call":
+        {
+          const call = event.payload.call;
+          const callKey = toolKey(event.payload.turn, event.payload.step, call.id);
+          pendingCalls.set(callKey, call);
+          const runningStep: ChatStep = {
+            type: "tool_call",
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            result: "",
+            status: "running",
+          };
+          toolSteps.push(runningStep);
+          const turnSteps = toolStepsByTurn.get(event.payload.turn) ?? [];
+          turnSteps.push(runningStep);
+          toolStepsByTurn.set(event.payload.turn, turnSteps);
+          options.onToolStep?.(runningStep);
+          break;
+        }
         case "tool/result": {
           const callKey = toolKey(event.payload.turn, event.payload.step, event.payload.callId);
           const call = pendingCalls.get(callKey);
           pendingCalls.delete(callKey);
           const text = eventMessageText(event);
+          if (event.payload.recovery === "policy-stopped") {
+            const turn = event.payload.turn;
+            const removeCall = (steps: ChatStep[]) => {
+              for (let index = steps.length - 1; index >= 0; index -= 1) {
+                const step = steps[index];
+                if (step.type === "tool_call" && step.id === event.payload.callId) steps.splice(index, 1);
+              }
+            };
+            removeCall(toolSteps);
+            const turnSteps = toolStepsByTurn.get(turn) ?? [];
+            removeCall(turnSteps);
+            options.onToolStep?.({
+              type: "tool_call",
+              id: event.payload.callId,
+              name: event.payload.name,
+              arguments: call?.arguments ?? "",
+              result: text,
+              recovery: "policy-stopped",
+            });
+            if (!policyStopSummaryTurns.has(turn)) {
+              policyStopSummaryTurns.add(turn);
+              const summaryStep: ChatStep = {
+                type: "action",
+                label: "整理",
+                title: "已有信息",
+                icon: "ListChecks",
+              };
+              toolSteps.push(summaryStep);
+              turnSteps.push(summaryStep);
+              toolStepsByTurn.set(turn, turnSteps);
+              options.onToolStep?.(summaryStep);
+            }
+            break;
+          }
           const clientMetadata = event.payload.recovery ? undefined : clientToolMetadata.get(callKey);
           if (event.payload.name === "use_skill" && clientMetadata?.skillUsage) {
             const record = clientMetadata.skillUsage;
@@ -998,8 +1146,16 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
               : {}),
             ...(event.payload.artifacts?.length ? { artifacts: event.payload.artifacts } : {}),
           };
-          toolSteps.push(step);
-          turnSteps.push(step);
+          const runningIndexFromEnd = [...toolSteps].reverse().findIndex((candidate) =>
+            candidate.type === "tool_call" && candidate.id === event.payload.callId && candidate.status === "running");
+          const runningIndex = runningIndexFromEnd >= 0 ? toolSteps.length - 1 - runningIndexFromEnd : -1;
+          if (runningIndex >= 0) toolSteps.splice(runningIndex, 1, step);
+          else toolSteps.push(step);
+          const turnRunningIndexFromEnd = [...turnSteps].reverse().findIndex((candidate) =>
+            candidate.type === "tool_call" && candidate.id === event.payload.callId && candidate.status === "running");
+          const turnRunningIndex = turnRunningIndexFromEnd >= 0 ? turnSteps.length - 1 - turnRunningIndexFromEnd : -1;
+          if (turnRunningIndex >= 0) turnSteps.splice(turnRunningIndex, 1, step);
+          else turnSteps.push(step);
           options.onToolStep?.(step);
           if (clientMetadata?.artifact) {
             const artifactStep: ChatStep = {
@@ -1022,6 +1178,9 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
             turn: event.payload.turn,
             completedSeq: event.seq,
           };
+          if (event.payload.reason.kind === "completed" || event.payload.reason.kind === "max-tokens") {
+            emitCompletedTurn(completedTurn);
+          }
           if (event.payload.reason.kind === "aborted") {
             terminalError = new DOMException("Request aborted", "AbortError");
             options.onInterruptedTurn?.({ ...completedTurn, interrupted: true });
@@ -1032,6 +1191,49 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
           break;
         default:
           break;
+      }
+    };
+    let baselineRequest: Promise<void> | undefined;
+    let bufferedEvents: AgentEvent[] = [];
+    const receiveEvent = (event: AgentEvent) => {
+      if (event.type === "assistant/stream" && event.payload.type === "start") {
+        firstObservedTurn ??= event.payload.turn;
+      } else if (event.type === "turn/started") {
+        firstObservedTurn ??= event.payload.turn;
+      }
+      for (const presented of assistantStream.accept(event)) presentEvent(presented);
+    };
+    const refreshStream = () => {
+      if (baselineRequest || closed) return;
+      baselineRequest = requestAgentHost<{
+        events: AgentEvent[];
+        running: boolean;
+        assistantStream: AgentAssistantStreamBaseline;
+      }>("session.inspect", { sessionId: hostSessionId }).then((snapshot) => {
+        if (closed) return;
+        firstObservedTurn ??= snapshot.assistantStream.activeAttempt?.turn;
+        const relevant = snapshot.events.filter((event) => "turn" in event.payload
+          && typeof event.payload.turn === "number"
+          && firstObservedTurn !== undefined && event.payload.turn >= firstObservedTurn);
+        for (const event of assistantStream.replace(snapshot.assistantStream, relevant)) presentEvent(event);
+      }).catch((error: unknown) => {
+        settleRejected(error instanceof Error ? error : new Error(String(error)));
+      }).finally(() => {
+        baselineRequest = undefined;
+        const buffered = bufferedEvents;
+        bufferedEvents = [];
+        for (const event of buffered) receiveEvent(event);
+        if (assistantStream.needsBaseline && !closed) refreshStream();
+      });
+    };
+    unlisten = await subscribeAgentHostEvents((notification) => {
+      if (closed || !submissionStarted || notification.kind !== "event") return;
+      const event = notification.event;
+      if (event.sessionId !== hostSessionId) return;
+      if (baselineRequest) bufferedEvents.push(event);
+      else {
+        receiveEvent(event);
+        if (assistantStream.needsBaseline) refreshStream();
       }
     });
   } catch (error: unknown) {
@@ -1044,6 +1246,8 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
     return resultPromise;
   }
   try {
+    await configureAgentSessionContextRefresh(hostSessionId, Boolean(options.refreshContext), contextProviderId);
+    options.signal?.throwIfAborted();
     submissionStarted = true;
     // The event is best-effort; query the durable delivery ledger after the
     // listener is installed so a WebView reconnect can recover a call that
@@ -1055,7 +1259,7 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
       : await promptAgentSession(
         hostSessionId,
         options.prompt,
-        createAgentModelConfig(options.modelId),
+        options.modelConfig ?? createAgentModelConfig(options.modelId),
         options.system,
         options.images,
         options.runIdentity
@@ -1065,6 +1269,7 @@ async function runAgentHostTurnCore(options: AgentHostTurnOptions): Promise<Chat
             }
           : undefined,
         options.skillUsage,
+        options.userContext,
       );
     recoverClientToolDeliveries?.();
     if (options.resumeQueuedRun) {
@@ -1139,7 +1344,7 @@ export async function steerAgentHostTurn(
   await ensureAgentHost();
   if (options.expected) {
     return steerAgentSession(
-      options.expected.sessionId, options.content, createAgentModelConfig(options.modelId),
+      options.expected.sessionId, options.content, options.modelConfig ?? createAgentModelConfig(options.modelId),
       options.system, options.images, options.expected.turn,
     );
   }
@@ -1166,7 +1371,7 @@ export async function steerAgentHostTurn(
   return steerAgentSession(
     hostSessionId,
     options.content,
-    createAgentModelConfig(options.modelId),
+    options.modelConfig ?? createAgentModelConfig(options.modelId),
     options.system,
     options.images,
     undefined,
@@ -1184,8 +1389,9 @@ export async function submitAgentHostComposerInput(options: AgentHostComposerInp
     sessionId: hostSessionId,
     promptId: options.promptId,
     content: options.content,
-    model: createAgentModelConfig(options.modelId),
+    model: options.modelConfig ?? createAgentModelConfig(options.modelId),
     ...(options.images?.length ? { images: options.images } : {}),
+    ...(options.userContext ? { userContext: options.userContext } : {}),
     ...(options.expected ? { expectedTurn: options.expected.turn } : {}),
   });
   return mode;

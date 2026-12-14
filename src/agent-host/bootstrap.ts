@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   AgentRuntime,
+  AgentPromptProviders,
   AgentToolRegistry,
   JsonlSessionEventStore,
   type SessionEventStore,
@@ -11,6 +12,7 @@ import { FileEventLogPort } from "./node-event-log";
 import { ScheduledTaskHostController } from "./schedule-controller";
 import { FileScheduleWakeStore } from "./schedule-wake-store";
 import { FileScheduleTaskStore } from "./schedule-task-store";
+import { createProjectInstructionsProvider } from "./project-instructions";
 
 export interface PersistentAgentHostOptions {
   dataDir: string;
@@ -33,9 +35,12 @@ export function createPersistentAgentHost(
   const store = options.store
     ?? new JsonlSessionEventStore(new FileEventLogPort(options.dataDir));
   const providers = new AdapterModelProvider();
+  const promptProviders = new AgentPromptProviders();
+  promptProviders.register(createProjectInstructionsProvider());
   const runtime = new AgentRuntime({
     store,
     model: providers,
+    promptProviders,
     tools: options.tools ?? new AgentToolRegistry(),
   });
   let host: AgentHost;

@@ -10,9 +10,15 @@ export function projectMessages(events: readonly AgentEvent[]): AgentMessage[] {
   for (const event of events) {
     switch (event.type) {
       case "user/message":
+      case "runtime/context":
       case "assistant/message":
       case "tool/result":
         messages.push(event.payload.message);
+        break;
+      case "session/compacted":
+        if (event.payload.messages) {
+          messages.splice(0, messages.length, ...event.payload.messages);
+        }
         break;
       default:
         break;

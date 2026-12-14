@@ -6,6 +6,9 @@ const TOOL_RESULT_INLINE_LIMIT = 8_192;
 const TOOL_RESULT_HEAD = 4_096;
 const TOOL_RESULT_TAIL = 1_024;
 const CONTEXT_PRESSURE_RATIO = 0.8;
+const CONTEXT_OVERFLOW_RATIO = 0.98;
+export const COMPACTION_NOTICE_ID = "context-compaction-notice";
+
 const COMPACTION_NOTICE = "Earlier conversation omitted to fit context; rely on retained messages.";
 
 export interface AgentContextPreparation {
@@ -13,6 +16,7 @@ export interface AgentContextPreparation {
   estimatedTokens: number;
   heuristicTokens: number;
   budgetTokens: number;
+  reservedCompletionTokens: number;
   beforeTokens: number;
   prunedResults: number;
   droppedMessages: number;
@@ -76,24 +80,42 @@ export function prepareAgentContext(options: {
   tools: AgentToolSchema[];
   contextWindow?: number;
   usageAnchor?: AgentContextUsageAnchor;
+  mode?: "pressure" | "context-overflow";
+  reservedCompletionTokens?: number;
+  protectedMessageIds?: readonly string[];
 }): AgentContextPreparation {
   const heuristicTokens = estimateContextTokens(options.messages, options.system, options.tools);
   const measuredTokens = (heuristic: number) => {
     const anchor = options.usageAnchor;
     if (!anchor || anchor.promptTokens < anchor.estimatedTokens) return heuristic;
-    return Math.max(0, anchor.promptTokens + heuristic - anchor.estimatedTokens);
+    const deltaTokens = heuristic - anchor.estimatedTokens;
+    return Math.max(0, anchor.promptTokens + deltaTokens);
   };
   const beforeTokens = measuredTokens(heuristicTokens);
   const contextWindow = Number.isFinite(options.contextWindow) && (options.contextWindow ?? 0) > 0
     ? options.contextWindow!
     : 128_000;
-  const budgetTokens = Math.floor(contextWindow * CONTEXT_PRESSURE_RATIO);
+  const requestedReserve = Number.isFinite(options.reservedCompletionTokens)
+    && (options.reservedCompletionTokens ?? 0) > 0
+    ? options.reservedCompletionTokens!
+    : 0;
+  const completionReserveTokens = requestedReserve;
+  const normalBudget = Math.max(0, Math.floor(
+    (options.mode === "context-overflow"
+      ? contextWindow * CONTEXT_OVERFLOW_RATIO
+      : contextWindow * CONTEXT_PRESSURE_RATIO)
+    - completionReserveTokens,
+  ));
+  const budgetTokens = options.mode === "context-overflow"
+    ? Math.min(normalBudget, Math.floor(beforeTokens * 0.75))
+    : normalBudget;
   if (beforeTokens <= budgetTokens) {
     return {
       messages: options.messages,
       estimatedTokens: beforeTokens,
       heuristicTokens,
       budgetTokens,
+      reservedCompletionTokens: completionReserveTokens,
       beforeTokens,
       prunedResults: 0,
       droppedMessages: 0,
@@ -108,10 +130,24 @@ export function prepareAgentContext(options: {
   });
   let compactedMessages = messages;
   let droppedMessages = 0;
+  const protectedIds = new Set(options.protectedMessageIds);
+  const canDropPrefix = (candidate: AgentMessage[], boundary: number): boolean => {
+    const prefix = candidate.slice(0, boundary);
+    if (prefix.some((message) => protectedIds.has(message.id))) return false;
+    const prefixCalls = new Set(prefix.flatMap((message) => message.content.flatMap((block) =>
+      block.type === "tool-call" ? [block.call.id] : [])));
+    const retained = candidate.slice(boundary);
+    const retainedCalls = new Set(retained.flatMap((message) => message.content.flatMap((block) =>
+      block.type === "tool-call" ? [block.call.id] : [])));
+    return !retained.some((message) => message.role === "tool"
+      && typeof message.source?.callId === "string" && prefixCalls.has(message.source.callId))
+      && !prefix.some((message) => message.role === "tool"
+        && typeof message.source?.callId === "string" && retainedCalls.has(message.source.callId));
+  };
   const measuredMessages = (candidate: AgentMessage[]) => {
     const marked = droppedMessages > 0
       ? [{
-          id: "context-compaction-notice",
+          id: COMPACTION_NOTICE_ID,
           role: "assistant" as const,
           content: [{ type: "text" as const, text: COMPACTION_NOTICE }],
           createdAt: candidate[0]?.createdAt ?? Date.now(),
@@ -121,7 +157,8 @@ export function prepareAgentContext(options: {
   };
   if (measuredMessages(compactedMessages) > budgetTokens) {
     while (measuredMessages(compactedMessages) > budgetTokens) {
-      const nextTurnStart = compactedMessages.findIndex((message, index) => index > 0 && message.role === "user");
+      const nextTurnStart = compactedMessages.findIndex((message, index) =>
+        index > 0 && message.role === "user" && canDropPrefix(compactedMessages, index));
       if (nextTurnStart < 0) break;
       droppedMessages += nextTurnStart;
       compactedMessages = compactedMessages.slice(nextTurnStart);
@@ -129,7 +166,7 @@ export function prepareAgentContext(options: {
   }
   if (droppedMessages > 0) {
     compactedMessages = [{
-      id: "context-compaction-notice",
+    id: COMPACTION_NOTICE_ID,
       role: "assistant",
       content: [{ type: "text", text: COMPACTION_NOTICE }],
       createdAt: compactedMessages[0]?.createdAt ?? Date.now(),
@@ -141,6 +178,7 @@ export function prepareAgentContext(options: {
     estimatedTokens: measuredTokens(finalHeuristicTokens),
     heuristicTokens: finalHeuristicTokens,
     budgetTokens,
+    reservedCompletionTokens: completionReserveTokens,
     beforeTokens,
     prunedResults,
     droppedMessages,

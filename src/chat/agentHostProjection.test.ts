@@ -172,6 +172,34 @@ describe("Agent Host transcript projection", () => {
       .map((step) => step.recovery)).toEqual(["unknown-outcome", "not-dispatched"]);
   });
 
+  it("collapses policy-stopped tool batches into one explanatory action", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 1 } }, 1),
+      ...["call-1", "call-2"].flatMap((callId, index) => [
+        event({ type: "tool/call", payload: {
+          turn: 1, step: index + 1,
+          call: { id: callId, name: "web_search", arguments: '{"query":"same query"}' },
+        } }, 2 + index * 2),
+        event({ type: "tool/result", payload: {
+          turn: 1, step: index + 1, callId, name: "web_search", isError: true,
+          recovery: "policy-stopped",
+          message: { id: `result-${index}`, role: "tool", createdAt: 3 + index * 2, content: [{ type: "text", text: "重复调用已停止，沿用已有结果。" }] },
+        } }, 3 + index * 2),
+      ]),
+      event({ type: "assistant/message", payload: {
+        turn: 1, step: 3,
+        message: { id: "final", role: "assistant", createdAt: 7, content: [{ type: "text", text: "最终答复" }] },
+      } }, 6),
+      event({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } }, 7),
+    ], "host-1");
+
+    expect(turns[0].message.toolCallResults).toBeUndefined();
+    expect(turns[0].message.steps?.filter((step) => step.type === "tool_call")).toHaveLength(0);
+    expect(turns[0].message.steps?.filter((step) => step.type === "action")).toMatchObject([
+      { title: "已有信息", label: "整理" },
+    ]);
+  });
+
   it("recovers durable skill evidence into messages and tool results", () => {
     const turns = projectAgentHostTurns([
       event({ type: "turn/started", payload: { turn: 1 } }, 1),
@@ -433,6 +461,30 @@ describe("Agent Host transcript projection", () => {
         turn: 3,
         completedSeq: 20,
       },
+    });
+  });
+
+  it("shows cancelled partial output while keeping it outside completed model messages", () => {
+    const turns = projectAgentHostTurns([
+      event({ type: "turn/started", payload: { turn: 4 } }, 1),
+      event({ type: "user/message", payload: { turn: 4, step: 1, message: {
+        id: "user-4", role: "user", createdAt: 1, content: [{ type: "text", text: "question" }],
+      } } }, 2),
+      event({ type: "assistant/attempt", payload: {
+        turn: 4, step: 1, attemptId: "attempt-4", interrupted: true,
+        stream: [
+          { type: "reasoning-delta", text: "checking" },
+          { type: "text-delta", text: "partial answer" },
+        ],
+      } }, 3),
+      event({ type: "turn/completed", payload: { turn: 4, reason: { kind: "aborted", message: "stopped" } } }, 4),
+    ], "host-1");
+
+    expect(turns[0].message).toMatchObject({
+      role: "project",
+      content: "partial answer",
+      reasoning: "checking",
+      agentHost: { interrupted: true, completedSeq: 4 },
     });
   });
 });

@@ -15,11 +15,24 @@ export type AgentContentBlock =
 
 export type AgentMessageRole = "user" | "assistant" | "tool";
 
+export interface AgentUserContext {
+  hasAttachments?: boolean;
+  selectedKnowledgeCollection?: { id: string; name: string };
+}
+
+export interface AgentContextSection {
+  id: string;
+  text: string;
+  source?: string;
+  placement?: "system" | "runtime";
+}
+
 export interface AgentMessage {
   id: string;
   role: AgentMessageRole;
   content: AgentContentBlock[];
   createdAt: number;
+  userContext?: AgentUserContext;
   source?: Record<string, unknown>;
 }
 
@@ -53,6 +66,7 @@ export interface AgentModelConfig {
   reasoningEffort?: "off" | "low" | "medium" | "high" | "xhigh" | "max";
   maxTokens?: number;
   temperature?: number;
+  unsupportedParams?: import("../adapters/types").UnsupportedParam[];
 }
 
 /**
@@ -66,6 +80,7 @@ export interface AgentPrompt {
   id: string;
   content: string;
   images?: AgentImage[];
+  userContext?: AgentUserContext;
   config: AgentModelConfig;
   system?: string;
   /**

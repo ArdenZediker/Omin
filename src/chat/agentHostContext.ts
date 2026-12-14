@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ChatToolParam, Message } from "../adapters/types";
 import type { KnowledgeContextResult } from "./knowledgeTypes";
 import { buildKnowledgeContextBlock } from "./knowledgeContext";
-import { buildOmniSystemPrompt } from "./promptModules";
+import { buildOmniSystemPromptSections } from "./promptModules";
 import { assembleSkillCatalog, buildEnabledSkillPrompts } from "./skillCatalog";
 import { loadPersonaConfig } from "./storage";
 import type {
@@ -26,16 +26,48 @@ export interface AgentHostContextOptions {
   enabledToolNames?: string[];
   enabledToolDescriptions?: Record<string, string>;
   enabledSkillIds?: string[];
+  enableProfileExtraction?: boolean;
   knowledgeCollectionId?: string | null;
   tools?: ChatToolParam[];
   signal?: AbortSignal;
+  hostProjectInstructions?: boolean;
 }
 
 export interface AgentHostContext {
   system?: string;
+  sections: import("../agent-core").AgentContextSection[];
   knowledgeContext: KnowledgeContextResult | null;
   steps: ChatStep[];
+  personaExtractionEnabled?: boolean;
   skillUsage: SkillUsageRecord[];
+}
+
+type KnowledgeContextPromise = Promise<KnowledgeContextResult | null>;
+
+function knowledgeContextKey(options: AgentHostContextOptions): string {
+  const latestUser = [...options.messages].reverse().find((message) => message.role === "user");
+  const explicitCollectionId = latestUser?.selectedKnowledgeCollection?.id.trim() || null;
+  const hasAttachments = Boolean(latestUser?.hasAttachments || latestUser?.attachments?.length || latestUser?.images?.length);
+  const collectionId = explicitCollectionId
+    ?? (hasAttachments ? null : options.knowledgeCollectionId?.trim() || null);
+  const query = (latestUser?.content ?? "").trim().replace(/\s+/g, " ");
+  return JSON.stringify([options.model, query, collectionId]);
+}
+
+function isPureToolStep(messages: Message[]): boolean {
+  let latestUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "user") {
+      latestUserIndex = index;
+      break;
+    }
+  }
+  if (latestUserIndex < 0) return false;
+  const followup = messages.slice(latestUserIndex + 1);
+  return followup.length > 0
+    && followup.some((message) => message.role === "tool")
+    && followup.every((message) => message.role === "tool"
+      || (message.role === "assistant" && Boolean(message.toolCalls?.length)));
 }
 
 /**
@@ -46,15 +78,52 @@ export interface AgentHostContext {
 export async function buildAgentHostContext(
   options: AgentHostContextOptions,
 ): Promise<AgentHostContext> {
-  const signal = options.signal;
-  signal?.throwIfAborted();
-
-  const knowledgeContext = await buildKnowledgeContextBlock({
+  options.signal?.throwIfAborted();
+  return buildAgentHostContextWithKnowledge(options, buildKnowledgeContextBlock({
     model: options.model,
     messages: options.messages,
     knowledgeCollectionId: options.knowledgeCollectionId,
-    signal,
-  });
+    signal: options.signal,
+  }));
+}
+
+/**
+ * Creates a context builder scoped to one Agent Host execution. Knowledge
+ * retrieval is reused only across pure tool steps with the same model, latest
+ * user query, and effective collection; all other context is rebuilt per call.
+ */
+export function createAgentHostContextBuilder(
+  initialOptions: AgentHostContextOptions,
+): (options?: AgentHostContextOptions) => Promise<AgentHostContext> {
+  let cachedKnowledge: { key: string; result: KnowledgeContextResult | null } | undefined;
+
+  return async (options = initialOptions) => {
+    options.signal?.throwIfAborted();
+    const key = knowledgeContextKey(options);
+    const cached = cachedKnowledge;
+    if (cached && cached.key === key && isPureToolStep(options.messages)) {
+      return buildAgentHostContextWithKnowledge(options, Promise.resolve(cached.result));
+    }
+
+    const result = buildKnowledgeContextBlock({
+      model: options.model,
+      messages: options.messages,
+      knowledgeCollectionId: options.knowledgeCollectionId,
+      signal: options.signal,
+    });
+    const context = await buildAgentHostContextWithKnowledge(options, result);
+    options.signal?.throwIfAborted();
+    cachedKnowledge = { key, result: context.knowledgeContext };
+    return context;
+  };
+}
+
+async function buildAgentHostContextWithKnowledge(
+  options: AgentHostContextOptions,
+  knowledgeContextPromise: KnowledgeContextPromise,
+): Promise<AgentHostContext> {
+  const signal = options.signal;
+  const knowledgeContext = await knowledgeContextPromise;
   signal?.throwIfAborted();
 
   const steps: ChatStep[] = [];
@@ -74,17 +143,19 @@ export async function buildAgentHostContext(
   }
 
   const projectWorkspacePath = options.workspacePath?.trim() || options.project?.workspacePath;
-  const projectAgentsMd = projectWorkspacePath
+  const projectAgentsMd = !options.hostProjectInstructions && projectWorkspacePath
     ? await invoke<string>("read_project_agents_md", {
         projectPath: projectWorkspacePath,
       }).catch(() => "")
     : "";
+  signal?.throwIfAborted();
   const persona = await loadPersonaConfig();
+  signal?.throwIfAborted();
   const skillCatalog = assembleSkillCatalog({
     project: options.project,
     expertSkillIds: options.enabledSkillIds,
   });
-  const arrangedPrompt = buildOmniSystemPrompt({
+  const promptSections = buildOmniSystemPromptSections({
     project: options.project,
     baseSystemPrompt: options.baseSystemPrompt,
     messages: options.messages,
@@ -93,6 +164,7 @@ export async function buildAgentHostContext(
     enabledToolNames: options.enabledToolNames,
     enabledToolDescriptions: options.enabledToolDescriptions,
     includeMemoryExtraction: Boolean(options.project && options.project.memoryScope !== "off"),
+    includeProfileExtraction: options.enableProfileExtraction ?? true,
     includeSummaryExtraction: true,
     includeToolProtocol: false,
     persona,
@@ -102,14 +174,19 @@ export async function buildAgentHostContext(
     // every skill body before the model has selected one.
     enabledSkillPrompts: buildEnabledSkillPrompts(skillCatalog, true),
   });
-  const system = [arrangedPrompt, knowledgeContext?.block]
-    .filter((part): part is string => Boolean(part?.trim()))
-    .join("\n\n");
+  const sections = [
+    ...promptSections,
+    ...(knowledgeContext?.block?.trim() ? [{ id: "knowledgeContext", text: knowledgeContext.block }] : []),
+  ];
+  const system = sections.map((section) => section.text).join("\n\n---\n\n");
+  const personaExtractionEnabled = options.enableProfileExtraction ?? true;
 
   return {
     ...(system ? { system } : {}),
+    sections,
     knowledgeContext,
     steps,
+    personaExtractionEnabled,
     skillUsage: skillCatalog.catalogEvidence,
   };
 }

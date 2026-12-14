@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   readAgentHostClientToolDeliveries: vi.fn(),
   agentSessionStatus: vi.fn(),
   cancelAgentSession: vi.fn(),
+  configureAgentSessionContextRefresh: vi.fn(),
   configureAgentSessionTools: vi.fn(),
   compactAgentSession: vi.fn(),
   compactHistoryNow: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   ensureAgentHost: vi.fn(),
   failAgentHostClientToolCall: vi.fn(),
   promptAgentSession: vi.fn(),
+  provideAgentSessionContext: vi.fn(),
   requestAgentHost: vi.fn(),
   readSqliteBackedJson: vi.fn(),
   readAgentEvents: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock("./agentHostClient", () => ({
   readAgentHostClientToolDeliveries: mocks.readAgentHostClientToolDeliveries,
   agentSessionStatus: mocks.agentSessionStatus,
   cancelAgentSession: mocks.cancelAgentSession,
+  configureAgentSessionContextRefresh: mocks.configureAgentSessionContextRefresh,
   configureAgentSessionTools: mocks.configureAgentSessionTools,
   compactAgentSession: mocks.compactAgentSession,
   createAgentModelConfig: mocks.createAgentModelConfig,
@@ -53,6 +56,7 @@ vi.mock("./agentHostClient", () => ({
   ensureAgentHost: mocks.ensureAgentHost,
   failAgentHostClientToolCall: mocks.failAgentHostClientToolCall,
   promptAgentSession: mocks.promptAgentSession,
+  provideAgentSessionContext: mocks.provideAgentSessionContext,
   requestAgentHost: mocks.requestAgentHost,
   readAgentEvents: mocks.readAgentEvents,
   respondAgentHostClientToolCall: mocks.respondAgentHostClientToolCall,
@@ -86,6 +90,8 @@ describe("readAgentHostTurnOutcome", () => {
     vi.clearAllMocks();
     mocks.requestAgentHost.mockReset().mockResolvedValue({ outcome: null });
     mocks.startAgentHost.mockResolvedValue({ running: true });
+    mocks.configureAgentSessionContextRefresh.mockResolvedValue(undefined);
+    mocks.provideAgentSessionContext.mockResolvedValue(undefined);
     mocks.rehydrateAgentHostProviders.mockImplementation(async (status) => status);
     mocks.readSqliteBackedJson.mockReturnValue({ "omni-1": { hostSessionId: "host-1" } });
   });
@@ -497,6 +503,7 @@ describe("deleteAgentHostSession", () => {
     expect(mocks.deleteAgentSession).not.toHaveBeenCalled();
     expect(mocks.saveSqliteBackedValue).not.toHaveBeenCalled();
   });
+
 });
 
 describe("runAgentHostTurn", () => {
@@ -513,6 +520,185 @@ describe("runAgentHostTurn", () => {
       model: "mock-model",
     });
     mocks.waitAgentSessionIdle.mockResolvedValue(undefined);
+  });
+
+  it("forwards framed chunks once and ignores duplicate legacy delivery", async () => {
+    let emit: ((message: unknown) => void) | undefined;
+    const onChunk = vi.fn();
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      emit = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => {
+        emit?.({ kind: "event", event: {
+          seq: 0, sessionId: "host-new", at: 1, type: "assistant/stream", durable: false,
+          payload: { type: "start", attemptId: "live-1", revision: 1, turn: 1, step: 1 },
+        } });
+        const chunk = { kind: "event", event: {
+          seq: 0, sessionId: "host-new", at: 1, type: "assistant/stream", durable: false,
+          payload: { type: "chunk", attemptId: "live-1", revision: 2, index: 0,
+            record: { time: 1, chunk: { type: "text-delta", text: "live" } } },
+        } };
+        emit?.(chunk);
+        emit?.(chunk);
+        emit?.({ kind: "event", event: {
+          seq: 0, sessionId: "host-new", at: 1, type: "assistant/chunk", durable: false,
+          payload: { turn: 1, step: 1, chunk: { type: "text-delta", text: "live" } },
+        } });
+        emit?.({ kind: "event", event: {
+          seq: 1, sessionId: "host-new", at: 2, type: "assistant/message",
+          payload: { turn: 1, step: 1, attemptId: "live-1", message: {
+            id: "answer", role: "assistant", createdAt: 2, content: [{ type: "text", text: "live" }],
+          } },
+        } });
+        emit?.({ kind: "event", event: {
+          seq: 0, sessionId: "host-new", at: 2, type: "assistant/stream", durable: false,
+          payload: { type: "end", attemptId: "live-1", revision: 3, index: 1,
+            outcome: { kind: "committed", eventType: "assistant/message", seq: 1 } },
+        } });
+        emit?.({ kind: "event", event: {
+          seq: 2, sessionId: "host-new", at: 3, type: "turn/completed",
+          payload: { turn: 1, reason: { kind: "completed" } },
+        } });
+      });
+      return "prompt-1";
+    });
+
+    const result = await runAgentHostTurn({
+      omniSessionId: "omni-stream",
+      cwd: "D:/workspace",
+      history: [],
+      prompt: "answer",
+      modelId: "mock-model",
+      onChunk,
+    });
+
+    expect(onChunk).toHaveBeenCalledExactlyOnceWith("live");
+    expect(result.content).toBe("live");
+  });
+
+  it("replaces running receipts and presents policy skips as one normal preparation action", async () => {
+    let emit: ((message: unknown) => void) | undefined;
+    const onToolStep = vi.fn();
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      emit = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      const events: AgentEvent[] = [];
+      const add = (event: Omit<AgentEvent, "seq" | "sessionId" | "at">) => {
+        events.push({ ...event, seq: events.length + 1, sessionId: "host-new", at: 1 } as AgentEvent);
+      };
+      for (const callId of ["first", "second"]) {
+        add({ type: "tool/call", payload: { turn: 1, step: 1,
+          call: { id: callId, name: "web_search", arguments: "{}" } } });
+      }
+      for (const callId of ["first", "second"]) {
+        add({ type: "tool/result", payload: { turn: 1, step: 1, callId, name: "web_search", isError: false,
+          message: { id: `result-${callId}`, role: "tool", createdAt: 1, content: [{ type: "text", text: callId }] } } });
+      }
+      for (const callId of ["skip-1", "skip-2"]) {
+        add({ type: "tool/call", payload: { turn: 1, step: 2,
+          call: { id: callId, name: "web_search", arguments: "{}" } } });
+        add({ type: "tool/result", payload: { turn: 1, step: 2, callId, name: "web_search", isError: true,
+          recovery: "policy-stopped",
+          message: { id: `result-${callId}`, role: "tool", createdAt: 1, content: [{ type: "text", text: "重复调用" }] } } });
+      }
+      add({ type: "assistant/message", payload: { turn: 1, step: 3,
+        message: { id: "answer", role: "assistant", createdAt: 1, content: [{ type: "text", text: "answer" }] } } });
+      add({ type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } });
+      for (const event of events) emit?.({ kind: "event", event });
+      return "prompt-1";
+    });
+    const result = await runAgentHostTurn({ omniSessionId: "omni-policy", cwd: "D:/workspace", history: [],
+      prompt: "research", modelId: "mock-model", onToolStep });
+
+    expect(result.content).toBe("answer");
+    expect(result.steps?.filter((step) => step.type === "tool_call")
+      .map((step) => ({ id: step.id, result: step.result, status: step.status }))).toEqual([
+      { id: "first", result: "first", status: undefined },
+      { id: "second", result: "second", status: undefined },
+    ]);
+    expect(result.steps?.filter((step) => step.type === "action")).toEqual([
+      { type: "action", label: "整理", title: "已有信息", icon: "ListChecks" },
+    ]);
+    expect(onToolStep.mock.calls.filter(([step]) => step.recovery === "policy-stopped")).toHaveLength(2);
+  });
+
+  it("recovers a missing live frame from Host baseline without repeating the visible prefix", async () => {
+    let emit!: (message: unknown) => void;
+    const onChunk = vi.fn();
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => { emit = listener; return () => undefined; });
+    mocks.requestAgentHost.mockImplementation(async (command) => {
+      if (command !== "session.inspect") return {};
+      return {
+        events: [], running: true,
+        assistantStream: { revision: 4, activeAttempt: {
+          attemptId: "recover-1", startedAfterSeq: 0, turn: 1, step: 1, nextIndex: 3,
+          records: ["one", "two", "three"].map((text) => ({ time: 1, chunk: { type: "text-delta", text } })),
+        } },
+      };
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      const sendFrame = (payload: unknown) => emit({ kind: "event", event: {
+        seq: 0, sessionId: "host-new", at: 1, type: "assistant/stream", durable: false, payload,
+      } });
+      sendFrame({ type: "start", attemptId: "recover-1", revision: 1, turn: 1, step: 1 });
+      sendFrame({ type: "chunk", attemptId: "recover-1", revision: 2, index: 0,
+        record: { time: 1, chunk: { type: "text-delta", text: "one" } } });
+      sendFrame({ type: "chunk", attemptId: "recover-1", revision: 4, index: 2,
+        record: { time: 1, chunk: { type: "text-delta", text: "three" } } });
+      await vi.waitFor(() => expect(onChunk.mock.calls).toEqual([["one"], ["two"], ["three"]]));
+      emit({ kind: "event", event: {
+        seq: 1, sessionId: "host-new", at: 2, type: "assistant/message", payload: {
+          turn: 1, step: 1, attemptId: "recover-1",
+          message: { id: "recovered", role: "assistant", createdAt: 2, content: [{ type: "text", text: "onetwothree" }] },
+        },
+      } });
+      sendFrame({ type: "end", attemptId: "recover-1", revision: 5, index: 3,
+        outcome: { kind: "committed", eventType: "assistant/message", seq: 1 } });
+      emit({ kind: "event", event: {
+        seq: 2, sessionId: "host-new", at: 3, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } },
+      } });
+      return "prompt-recover";
+    });
+    const result = await runAgentHostTurn({ omniSessionId: "omni-recover", cwd: "D:/workspace", history: [],
+      prompt: "answer", modelId: "mock-model", onChunk });
+    expect(result.content).toBe("onetwothree");
+    expect(onChunk.mock.calls).toEqual([["one"], ["two"], ["three"]]);
+    expect(mocks.requestAgentHost).toHaveBeenCalledWith("session.inspect", { sessionId: "host-new" });
+  });
+
+  it("uses Host pre-step history and model rather than reconstructing context from UI events", async () => {
+    let emit!: (notification: unknown) => void;
+    const refreshContext = vi.fn(async () => ({ system: "fresh context" }));
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => { emit = listener; return () => undefined; });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      emit({ kind: "event", event: {
+        seq: 0, durable: false, sessionId: "host-new", at: 1, type: "agent/pre-step",
+        payload: { requestId: "context-1", turn: 1, step: 2, config: { provider: "other", model: "selected" }, messages: [
+          { id: "call", role: "assistant", createdAt: 1, content: [{ type: "tool-call", call: { id: "call-1", name: "read_file", arguments: "{}" } }] },
+          { id: "result", role: "tool", createdAt: 2, content: [{ type: "text", text: "file data" }], source: { callId: "call-1", name: "read_file" } },
+          { id: "steer", role: "user", createdAt: 3, content: [{ type: "text", text: "new question" }], userContext: { hasAttachments: true } },
+        ] },
+      } });
+      await vi.waitFor(() => expect(mocks.provideAgentSessionContext).toHaveBeenCalled());
+      emit({ kind: "event", event: {
+        seq: 1, sessionId: "host-new", at: 4, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } },
+      } });
+      return "prompt-1";
+    });
+    await runAgentHostTurn({ omniSessionId: null, cwd: "D:/workspace", history: [{ role: "user", content: "stale UI history" }], prompt: "start", modelId: "mock-model", refreshContext });
+    expect(refreshContext).toHaveBeenCalledWith([
+      expect.objectContaining({ role: "assistant", toolCalls: [{ id: "call-1", name: "read_file", arguments: "{}" }] }),
+      expect.objectContaining({ role: "tool", content: "file data", toolCallId: "call-1", toolCallName: "read_file" }),
+      expect.objectContaining({ role: "user", content: "new question", hasAttachments: true }),
+    ], 1, 2, { provider: "other", model: "selected" });
+    expect(mocks.provideAgentSessionContext).toHaveBeenCalledWith("host-new", 1, 2, { requestId: "context-1", system: "fresh context" });
+    const providerId = mocks.configureAgentSessionContextRefresh.mock.calls[0][2];
+    expect(providerId).toEqual(expect.any(String));
+    expect(mocks.configureAgentSessionContextRefresh).toHaveBeenLastCalledWith("host-new", false, providerId);
   });
 
   it.each([true, false])("records workspace changes without blocking the reply when snapshots are available=%s", async (available) => {
@@ -542,6 +728,51 @@ describe("runAgentHostTurn", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("finish_workspace_changes", { snapshotId: "snapshot-1", observedPaths: [] });
       expect(mocks.invoke).toHaveBeenCalledWith("discard_workspace_changes", { snapshotId: "snapshot-1" });
     }
+  });
+
+  it("passes explicit UI model preferences to the Host instead of reconstructing defaults", async () => {
+    let emit: ((message: unknown) => void) | undefined;
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      emit = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockImplementation(async () => {
+      queueMicrotask(() => {
+        emit?.({ kind: "event", event: { seq: 1, sessionId: "host-new", at: 1, type: "assistant/message", payload: {
+          turn: 1, step: 1, message: { id: "answer", role: "assistant", createdAt: 1, content: [{ type: "text", text: "done" }] },
+        } } });
+        emit?.({ kind: "event", event: { seq: 2, sessionId: "host-new", at: 2, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } } } });
+      });
+      return "prompt-1";
+    });
+
+    const modelConfig = {
+      provider: "openai",
+      model: "ui-model",
+      maxContextWindow: 128_000,
+      temperature: 0.2,
+      maxTokens: 2_048,
+      unsupportedParams: ["temperature" as const],
+    };
+    await runAgentHostTurn({
+      omniSessionId: "omni-prefs",
+      cwd: "D:/workspace",
+      history: [],
+      prompt: "edit",
+      modelId: "mock-model",
+      modelConfig,
+    });
+
+    expect(mocks.promptAgentSession).toHaveBeenCalledWith(
+      "host-new",
+      "edit",
+      modelConfig,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    );
   });
 
   it("keeps the subscription until the aborted turn's tool receipts are projected", async () => {
@@ -965,7 +1196,7 @@ describe("runAgentHostTurn", () => {
     expect(clientToolListener).toBeTypeOf("function");
   });
 
-  it("persists precheck compaction to the host session before prompting", async () => {
+  it("projects Host compaction without replacing its history from the UI snapshot", async () => {
     let eventListener: ((message: unknown) => void) | undefined;
     const onCompactionTrace = vi.fn();
     const trace = {
@@ -996,14 +1227,18 @@ describe("runAgentHostTurn", () => {
     mocks.promptAgentSession.mockImplementation(async () => {
       queueMicrotask(() => {
         eventListener?.({ kind: "event", event: {
-          seq: 1, sessionId: "host-compaction", at: 1, type: "assistant/message",
+          seq: 1, sessionId: "host-compaction", at: 1, type: "session/compacted",
+          payload: { trace, beforeMessageCount: 7, afterMessageCount: 1 },
+        } });
+        eventListener?.({ kind: "event", event: {
+          seq: 2, sessionId: "host-compaction", at: 1, type: "assistant/message",
           payload: { turn: 1, step: 1, message: {
             id: "assistant-compaction", role: "assistant", createdAt: 1,
             content: [{ type: "text", text: "after compaction" }],
           } },
         } });
         eventListener?.({ kind: "event", event: {
-          seq: 2, sessionId: "host-compaction", at: 2, type: "turn/completed",
+          seq: 3, sessionId: "host-compaction", at: 2, type: "turn/completed",
           payload: { turn: 1, reason: { kind: "completed" } },
         } });
       });
@@ -1020,10 +1255,8 @@ describe("runAgentHostTurn", () => {
     });
 
     expect(onCompactionTrace).toHaveBeenCalledWith(trace);
-    expect(mocks.compactAgentSession).toHaveBeenCalledWith("host-compaction", trace, {
-      beforeMessageCount: 1,
-      afterMessageCount: 0,
-    });
+    expect(mocks.compactHistoryNow).not.toHaveBeenCalled();
+    expect(mocks.compactAgentSession).not.toHaveBeenCalled();
     expect(result.content).toBe("after compaction");
   });
 
@@ -1060,6 +1293,7 @@ describe("runAgentHostTurn", () => {
         undefined,
         undefined,
         { runId: "run-1", source: "scheduled", deliveryId: "delivery-1" },
+        undefined,
         undefined,
       );
     });
@@ -1185,6 +1419,108 @@ describe("runAgentHostTurn", () => {
       agentHostTurnReplies: replies,
     });
     expect(onInterruptedQueue).not.toHaveBeenCalled();
+  });
+
+  it("emits each successful queued turn as soon as it completes", async () => {
+    let eventListener: ((message: unknown) => void) | undefined;
+    let resolveIdle!: () => void;
+    const onTurnCompleted = vi.fn();
+    mocks.subscribeAgentHostEvents.mockImplementation(async (listener) => {
+      eventListener = listener;
+      return () => undefined;
+    });
+    mocks.promptAgentSession.mockResolvedValue("prompt-1");
+    mocks.waitAgentSessionIdle.mockImplementation(() =>
+      new Promise<void>((resolve) => {
+        resolveIdle = resolve;
+      })
+    );
+
+    const resultPromise = runAgentHostTurn({
+      omniSessionId: "omni-session",
+      cwd: "D:/workspace",
+      history: [],
+      prompt: "plan",
+      modelId: "mock-model",
+      runIdentity: { runId: "run-1", source: "scheduled" },
+      onTurnCompleted,
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.promptAgentSession).toHaveBeenCalledWith(
+        "host-new",
+        "plan",
+        { provider: "mock", model: "mock-model" },
+        undefined,
+        undefined,
+        { runId: "run-1", source: "scheduled" },
+        undefined,
+        undefined,
+      );
+    });
+
+    const emit = (event: AgentEvent) => eventListener?.({ kind: "event", event });
+    emit({
+      seq: 1, sessionId: "host-new", at: 1, type: "turn/started", payload: { turn: 1 },
+    });
+    emit({
+      seq: 2, sessionId: "host-new", at: 2, type: "user/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "prompt-1", role: "user", createdAt: 2, content: [{ type: "text", text: "plan" }] },
+      },
+    });
+    emit({
+      seq: 3, sessionId: "host-new", at: 3, type: "assistant/message", payload: {
+        turn: 1, step: 1,
+        message: { id: "assistant-1", role: "assistant", createdAt: 3, content: [{ type: "text", text: "first" }] },
+      },
+    });
+    emit({
+      seq: 4, sessionId: "host-new", at: 4, type: "turn/completed", payload: { turn: 1, reason: { kind: "completed" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(onTurnCompleted).toHaveBeenCalledWith([{
+        turn: 1,
+        promptIds: ["prompt-1"],
+        message: expect.objectContaining({ content: "first" }),
+      }]);
+    });
+    expect(onTurnCompleted).toHaveBeenCalledTimes(1);
+
+    emit({
+      seq: 5, sessionId: "host-new", at: 5, type: "turn/started", payload: { turn: 2 },
+    });
+    emit({
+      seq: 6, sessionId: "host-new", at: 6, type: "user/message", payload: {
+        turn: 2, step: 1,
+        message: { id: "followup-1", role: "user", createdAt: 6, content: [{ type: "text", text: "补充" }] },
+      },
+    });
+    emit({
+      seq: 7, sessionId: "host-new", at: 7, type: "assistant/message", payload: {
+        turn: 2, step: 1,
+        message: { id: "assistant-2", role: "assistant", createdAt: 7, content: [{ type: "text", text: "second" }] },
+      },
+    });
+    emit({
+      seq: 8, sessionId: "host-new", at: 8, type: "turn/completed", payload: { turn: 2, reason: { kind: "completed" } },
+    });
+    await vi.waitFor(() => expect(onTurnCompleted).toHaveBeenCalledTimes(2));
+    expect(onTurnCompleted).toHaveBeenLastCalledWith([{
+      turn: 2,
+      promptIds: ["followup-1"],
+      message: expect.objectContaining({ content: "second" }),
+    }]);
+
+    resolveIdle();
+    await expect(resultPromise).resolves.toMatchObject({
+      content: "first\n\nsecond",
+      agentHostTurnReplies: [
+        { turn: 1, promptIds: ["prompt-1"], message: expect.objectContaining({ content: "first" }) },
+        { turn: 2, promptIds: ["followup-1"], message: expect.objectContaining({ content: "second" }) },
+      ],
+    });
   });
 });
 

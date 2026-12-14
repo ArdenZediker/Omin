@@ -12,7 +12,10 @@ import type { SessionEventStore } from "./event-store";
 import { AgentInbox, type AgentInboxTarget } from "./inbox";
 import { REPEAT_TOOL_STOP_NOTE, REPEAT_TOOL_WARNING, ToolRepeatGuard } from "./tool-repeat-guard";
 import { latestTurn, projectMessages } from "./message-projection";
-import { prepareAgentContext, type AgentContextUsageAnchor } from "./context";
+import { COMPACTION_NOTICE_ID, prepareAgentContext, type AgentContextUsageAnchor } from "./context";
+import { AgentAssistantStreamState, type AgentAssistantStreamAttempt, type AgentAssistantStreamBaseline } from "./assistant-stream";
+import { AgentPromptProviders, contextSectionChanges, renderContextSections, snapshotContextSections } from "./prompt-providers";
+import { buildRuntimeContextMessage, isRuntimeContextMessage } from "./runtime-context";
 import {
   findAgentRunByPrompt,
   findAgentRun,
@@ -20,7 +23,7 @@ import {
   type AgentRunOutcome,
   type AgentRunSelector,
 } from "./run-projection";
-import type { ModelFinishReason, ModelProvider, ModelRetry, ModelStreamEvent } from "./model";
+import type { ModelFinishReason, ModelProvider, ModelRetry, ModelStreamEvent, PreparedModelCall } from "./model";
 import {
   addAgentUsage,
   emptyAgentUsage,
@@ -36,6 +39,7 @@ import {
   type AgentSessionId,
   type AgentToolCall,
   type AgentToolSchema,
+  type AgentUserContext,
   type AgentUsage,
 } from "./types";
 import { AgentToolRegistry, ToolNotDispatchedError, ToolOutcomeUnknownError, type ToolExecutionResult } from "./tools";
@@ -55,12 +59,31 @@ export function fingerprintAgentContext(value: string | undefined): string {
   return hash.toString(16).padStart(16, "0");
 }
 
+function isContextWindowExceededError(error: unknown): boolean {
+  const detail = error instanceof Error ? `${error.name}\n${error.message}` : String(error);
+  return /context[\s_-]*(?:length|window)[\s_-]*exceed(?:ed|s)?/i.test(detail)
+    || /\b(?:maximum|max)(?:\s+(?:allowed|supported))?\s+context\s+(?:length|window)\b/i.test(detail)
+    || /input is too long for the model context window/i.test(detail);
+}
+
+function deepFreezeSnapshot<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value) && !seen.has(value)) {
+    seen.add(value);
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      deepFreezeSnapshot(child, seen);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
 export interface AgentRuntimeOptions {
   store: SessionEventStore;
   model: ModelProvider;
   tools: AgentToolRegistry;
   maxStepsPerTurn?: number;
   maxParallelToolCalls?: number;
+  promptProviders?: AgentPromptProviders;
   now?: () => number;
   idFactory?: () => string;
 }
@@ -72,6 +95,7 @@ export interface CreateAgentSessionOptions {
   project?: { id: string; title?: string };
   /** Optional prior transcript, used when attaching the durable Host to an existing Omni chat. */
   history?: AgentMessage[];
+  contextRefresh?: boolean;
 }
 
 export interface ForkAgentSessionOptions {
@@ -85,6 +109,7 @@ export interface PromptOptions {
   model: AgentModelConfig;
   system?: string;
   images?: AgentImage[];
+  userContext?: AgentUserContext;
   /** Content-free catalog-visible skills to freeze with the accepted turn. */
   catalogSkills?: import("../adapters/types").SkillUsageRecord[];
   run?: Omit<AgentRunIdentity, "runId"> & { runId?: string };
@@ -118,6 +143,7 @@ interface CollectedModelResponse {
   message: AgentMessage;
   finish: ModelFinishReason;
   rawUsage?: import("./types").AgentTokenUsage;
+  live: AgentAssistantStreamAttempt;
 }
 
 interface Deferred<T> {
@@ -126,11 +152,35 @@ interface Deferred<T> {
   reject: (error: unknown) => void;
 }
 
+interface StepContext {
+  requestId?: string;
+  system?: string;
+  sections?: import("./types").AgentContextSection[];
+  catalogSkills?: import("../adapters/types").SkillUsageRecord[];
+  replacesSeq?: number;
+  changes?: { added: string[]; updated: string[]; removed: string[] };
+}
+
+interface StepContextWaiter {
+  requestId: string;
+  signal: AbortSignal;
+  deferred: Deferred<StepContext>;
+}
+
 interface SessionState {
   sessionId: AgentSessionId;
   cwd: string;
   messages: AgentMessage[];
+  /** Last assembled system context; follow-up prompts inherit it when they omit one. */
+  system?: string;
+  contextSections: import("./types").AgentContextSection[];
+  contextSeq?: number;
+  runtimeContextCommitted: boolean;
   contextUsageAnchor?: AgentContextUsageAnchor;
+  contextRefresh: boolean;
+  contextProviderId?: string;
+  contextWaiters: Map<string, StepContextWaiter>;
+  catalogSkills: import("../adapters/types").SkillUsageRecord[];
   inbox: AgentInbox;
   lastTurn: number;
   acceptingSteerTurn?: number;
@@ -145,6 +195,19 @@ interface SessionState {
 
 const DEFAULT_MAX_STEPS_PER_TURN = 60;
 const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 8;
+const WEB_TOOL_BUDGETS: Record<string, number> = {
+  web_search: 8,
+  web_fetch: 3,
+};
+const WEB_SEARCH_NO_RESULT_LIMIT = 2;
+const WEB_TOOL_BUDGET_WARNING = "本轮 Web 工具预算已用完，请基于已有结果直接总结；未验证的信息要明确标注。";
+const WEB_SEARCH_NO_RESULT_WARNING = "连续搜索没有获得可用结果，请停止继续搜索，改用已有信息总结，或提示用户补充更具体的问题。";
+
+function isWebSearchResultEmpty(content: string): boolean {
+  const normalized = content.trim();
+  if (!normalized) return true;
+  return normalized.startsWith("没有找到与") || normalized.includes("没有找到与");
+}
 
 /**
  * Event-sourced ReAct loop with DSH-style inbox semantics.
@@ -157,6 +220,7 @@ export class AgentRuntime {
   private readonly store: SessionEventStore;
   private readonly model: ModelProvider;
   private readonly tools: AgentToolRegistry;
+  private readonly promptProviders: AgentPromptProviders;
   private readonly maxStepsPerTurn: number;
   private readonly maxParallelToolCalls: number;
   private readonly now: () => number;
@@ -165,11 +229,13 @@ export class AgentRuntime {
   private readonly loading = new Map<AgentSessionId, Promise<SessionState>>();
   private readonly listeners = new Map<AgentSessionId, Set<AgentEventListener>>();
   private readonly sessionTools = new Map<AgentSessionId, AgentToolRegistry>();
+  private readonly assistantStreams = new Map<AgentSessionId, AgentAssistantStreamState>();
 
   constructor(options: AgentRuntimeOptions) {
     this.store = options.store;
     this.model = options.model;
     this.tools = options.tools;
+    this.promptProviders = options.promptProviders ?? new AgentPromptProviders();
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
     this.maxParallelToolCalls = Math.max(
       1,
@@ -188,9 +254,11 @@ export class AgentRuntime {
         ...(options.title ? { title: options.title } : {}),
         ...(options.project?.id ? { project: { id: options.project.id, ...(options.project.title ? { title: options.project.title } : {}) } } : {}),
         ...(options.history?.length ? { history: options.history } : {}),
+        ...(options.contextRefresh ? { contextRefresh: true } : {}),
       },
     });
     const state = await this.createState(sessionId, [event]);
+    state.contextRefresh = options.contextRefresh === true;
     this.sessions.set(sessionId, state);
     return sessionId;
   }
@@ -295,7 +363,10 @@ export class AgentRuntime {
     });
 
     const copied = sourceEvents.filter((event) =>
-      event.seq > 1 && event.seq <= boundarySeq && event.type !== "agent/status"
+      event.seq > 1
+      && event.seq <= boundarySeq
+      && event.type !== "agent/status"
+      && event.type !== "assistant/chunk"
     );
     for (const event of copied) {
       const draft: AgentEventDraft<typeof event.type> = {
@@ -495,6 +566,50 @@ export class AgentRuntime {
     return tools;
   }
 
+  async configureContextRefresh(sessionId: AgentSessionId, enabled: boolean, providerId?: string): Promise<void> {
+    const state = await this.requireState(sessionId);
+    if (!enabled && state.contextProviderId !== providerId) return;
+    if (enabled && state.running) throw new Error(`Agent session "${sessionId}" is running`);
+    state.contextRefresh = enabled;
+    state.contextProviderId = enabled ? providerId : undefined;
+    if (!enabled) {
+      for (const waiter of state.contextWaiters.values()) {
+        waiter.deferred.reject(new Error("Context provider disconnected"));
+      }
+      state.contextWaiters.clear();
+    }
+  }
+
+  async provideStepContext(
+    sessionId: AgentSessionId,
+    turn: number,
+    step: number,
+    context: StepContext & { requestId: string; error?: string },
+  ): Promise<void> {
+    const state = await this.requireState(sessionId);
+    const key = `${turn}/${step}`;
+    const waiter = state.contextWaiters.get(key);
+    if (!waiter || waiter.requestId !== context.requestId || waiter.signal.aborted) {
+      throw new Error(`No matching context refresh is pending for ${key}`);
+    }
+    state.contextWaiters.delete(key);
+    if ("error" in context && context.error) {
+      waiter.deferred.reject(new Error(context.error));
+    } else {
+      try {
+        const snapshot = structuredClone(context);
+        if (snapshot.sections !== undefined) {
+          snapshot.sections = snapshotContextSections(snapshot.sections).map((section) => ({ ...section, source: "client" }));
+          snapshot.system = renderContextSections(snapshot.sections);
+        }
+        waiter.deferred.resolve(deepFreezeSnapshot(snapshot));
+      } catch (error: unknown) {
+        waiter.deferred.reject(error);
+        throw error;
+      }
+    }
+  }
+
   /** Resume only a durably accepted prompt that is still pending admission. */
   async resumeQueuedRun(
     sessionId: AgentSessionId,
@@ -514,7 +629,9 @@ export class AgentRuntime {
       || prompt.run?.runId !== runId) {
       throw new Error("queued run does not match a pending prompt");
     }
-    const events = await this.store.read(sessionId);
+    const events = (await this.store.read(sessionId)).filter(
+      (event) => event.type !== "assistant/chunk",
+    );
     const acceptance = events.find((event) => event.type === "agent/inbox/spliced"
       && event.payload.inserted.some((item) => item.id === promptId && item.run?.runId === runId));
     if (!acceptance) throw new Error("queued run has no durable acceptance event");
@@ -571,12 +688,15 @@ export class AgentRuntime {
     sessionId: AgentSessionId,
     trace: CompactionTrace,
     counts: { beforeMessageCount: number; afterMessageCount: number },
+    messages?: AgentMessage[],
   ): Promise<void> {
-    await this.requireState(sessionId);
+    const state = await this.requireState(sessionId);
+    if (state.running) throw new Error(`Agent session "${sessionId}" is running`);
     await this.appendEvent(sessionId, {
       type: "session/compacted",
-      payload: { trace, ...counts },
+      payload: { trace, ...counts, ...(messages ? { messages } : {}) },
     });
+    if (messages) state.messages = [...messages];
   }
 
   subscribe(sessionId: AgentSessionId, listener: AgentEventListener): () => void {
@@ -598,7 +718,7 @@ export class AgentRuntime {
       if (!first) return [];
     }
     await this.requireState(sessionId);
-    return this.store.read(sessionId, options);
+    return this.readDurableEvents(sessionId, options);
   }
 
   /** Reconcile cold state without waking a driver or contacting a provider. */
@@ -610,7 +730,9 @@ export class AgentRuntime {
     const state = await this.requireState(sessionId);
     const activity = state.activity;
     const wasRunning = state.running;
-    const events = await this.store.read(sessionId);
+    const events = (await this.store.read(sessionId)).filter(
+      (event) => event.type !== "assistant/chunk",
+    );
     const run = "runId" in selector
       ? findAgentRun(events, selector.runId!)
       : findAgentRunByPrompt(events, selector.promptId!);
@@ -624,9 +746,36 @@ export class AgentRuntime {
   async inspectEvents(
     sessionId: AgentSessionId,
     options: { afterSeq?: number; limit?: number } = {},
-  ): Promise<{ events: AgentEvent[]; running: boolean }> {
-    const events = await this.store.read(sessionId, options);
-    return { events, running: this.sessions.get(sessionId)?.running ?? false };
+  ): Promise<{ events: AgentEvent[]; running: boolean; assistantStream: AgentAssistantStreamBaseline }> {
+    for (;;) {
+      const opening = this.assistantStreams.get(sessionId)?.snapshot() ?? { revision: 0 };
+      const events = await this.readDurableEvents(sessionId, options);
+      const assistantStream = this.assistantStreams.get(sessionId)?.snapshot() ?? { revision: 0 };
+      if (opening.revision !== assistantStream.revision) continue;
+      const attemptId = assistantStream.activeAttempt?.attemptId;
+      if (attemptId && events.some((event) => (event.type === "assistant/message" || event.type === "assistant/attempt")
+        && event.payload.attemptId === attemptId)) continue;
+      return { events, running: this.sessions.get(sessionId)?.running ?? false, assistantStream };
+    }
+  }
+
+  private async readDurableEvents(
+    sessionId: AgentSessionId,
+    options: { afterSeq?: number; limit?: number },
+  ): Promise<AgentEvent[]> {
+    const limit = options.limit === undefined ? Infinity : Math.max(0, options.limit);
+    if (limit === 0) return [];
+    const events: AgentEvent[] = [];
+    let afterSeq = options.afterSeq ?? 0;
+    while (events.length < limit) {
+      const batchSize = Number.isFinite(limit) ? Math.max(256, limit - events.length) : undefined;
+      const batch = await this.store.read(sessionId, { afterSeq, ...(batchSize === undefined ? {} : { limit: batchSize }) });
+      if (batch.length === 0) break;
+      events.push(...batch.filter((event) => event.type !== "assistant/chunk" && event.type !== "agent/pre-step" && event.durable !== false));
+      afterSeq = batch[batch.length - 1].seq;
+      if (batchSize === undefined || batch.length < batchSize) break;
+    }
+    return events.slice(0, limit);
   }
 
   /**
@@ -636,7 +785,9 @@ export class AgentRuntime {
   async deleteSession(sessionId: AgentSessionId): Promise<boolean> {
     const state = this.sessions.get(sessionId) ?? await this.loading.get(sessionId);
     if (!state) {
-      const events = await this.store.read(sessionId, { limit: 1 });
+      const events = (await this.store.read(sessionId, { limit: 1 })).filter(
+        (event) => event.type !== "assistant/chunk",
+      );
       if (events.length === 0) return false;
     } else {
       await this.cancel(sessionId, { reason: "session deleted" });
@@ -647,6 +798,7 @@ export class AgentRuntime {
     this.sessions.delete(sessionId);
     this.loading.delete(sessionId);
     this.sessionTools.delete(sessionId);
+    this.assistantStreams.delete(sessionId);
     this.listeners.delete(sessionId);
     return true;
   }
@@ -668,6 +820,7 @@ export class AgentRuntime {
       id,
       content: normalized,
       ...(options.images?.length ? { images: options.images } : {}),
+      ...(options.userContext ? { userContext: options.userContext } : {}),
       config: options.model,
       ...(options.system ? { system: options.system } : {}),
       ...(options.catalogSkills?.length
@@ -760,6 +913,8 @@ export class AgentRuntime {
     let hasUnknownToolOutcome = false;
     let forceFinalResponse = false;
     let forcedFinalToolCallBatches = 0;
+    const webToolUsage: Record<string, number> = {};
+    let webNoResultStreak = 0;
 
     try {
       for (let step = 1; step <= this.maxStepsPerTurn; step += 1) {
@@ -776,18 +931,30 @@ export class AgentRuntime {
         state.acceptingSteerTurn = step < this.maxStepsPerTurn ? turn : undefined;
 
         if (stepPrompts.length > 0) {
-          turnConfig ??= stepPrompts[0].config;
-          turnSystem ??= stepPrompts[0].system;
-          promptCatalogSkills = stepPrompts.flatMap((prompt) => prompt.catalogSkills ?? []);
+          turnConfig = structuredClone(stepPrompts[0].config);
+          if (!state.contextRefresh && stepPrompts[0].system !== undefined) {
+            state.system = stepPrompts[0].system;
+            state.contextSections = [{ id: "system", text: stepPrompts[0].system, source: "client" }];
+          }
+          turnSystem = state.system;
+          promptCatalogSkills = [
+            ...state.catalogSkills,
+            ...stepPrompts.flatMap((prompt) => prompt.catalogSkills ?? []),
+          ];
         }
-        const stepTools = forceFinalResponse ? noTools : tools;
+        const stepTools = (forceFinalResponse ? noTools : tools).capture();
+        const promptProviders = this.promptProviders.capture();
         if (!turnConfig) {
           throw new Error(`Agent turn ${turn} has no prompt model configuration`);
         }
+        const preparedCall = await this.model.prepareCall?.(deepFreezeSnapshot(structuredClone(turnConfig)), signal);
+        signal.throwIfAborted();
         const projectedMessages = state.messages;
+        const contextMessages = projectedMessages.filter((message) => !isRuntimeContextMessage(message));
         const pendingMessages: AgentMessage[] = stepPrompts.map((prompt) => ({
           id: prompt.id,
           role: "user",
+          ...(prompt.userContext ? { userContext: prompt.userContext } : {}),
           content: [
             ...(prompt.images?.length
               ? prompt.images.map((image) => ({ type: "image" as const, image }))
@@ -796,83 +963,281 @@ export class AgentRuntime {
           ],
           createdAt: this.now(),
         }));
-        const context = prepareAgentContext({
-          messages: [...projectedMessages, ...pendingMessages],
+        let refreshedContext: StepContext | undefined;
+        if (state.contextRefresh) {
+          const key = `${turn}/${step}`;
+          const requestId = crypto.randomUUID();
+          const waiter = this.deferred<StepContext>();
+          state.contextWaiters.set(key, { requestId, signal, deferred: waiter });
+          const abortContext = () => waiter.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          signal.addEventListener("abort", abortContext, { once: true });
+          const timeout = setTimeout(() => waiter.reject(new Error(`Context refresh timed out for step ${step}`)), 30_000);
+          try {
+            signal.throwIfAborted();
+            this.publishTransient({
+              seq: 0,
+              sessionId: state.sessionId,
+              at: this.now(),
+              type: "agent/pre-step",
+              durable: false,
+              payload: { requestId, turn, step, messages: structuredClone([...contextMessages, ...pendingMessages]), config: structuredClone(turnConfig) },
+            });
+            const refreshed = await waiter.promise;
+            signal.throwIfAborted();
+            refreshedContext = refreshed;
+          } finally {
+            state.contextWaiters.delete(key);
+            signal.removeEventListener("abort", abortContext);
+            clearTimeout(timeout);
+          }
+        }
+        if (refreshedContext || promptProviders.active || state.contextSections.some((section) => section.source?.startsWith("provider:"))) {
+          const providerInput = refreshedContext?.sections
+            ?? (refreshedContext?.system !== undefined
+              ? [{ id: "system", text: refreshedContext.system }]
+              : refreshedContext ? [] : state.contextSections.length
+                ? state.contextSections : turnSystem ? [{ id: "system", text: turnSystem }] : []);
+          const sections = await promptProviders.assemble({
+            sessionId: state.sessionId,
+            cwd: state.cwd,
+            turn,
+            step,
+            config: deepFreezeSnapshot(structuredClone(turnConfig)),
+            messages: deepFreezeSnapshot(structuredClone([...contextMessages, ...pendingMessages])),
+            tools: deepFreezeSnapshot(stepTools.schemas()),
+            signal,
+          }, providerInput, state.contextSections);
+          signal.throwIfAborted();
+          const changes = contextSectionChanges(state.contextSections, sections);
+          const event = await this.appendEvent(state.sessionId, {
+            type: "session/context",
+            payload: {
+              ...(refreshedContext?.requestId ? { requestId: refreshedContext.requestId } : {}),
+              turn,
+              step,
+              system: renderContextSections(sections),
+              sections,
+              ...(state.contextSeq !== undefined ? { replacesSeq: state.contextSeq } : {}),
+              changes,
+              ...(refreshedContext
+                ? { catalogSkills: refreshedContext.catalogSkills ?? [] }
+                : state.catalogSkills.length ? { catalogSkills: state.catalogSkills } : {}),
+            },
+          });
+          state.contextSeq = event.seq;
+          state.contextSections = sections;
+          state.system = renderContextSections(sections);
+          if (refreshedContext) state.catalogSkills = refreshedContext.catalogSkills ?? [];
+          turnSystem = state.system;
+          promptCatalogSkills = state.catalogSkills;
+        }
+        const runtimeContextMessage = buildRuntimeContextMessage(
+          state.contextSections,
+          projectedMessages,
+          `${state.sessionId}:runtime-context:${turn}:${step}`,
+          this.now(),
+          state.runtimeContextCommitted,
+        );
+        const retainedRuntimeContext = runtimeContextMessage
+          ?? [...projectedMessages].reverse().find(isRuntimeContextMessage);
+        if (forceFinalResponse) turnSystem = [turnSystem, REPEAT_TOOL_WARNING].filter(Boolean).join("\n\n");
+        let context = prepareAgentContext({
+          messages: [
+            ...projectedMessages,
+            ...pendingMessages,
+            ...(runtimeContextMessage ? [runtimeContextMessage] : []),
+          ],
           system: turnSystem,
           tools: stepTools.schemas(),
           contextWindow: turnConfig.maxContextWindow,
           usageAnchor: state.contextUsageAnchor,
+          mode: "pressure",
+          reservedCompletionTokens: turnConfig.maxTokens,
+          protectedMessageIds: [
+            ...claimed.map((prompt) => prompt.id),
+            ...(retainedRuntimeContext ? [retainedRuntimeContext.id] : []),
+          ],
         });
-        await this.appendEvent(state.sessionId, {
-          type: "request/header",
-          payload: {
-            turn,
-            config: turnConfig,
-            ...(turnSystem ? { system: turnSystem } : {}),
-            ...(promptCatalogSkills.length ? { catalogSkills: promptCatalogSkills } : {}),
-            tools: stepTools.schemas().map((tool) => tool.name),
-            context: {
-              estimatedTokens: context.estimatedTokens,
-              heuristicTokens: context.heuristicTokens,
-              budgetTokens: context.budgetTokens,
-              prunedToolResults: context.prunedResults,
-              droppedMessages: context.droppedMessages,
+        if (context.prunedResults > 0 || context.droppedMessages > 0) {
+          const transientMessageIds = new Set([
+            ...pendingMessages.map((message) => message.id),
+            ...(runtimeContextMessage ? [runtimeContextMessage.id] : []),
+            ...(context.droppedMessages > 0 ? [COMPACTION_NOTICE_ID] : []),
+          ]);
+          const compactedHistory = context.messages.filter((message) => !transientMessageIds.has(message.id));
+          const trace: import("../chat/compactionTrace").CompactionTrace = {
+            id: `agent-context-${state.sessionId}-${turn}-${step}`,
+            at: this.now(),
+            trigger: "auto",
+            method: context.droppedMessages > 0 ? "token-budget" : "truncate",
+            state: "applied",
+            removedCount: Math.max(1, context.droppedMessages + context.prunedResults),
+            beforeTokens: context.beforeTokens,
+            afterTokens: context.estimatedTokens,
+          };
+          await this.appendEvent(state.sessionId, {
+            type: "session/compacted",
+            payload: {
+              trace,
+              beforeMessageCount: projectedMessages.length,
+              afterMessageCount: compactedHistory.length,
+              messages: compactedHistory,
             },
-          },
-        });
+          });
+          state.messages = compactedHistory;
+        }
+        signal.throwIfAborted();
         await this.appendEvent(state.sessionId, {
           type: "step/started",
           payload: { turn, step },
         });
-        for (const prompt of stepPrompts) {
-          await this.appendEvent(state.sessionId, {
-            type: "user/message",
-            payload: {
-              turn,
-              step,
-              message: {
-                id: prompt.id,
-                role: "user",
-                content: [
-                  ...(prompt.images?.length
-                    ? prompt.images.map((image) => ({
-                        type: "image" as const,
-                        image,
-                      }))
-                    : []),
-                  ...(prompt.content ? [{ type: "text" as const, text: prompt.content }] : []),
-                ],
-                createdAt: this.now(),
-              },
-            },
-          });
-          state.inbox.admit(prompt.id);
-          admittedPrompts += 1;
-          if (prompt.run) {
-            admittedRuns.push(prompt);
-            turnUnattended ||= prompt.run.unattended === true;
-            await this.appendEvent(state.sessionId, {
-              type: "run/started",
-              payload: { ...prompt.run, promptId: prompt.id, turn },
-            });
-          }
-        }
-
         let stepEnd: AgentStepEndReason = { kind: "completed" };
         let lastEventSeqBeforeResponse = 0;
         try {
-          const events = await this.store.read(state.sessionId);
-          lastEventSeqBeforeResponse = events.length > 0 ? events[events.length - 1].seq : 0;
-          const collected = await this.collectModelResponse({
-            sessionId: state.sessionId,
-            turn,
-            step,
-            messages: context.messages,
-            system: turnSystem,
-            config: turnConfig,
-            signal,
-            tools: stepTools,
+          for (const [index, prompt] of stepPrompts.entries()) {
+            signal.throwIfAborted();
+            await this.appendEvent(state.sessionId, {
+              type: "user/message",
+              payload: { turn, step, message: pendingMessages[index] },
+            });
+            state.inbox.admit(prompt.id);
+            admittedPrompts += 1;
+            if (prompt.run) {
+              admittedRuns.push(prompt);
+              turnUnattended ||= prompt.run.unattended === true;
+              await this.appendEvent(state.sessionId, {
+                type: "run/started",
+                payload: { ...prompt.run, promptId: prompt.id, turn },
+              });
+            }
+          }
+          if (runtimeContextMessage) {
+            await this.appendEvent(state.sessionId, {
+              type: "runtime/context",
+              payload: { turn, step, message: runtimeContextMessage },
+            });
+          }
+          signal.throwIfAborted();
+          context.messages = [...state.messages];
+          await this.appendEvent(state.sessionId, {
+            type: "request/header",
+            payload: {
+              turn,
+              config: turnConfig,
+              ...(turnSystem ? { system: turnSystem } : {}),
+              systemContextFingerprint: fingerprintAgentContext(turnSystem),
+              toolSchemaFingerprint: fingerprintAgentToolSchemas(stepTools.schemas()),
+              requestFingerprint: fingerprintAgentContext(JSON.stringify({
+                config: turnConfig,
+                system: turnSystem,
+                tools: stepTools.schemas(),
+                messages: context.messages,
+              })),
+              messageCount: context.messages.length,
+              ...(promptCatalogSkills.length ? { catalogSkills: promptCatalogSkills } : {}),
+              tools: stepTools.schemas().map((tool) => tool.name),
+              context: {
+                estimatedTokens: context.estimatedTokens,
+                heuristicTokens: context.heuristicTokens,
+                budgetTokens: context.budgetTokens,
+                mode: "pressure",
+                reservedCompletionTokens: context.reservedCompletionTokens,
+                prunedToolResults: context.prunedResults,
+                droppedMessages: context.droppedMessages,
+              },
+            },
           });
+          signal.throwIfAborted();
+          const events = (await this.store.read(state.sessionId)).filter(
+            (event) => event.type !== "assistant/chunk",
+          );
+          lastEventSeqBeforeResponse = events.length > 0 ? events[events.length - 1].seq : 0;
+          let collected: CollectedModelResponse;
+          let overflowRetries = 0;
+          while (true) {
+            try {
+              collected = await this.collectModelResponse({
+                sessionId: state.sessionId,
+                turn,
+                step,
+                messages: context.messages,
+                system: turnSystem,
+                config: turnConfig,
+                signal,
+                tools: stepTools,
+                preparedCall,
+              });
+              break;
+            } catch (error: unknown) {
+              if (signal.aborted || !isContextWindowExceededError(error) || overflowRetries >= 1) throw error;
+              const overflowContext = prepareAgentContext({
+                messages: state.messages,
+                system: turnSystem,
+                tools: stepTools.schemas(),
+                contextWindow: turnConfig.maxContextWindow,
+                usageAnchor: state.contextUsageAnchor,
+                mode: "context-overflow",
+                reservedCompletionTokens: turnConfig.maxTokens,
+                protectedMessageIds: [
+                  ...claimed.map((prompt) => prompt.id),
+                  ...(retainedRuntimeContext ? [retainedRuntimeContext.id] : []),
+                ],
+              });
+              const compactedHistory = overflowContext.messages;
+              if ((overflowContext.droppedMessages === 0 && overflowContext.prunedResults === 0)
+                || overflowContext.heuristicTokens >= context.heuristicTokens) throw error;
+              const trace: import("../chat/compactionTrace").CompactionTrace = {
+                id: `agent-context-overflow-${state.sessionId}-${turn}-${step}`,
+                at: this.now(),
+                trigger: "auto",
+                method: overflowContext.droppedMessages > 0 ? "token-budget" : "truncate",
+                state: "applied",
+                removedCount: Math.max(1, overflowContext.droppedMessages + overflowContext.prunedResults),
+                beforeTokens: overflowContext.beforeTokens,
+                afterTokens: overflowContext.estimatedTokens,
+              };
+              await this.appendEvent(state.sessionId, {
+                type: "session/compacted",
+                payload: {
+                  trace,
+                  beforeMessageCount: state.messages.length,
+                  afterMessageCount: compactedHistory.length,
+                  messages: compactedHistory,
+                },
+              });
+              state.messages = compactedHistory;
+              context = overflowContext;
+              overflowRetries += 1;
+              await this.appendEvent(state.sessionId, {
+                type: "request/header",
+                payload: {
+                  turn,
+                  config: turnConfig,
+                  ...(turnSystem ? { system: turnSystem } : {}),
+                  systemContextFingerprint: fingerprintAgentContext(turnSystem),
+                  toolSchemaFingerprint: fingerprintAgentToolSchemas(stepTools.schemas()),
+                  requestFingerprint: fingerprintAgentContext(JSON.stringify({
+                    config: turnConfig,
+                    system: turnSystem,
+                    tools: stepTools.schemas(),
+                    messages: context.messages,
+                  })),
+                  messageCount: context.messages.length,
+                  ...(promptCatalogSkills.length ? { catalogSkills: promptCatalogSkills } : {}),
+                  tools: stepTools.schemas().map((tool) => tool.name),
+                  context: {
+                    estimatedTokens: context.estimatedTokens,
+                    heuristicTokens: context.heuristicTokens,
+                    budgetTokens: context.budgetTokens,
+                    mode: "context-overflow",
+                    reservedCompletionTokens: context.reservedCompletionTokens,
+                    prunedToolResults: context.prunedResults,
+                    droppedMessages: context.droppedMessages,
+                  },
+                },
+              });
+            }
+          }
           addAgentUsage(usage, collected.rawUsage);
           if (collected.rawUsage?.promptTokens !== undefined) {
             state.contextUsageAnchor = {
@@ -880,15 +1245,17 @@ export class AgentRuntime {
               estimatedTokens: context.heuristicTokens,
             };
           }
-          await this.appendEvent(state.sessionId, {
+          await collected.live.settle("assistant/message", () => this.appendEvent(state.sessionId, {
             type: "assistant/message",
             payload: {
               turn,
               step,
               message: collected.message,
+              attemptId: collected.live.attemptId,
+              streamRecords: collected.live.records(),
               ...(collected.rawUsage ? { usage: collected.rawUsage } : {}),
             },
-          });
+          }));
 
           finalText = textBlocks(collected.message) || finalText;
           finalReasoning = reasoningBlocks(collected.message) || finalReasoning;
@@ -900,27 +1267,58 @@ export class AgentRuntime {
             stepEnd = { kind: "completed" };
           } else {
             const calls = collected.finish.calls;
-            const repeated = repeatGuard.shouldStop(calls);
+            const budgetStops = calls.filter((call) => WEB_TOOL_BUDGETS[call.name] !== undefined
+              && (webToolUsage[call.name] ?? 0) >= WEB_TOOL_BUDGETS[call.name]!);
+            const dispatchableCalls = calls.filter((call) => !budgetStops.some((stop) => stop.id === call.id));
+            const repeated = repeatGuard.shouldStop(dispatchableCalls);
+            if (budgetStops.length > 0) {
+              forceFinalResponse = true;
+              state.system = [state.system, WEB_TOOL_BUDGET_WARNING].filter(Boolean).join("\n\n");
+              turnSystem = state.system;
+            }
             if (repeated || forceFinalResponse) {
               forcedFinalToolCallBatches += Number(forceFinalResponse);
-              const reason = repeated
-                ? REPEAT_TOOL_STOP_NOTE
-                : "工具已停用以生成总结，模型仍请求调用工具；该调用未执行。请直接总结已有信息。";
+              const reason = budgetStops.length > 0
+                ? "本轮 Web 搜索调用已达上限，已停止继续搜索。请基于已取得的资料回答，并标明未核实信息。"
+                : repeated
+                  ? REPEAT_TOOL_STOP_NOTE
+                  : webNoResultStreak >= WEB_SEARCH_NO_RESULT_LIMIT
+                    ? "连续搜索没有获得可用结果，已停止继续搜索。请说明现有资料的不足，以及需要补充的信息。"
+                    : "正在生成最终答复，后续工具调用已停止。请基于已取得的信息回答。";
+              stepEnd = { kind: "tools", count: calls.length };
               for (const call of calls) {
-                await this.appendToolCall(state.sessionId, turn, step, call);
                 await this.appendToolResult(state.sessionId, turn, step, call, {
-                  content: `${reason}（${call.name}）`,
+                  content: reason,
                   isError: true,
-                }, "not-dispatched");
+                }, "policy-stopped");
               }
-              if (repeated) {
+              if (forcedFinalToolCallBatches >= 2) {
+                if (!textBlocks(collected.message).trim() && !finalText.trim()) {
+                  finalText = budgetStops.length > 0
+                    ? "本轮搜索已停止，现有结果不足以可靠回答该问题。可以提供更具体的实体、地区或指定来源后重试。"
+                    : webNoResultStreak >= WEB_SEARCH_NO_RESULT_LIMIT
+                      ? "连续搜索没有获得可用结果，因此无法可靠回答该问题。可以提供更具体的关键词或指定来源后重试。"
+                      : "重复调用已停止，现有资料不足以可靠回答该问题。可以调整问题或补充所需信息后重试。";
+                  const finalMessage: AgentMessage = {
+                    id: this.idFactory(),
+                    role: "assistant",
+                    content: [{ type: "text", text: finalText }],
+                    createdAt: this.now(),
+                  };
+                  await this.appendEvent(state.sessionId, {
+                    type: "assistant/message",
+                    payload: { turn, step, message: finalMessage },
+                  });
+                }
+                stepEnd = { kind: "completed" };
+                turnReason = { kind: "completed" };
+              } else if (repeated) {
                 forceFinalResponse = true;
-                turnSystem = [turnSystem, REPEAT_TOOL_WARNING, REPEAT_TOOL_STOP_NOTE].filter(Boolean).join("\n\n");
-              } else if (forcedFinalToolCallBatches >= 2) {
-                stepEnd = { kind: "failed", code: "REPEAT_GUARD_FINAL_TOOL_CALL", message: "Final response kept requesting disabled tools; none were executed." };
-                turnReason = stepEnd;
+                state.system = [state.system, REPEAT_TOOL_WARNING, REPEAT_TOOL_STOP_NOTE].filter(Boolean).join("\n\n");
+                turnSystem = state.system;
               }
-              if (stepEnd.kind !== "failed") stepEnd = { kind: "tools", count: calls.length };
+            } else if (dispatchableCalls.length === 0) {
+              stepEnd = { kind: "tools", count: calls.length };
             } else {
               const toolBatch = await this.executeToolCalls(
                 state.sessionId,
@@ -928,36 +1326,53 @@ export class AgentRuntime {
                 step,
                 calls,
                 signal,
-                tools,
-                turnUnattended,
-              );
-              hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
-              signal.throwIfAborted();
-              if (toolBatch.hasUnknownOutcome) {
-                stepEnd = { kind: "failed", code: "TOOL_OUTCOME_UNKNOWN", message: "工具执行结果待核对，未继续派发或重试。" };
-                turnReason = stepEnd;
-              } else if (toolBatch.cancelled) {
-                stepEnd = { kind: "aborted", message: "工具在派发前已取消。" };
-                turnReason = stepEnd;
-              } else {
-                stepEnd = { kind: "tools", count: calls.length };
-                if (toolBatch.concluded) turnReason = { kind: "completed" };
-                const events = await this.store.read(state.sessionId, { afterSeq: lastEventSeqBeforeResponse });
-                const results = new Map(events.flatMap((event) => event.type === "tool/result"
-                  && event.payload.turn === turn && event.payload.step === step
-                  ? [[event.payload.callId, {
-                      content: textBlocks(event.payload.message),
-                      isError: event.payload.isError,
-                    }] as const]
-                  : []));
-                const shouldWarn = repeatGuard.record(calls, calls.map((call) => results.get(call.id) ?? { content: "" }));
-                if (shouldWarn) {
-                  forceFinalResponse = true;
-                  turnSystem = [turnSystem, REPEAT_TOOL_WARNING].filter(Boolean).join("\n\n");
+                stepTools,
+                  turnUnattended,
+                );
+                hasUnknownToolOutcome ||= toolBatch.hasUnknownOutcome;
+                signal.throwIfAborted();
+                if (toolBatch.hasUnknownOutcome) {
+                  stepEnd = { kind: "failed", code: "TOOL_OUTCOME_UNKNOWN", message: "工具执行结果待核对，未继续派发或重试。" };
+                  turnReason = stepEnd;
+                } else if (toolBatch.cancelled) {
+                  stepEnd = { kind: "aborted", message: "工具在派发前已取消。" };
+                  turnReason = stepEnd;
+                } else {
+                  stepEnd = { kind: "tools", count: calls.length };
+                  if (toolBatch.concluded) turnReason = { kind: "completed" };
+                  const events = (await this.store.read(state.sessionId, { afterSeq: lastEventSeqBeforeResponse }))
+                    .filter((event) => event.type !== "assistant/chunk");
+                  const results = new Map(events.flatMap((event) => event.type === "tool/result"
+                    && event.payload.turn === turn && event.payload.step === step
+                    ? [[event.payload.callId, {
+                        content: textBlocks(event.payload.message),
+                        isError: event.payload.isError,
+                      }] as const]
+                    : []));
+                  for (const call of dispatchableCalls) {
+                    if (WEB_TOOL_BUDGETS[call.name] !== undefined) {
+                      webToolUsage[call.name] = (webToolUsage[call.name] ?? 0) + 1;
+                    }
+                  }
+                  const webResults = dispatchableCalls.filter((call) => WEB_TOOL_BUDGETS[call.name] !== undefined)
+                    .map((call) => ({ call, result: results.get(call.id) ?? { content: "", isError: false } }));
+                  if (webResults.some(({ result }) => result.isError || isWebSearchResultEmpty(result.content))) {
+                    webNoResultStreak += 1;
+                  } else if (webResults.length > 0) {
+                    webNoResultStreak = 0;
+                  }
+                  if (webNoResultStreak >= WEB_SEARCH_NO_RESULT_LIMIT) {
+                    forceFinalResponse = true;
+                    state.system = [state.system, WEB_SEARCH_NO_RESULT_WARNING].filter(Boolean).join("\n\n");
+                    turnSystem = state.system;
+                  }
+                  const shouldWarn = repeatGuard.record(dispatchableCalls, dispatchableCalls.map((call) => results.get(call.id) ?? { content: "" }));
+                  if (shouldWarn) {
+                    forceFinalResponse = true;
+                  }
                 }
               }
             }
-          }
         } catch (error: unknown) {
           if (signal.aborted) {
             stepEnd = {
@@ -987,7 +1402,7 @@ export class AgentRuntime {
           turnReason = {
             kind: "failed",
             code: "STEP_LIMIT",
-            message: `Agent exceeded ${this.maxStepsPerTurn} steps`,
+            message: `本轮任务超过 ${this.maxStepsPerTurn} 步工具调用上限，已停止。请基于已有结果继续，或缩小问题范围。`,
           };
         }
         target = "next-step";
@@ -1122,8 +1537,30 @@ export class AgentRuntime {
     config: AgentModelConfig;
     signal: AbortSignal;
     tools: AgentToolRegistry;
+    preparedCall?: PreparedModelCall;
   }): Promise<CollectedModelResponse> {
+    const request = Object.freeze({
+      sessionId: options.sessionId,
+      turn: options.turn,
+      step: options.step,
+      messages: deepFreezeSnapshot(structuredClone(options.messages)),
+      ...(options.system ? { system: options.system } : {}),
+      tools: deepFreezeSnapshot(options.tools.schemas()),
+      config: deepFreezeSnapshot(structuredClone(options.config)),
+      signal: options.signal,
+    });
     const content: AgentContentBlock[] = [];
+    const stream: import("./events").AgentStreamChunk[] = [];
+    const attemptId = this.idFactory();
+    let assistantStream = this.assistantStreams.get(options.sessionId);
+    if (!assistantStream) {
+      assistantStream = new AgentAssistantStreamState((frame) => this.publishTransient({
+        seq: 0, sessionId: options.sessionId, at: this.now(), type: "assistant/stream", durable: false, payload: frame,
+      }));
+      this.assistantStreams.set(options.sessionId, assistantStream);
+    }
+    const events = await this.store.read(options.sessionId);
+    const live = assistantStream.start(attemptId, options.turn, options.step, events[events.length - 1]?.seq ?? 0);
     let text = "";
     let reasoning = "";
     let rawUsage: import("./types").AgentTokenUsage | undefined;
@@ -1142,37 +1579,23 @@ export class AgentRuntime {
       },
     });
 
-    const appendInterrupted = async () => {
-      if (reasoning) content.push({ type: "reasoning", text: reasoning });
-      if (text) content.push({ type: "text", text });
-      if (content.length > 0) {
-        await this.appendEvent(options.sessionId, {
-          type: "assistant/message",
-          payload: {
-            turn: options.turn,
-            step: options.step,
-            message: this.message("assistant", content, {
-              provider: options.config.provider,
-              model: options.config.model,
-            }),
-            interrupted: true,
-            ...(rawUsage ? { usage: rawUsage } : {}),
-          },
-        });
-      }
-    };
-
-    try {
-      for await (const event of this.model.stream({
-        sessionId: options.sessionId,
+    const appendAttempt = (error?: unknown, interrupted = false) => live.settle("assistant/attempt", () => this.appendEvent(options.sessionId, {
+      type: "assistant/attempt",
+      payload: {
         turn: options.turn,
         step: options.step,
-        messages: options.messages,
-        ...(options.system ? { system: options.system } : {}),
-        tools: options.tools.schemas(),
-        config: options.config,
-        signal: options.signal,
-      })) {
+        attemptId,
+        stream: [...stream],
+        streamRecords: live.records(),
+        ...(rawUsage ? { usage: rawUsage } : {}),
+        ...(error ? { error: { message: error instanceof Error ? error.message : String(error) } } : {}),
+        ...(interrupted ? { interrupted: true } : {}),
+      },
+    }));
+
+    try {
+      for await (const event of (options.preparedCall ?? this.model).stream(request)) {
+        live.push(event, this.now());
         if (event.type === "retry") {
           await appendRetry(event);
           activeRetry = event.phase === "scheduled" || event.phase === "started" ? event : undefined;
@@ -1182,11 +1605,13 @@ export class AgentRuntime {
         switch (event.type) {
           case "text-delta":
             text += event.text;
-            await this.appendChunk(options, { type: "text-delta", text: event.text });
+            stream.push(event);
+            this.appendChunk(options, { type: "text-delta", text: event.text });
             break;
           case "reasoning-delta":
             reasoning += event.text;
-            await this.appendChunk(options, { type: "reasoning-delta", text: event.text });
+            stream.push(event);
+            this.appendChunk(options, { type: "reasoning-delta", text: event.text });
             break;
           case "usage":
             rawUsage = event.usage;
@@ -1196,12 +1621,38 @@ export class AgentRuntime {
             break;
         }
       }
+      options.signal.throwIfAborted();
     } catch (error: unknown) {
       if (activeRetry) await appendRetry({ ...activeRetry, phase: options.signal.aborted ? "interrupted" : "failed" });
-      if (options.signal.aborted) await appendInterrupted();
+      if (options.signal.aborted && (text || reasoning)) {
+        const interruptedContent: AgentContentBlock[] = [];
+        if (reasoning) interruptedContent.push({ type: "reasoning", text: reasoning });
+        if (text) interruptedContent.push({ type: "text", text });
+        await live.settle("assistant/message", () => this.appendEvent(options.sessionId, {
+          type: "assistant/message",
+          payload: {
+            turn: options.turn,
+            step: options.step,
+            message: this.message("assistant", interruptedContent, {
+              provider: options.config.provider,
+              model: options.config.model,
+            }),
+            attemptId,
+            streamRecords: live.records(),
+            ...(rawUsage ? { usage: rawUsage } : {}),
+            interrupted: true,
+          },
+        }));
+      } else {
+        await appendAttempt(error, options.signal.aborted);
+      }
       throw error;
     }
-    if (!finish) throw new Error("Model stream ended without a finish event");
+    if (!finish) {
+      const error = new Error("Model stream ended without a finish event");
+      await appendAttempt(error);
+      throw error;
+    }
 
     if (reasoning) content.push({ type: "reasoning", text: reasoning });
     if (text) content.push({ type: "text", text });
@@ -1214,24 +1665,47 @@ export class AgentRuntime {
         model: options.config.model,
       }),
       finish,
+      live,
       ...(rawUsage ? { rawUsage } : {}),
     };
   }
 
-  private async appendChunk(
+  private appendChunk(
     options: { sessionId: string; turn: number; step: number },
     chunk: Extract<ModelStreamEvent, { type: "text-delta" | "reasoning-delta" }>,
-  ): Promise<void> {
-    await this.appendEvent(options.sessionId, {
+  ): void {
+    const event: AgentEvent = {
+      seq: 0,
+      sessionId: options.sessionId as AgentSessionId,
+      at: this.now(),
       type: "assistant/chunk",
+      durable: false,
       payload: {
         turn: options.turn,
         step: options.step,
         chunk,
       },
-    });
+    } as AgentEvent;
+    this.publishTransient(event);
   }
 
+  private publishTransient(event: AgentEvent): void {
+    for (const listener of this.listeners.get(event.sessionId) ?? []) {
+      try {
+        listener(event);
+      } catch {
+        // A projection subscriber must not corrupt the durable stream.
+      }
+    }
+  }
+
+
+  /**
+   * Runs a model-ordered tool batch with a rolling bounded pool. Parallel-safe
+   * calls start as soon as a slot opens, while exclusive calls retain their
+   * barrier. Results are committed in the order the model supplied the calls,
+   * even when execution finishes out of order.
+   */
   private async executeToolCalls(
     sessionId: string,
     turn: number,
@@ -1251,99 +1725,107 @@ export class AgentRuntime {
       }
       return { concluded: false, hasUnknownOutcome: false, cancelled: false };
     }
-    let next = 0;
-    const dispatchUnattended = unattended === true;
+
+    type ToolOutcome =
+      | { kind: "result"; result: ToolExecutionResult }
+      | { kind: "unknown-outcome" }
+      | { kind: "not-dispatched" };
+
+    const results: (ToolOutcome | undefined)[] = new Array(calls.length);
+    const inFlight = new Map<number, Promise<number>>();
+    let cursor = 0;
+    let stopDispatch = false;
+    let exclusiveInFlight = false;
+    let committedIndex = 0;
     let concluded = false;
     let hasUnknownOutcome = false;
     let cancelled = false;
-    while (next < calls.length && !signal.aborted) {
-      const mode = await tools.executionMode(
-        calls[next].name,
-        calls[next].arguments,
-      );
-      const toolGroup = [calls[next]];
-      if (mode === "parallel") {
-        while (
-          !signal.aborted
-          && toolGroup.length < this.maxParallelToolCalls
-          && next + toolGroup.length < calls.length
-          && await tools.executionMode(
-            calls[next + toolGroup.length].name,
-            calls[next + toolGroup.length].arguments,
-          ) === "parallel"
-        ) {
-          toolGroup.push(calls[next + toolGroup.length]);
+
+    const commitReady = async (): Promise<void> => {
+      while (committedIndex < calls.length && results[committedIndex]) {
+        const outcome = results[committedIndex]!;
+        const call = calls[committedIndex];
+        if (outcome.kind === "result") {
+          await this.appendToolResult(
+            sessionId,
+            turn,
+            step,
+            call,
+            outcome.result,
+            undefined,
+            outcome.result.skillUsage,
+          );
+          concluded ||= outcome.result.concludesTurn === true;
+        } else if (outcome.kind === "unknown-outcome") {
+          hasUnknownOutcome = true;
+          // A cancelled in-flight tool without a result is not evidence that its
+          // side effect stopped. Keep the outcome explicitly unresolved.
+          await this.appendToolResult(sessionId, turn, step, call, {
+            content: `${signal.aborted ? "已请求停止；" : ""}「${call.name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
+            isError: true,
+          }, "unknown-outcome");
+        } else {
+          cancelled = true;
+          await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
         }
+        committedIndex += 1;
       }
+    };
 
-      if (signal.aborted) break;
-
-      const groupResult = await this.executeToolGroup(
-        sessionId,
-        turn,
-        step,
-        toolGroup,
-        signal,
-        tools,
-        dispatchUnattended,
-      );
-      concluded ||= groupResult.concluded;
-      hasUnknownOutcome ||= groupResult.hasUnknownOutcome;
-      cancelled ||= groupResult.cancelled;
-      next += toolGroup.length;
-      if (hasUnknownOutcome || cancelled) break;
+    try {
+      while (cursor < calls.length || inFlight.size > 0) {
+        await commitReady();
+        while (
+          !stopDispatch
+          && !signal.aborted
+          && !exclusiveInFlight
+          && inFlight.size < this.maxParallelToolCalls
+          && cursor < calls.length
+        ) {
+          const call = calls[cursor];
+          const mode = await tools.executionMode(call.name, call.arguments);
+          if (stopDispatch || signal.aborted) break;
+          if (mode === "exclusive" && inFlight.size > 0) break;
+          const index = cursor;
+          await this.appendToolCall(sessionId, turn, step, call);
+          exclusiveInFlight = mode === "exclusive";
+          const execution = this.executeTool({ sessionId, turn, step, call, signal, tools, unattended })
+            .then((outcome) => {
+              results[index] = outcome;
+              if (outcome.kind !== "result") stopDispatch = true;
+              return index;
+            });
+          inFlight.set(index, execution);
+          cursor += 1;
+        }
+        if (inFlight.size === 0) break;
+        const settledIndex = await Promise.race(inFlight.values());
+        inFlight.delete(settledIndex);
+        if (exclusiveInFlight) exclusiveInFlight = false;
+      }
+    } catch (error: unknown) {
+      await Promise.allSettled(inFlight.values());
+      try {
+        await commitReady();
+        for (; cursor < calls.length; cursor += 1) {
+          results[cursor] = { kind: "not-dispatched" };
+        }
+        await commitReady();
+      } catch (recoveryError: unknown) {
+        const aggregateError = new Error("Tool batch failed and its results could not be recorded") as Error & {
+          errors: unknown[];
+          cause?: unknown;
+        };
+        aggregateError.cause = error;
+        aggregateError.errors = [error, recoveryError];
+        throw aggregateError;
+      }
+      throw error;
     }
-    for (const call of calls.slice(next)) {
+    await commitReady();
+    for (const call of calls.slice(committedIndex)) {
+      cancelled = true;
       await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
-    }
-    return { concluded, hasUnknownOutcome, cancelled };
-  }
-
-  private async executeToolGroup(
-    sessionId: string,
-    turn: number,
-    step: number,
-    calls: AgentToolCall[],
-    signal: AbortSignal,
-    tools: AgentToolRegistry,
-    unattended?: boolean,
-  ): Promise<{ concluded: boolean; hasUnknownOutcome: boolean; cancelled: boolean }> {
-    const results = await Promise.all(calls.map(async (call) => {
-      if (signal.aborted) return { kind: "not-dispatched" as const };
-      await this.appendToolCall(sessionId, turn, step, call);
-      return this.executeTool({ sessionId, turn, step, call, signal, tools, unattended });
-    }));
-    let concluded = false;
-    let hasUnknownOutcome = false;
-    let cancelled = false;
-    for (let index = 0; index < calls.length; index += 1) {
-      const outcome = results[index];
-      const call = calls[index];
-      if (outcome.kind === "result") {
-        // A returned result is authoritative even if cancellation arrived while
-        // another parallel call was still running.
-        await this.appendToolResult(
-          sessionId,
-          turn,
-          step,
-          call,
-          outcome.result,
-          undefined,
-          outcome.result.skillUsage,
-        );
-        concluded ||= outcome.result.concludesTurn === true;
-      } else if (outcome.kind === "unknown-outcome") {
-        hasUnknownOutcome = true;
-        // A cancelled in-flight tool without a result is not evidence that its
-        // side effect stopped. Keep the outcome explicitly unresolved.
-        await this.appendToolResult(sessionId, turn, step, call, {
-          content: `${signal.aborted ? "已请求停止；" : ""}「${call.name}」的执行结果未知；Omni 没有自动重试或补跑，请核实后再继续。`,
-          isError: true,
-        }, "unknown-outcome");
-      } else {
-        cancelled = true;
-        await this.appendNotDispatchedToolResult(sessionId, turn, step, call);
-      }
     }
     return { concluded, hasUnknownOutcome, cancelled };
   }
@@ -1543,7 +2025,11 @@ export class AgentRuntime {
     await inbox.recoverInterrupted();
     await inbox.discardSteering();
     await this.recoverInterruptedExecution(sessionId, events);
-    return this.createState(sessionId, await this.store.read(sessionId), inbox);
+    return this.createState(
+      sessionId,
+      (await this.store.read(sessionId)).filter((event) => event.type !== "assistant/chunk"),
+      inbox,
+    );
   }
 
   /** Close an interrupted execution without replaying any tool whose side effect may have happened. */
@@ -1610,6 +2096,11 @@ export class AgentRuntime {
           const { turn, step, chunk } = event.payload;
           const chunks = openSteps.get(stepKey(turn, step))?.chunks;
           chunks?.push({ type: chunk.type === "text-delta" ? "text" : "reasoning", text: chunk.text });
+          break;
+        }
+        case "assistant/attempt": {
+          const chunks = openSteps.get(stepKey(event.payload.turn, event.payload.step))?.chunks;
+          if (chunks) chunks.length = 0;
           break;
         }
         case "assistant/message": {
@@ -1726,10 +2217,26 @@ export class AgentRuntime {
   ): Promise<SessionState> {
     const created = events.find((event) => event.type === "session/created");
     const contextUsageAnchor = this.findContextUsageAnchor(events);
+    const latestContext = [...events].reverse().find((event) => event.type === "session/context" && !event.payload.error);
     return {
       sessionId,
       cwd: created?.payload.cwd ?? "",
       messages: projectMessages(events),
+      contextSections: latestContext?.type === "session/context" ? latestContext.payload.sections ?? [] : [],
+      ...(latestContext?.type === "session/context" ? { contextSeq: latestContext.seq } : {}),
+      runtimeContextCommitted: events.some((event) => event.type === "runtime/context"),
+      ...(() => {
+        if (latestContext?.type === "session/context") {
+          return latestContext.payload.system ? { system: latestContext.payload.system } : {};
+        }
+        const header = [...events].reverse().find((event) => event.type === "request/header");
+        return header?.type === "request/header" && header.payload.system !== undefined
+          ? { system: header.payload.system }
+          : {};
+      })(),
+      contextRefresh: false,
+      contextWaiters: new Map(),
+      catalogSkills: latestContext?.type === "session/context" ? latestContext.payload.catalogSkills ?? [] : [],
       ...(contextUsageAnchor ? { contextUsageAnchor } : {}),
       inbox: restoredInbox ?? await AgentInbox.load(sessionId, this.store),
       lastTurn: latestTurn(events),
@@ -1769,8 +2276,11 @@ export class AgentRuntime {
     });
     const state = this.sessions.get(sessionId);
     if (state) {
-      if (event.type === "user/message" || event.type === "assistant/message" || event.type === "tool/result") {
-        state.messages.push((event as AgentEventOf<"user/message"> | AgentEventOf<"assistant/message"> | AgentEventOf<"tool/result">).payload.message);
+      if (event.type === "runtime/context") state.runtimeContextCommitted = true;
+      if (event.type === "user/message" || event.type === "runtime/context"
+        || event.type === "assistant/message" || event.type === "tool/result") {
+        state.messages.push((event as AgentEventOf<"user/message"> | AgentEventOf<"runtime/context">
+          | AgentEventOf<"assistant/message"> | AgentEventOf<"tool/result">).payload.message);
       }
     }
     for (const listener of this.listeners.get(sessionId) ?? []) {

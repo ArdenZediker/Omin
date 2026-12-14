@@ -156,6 +156,9 @@ function toChatRequest(request: ModelRequest, retryBudget: ReturnType<typeof cre
       ...(request.config.temperature === undefined
         ? {}
         : { temperature: request.config.temperature }),
+      ...(request.config.unsupportedParams?.length
+        ? { unsupportedParams: request.config.unsupportedParams }
+        : {}),
     },
   };
 }
@@ -232,13 +235,30 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
   }
 
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const registration = this.adapters.get(request.config.provider);
+    const prepared = await this.prepareCall(request.config, request.signal);
+    yield* prepared.stream(request);
+  }
+
+  async prepareCall(config: ModelRequest["config"], signal: AbortSignal): Promise<import("../agent-core").PreparedModelCall> {
+    signal.throwIfAborted();
+    const registration = this.adapters.get(config.provider);
     if (!registration) {
       throw new Error(
-        `model provider "${request.config.provider}" is not configured`,
+        `model provider "${config.provider}" is not configured`,
       );
     }
+    const selection = structuredClone(config);
+    return {
+      stream: (request) => {
+        if (JSON.stringify(request.config) !== JSON.stringify(selection)) {
+          throw new Error("Prepared model configuration changed before dispatch");
+        }
+        return this.streamPrepared(request, registration.adapter);
+      },
+    };
+  }
 
+  private async *streamPrepared(request: ModelRequest, adapter: ModelAdapter): AsyncIterable<ModelStreamEvent> {
     const retryBudget = createModelRetryBudget(5);
     const runAttempt = async function* (): AsyncGenerator<ModelStreamEvent> {
       const queue: QueueItem[] = [];
@@ -254,7 +274,7 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
         queue.push({ kind: "event", event });
         notify();
       };
-      const completion = registration.adapter.chatStream(
+      const completion = adapter.chatStream(
         toChatRequest(request, retryBudget),
         (chunk: StreamChunk) => {
           if (chunk.reasoning) {
