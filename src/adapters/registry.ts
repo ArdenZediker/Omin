@@ -12,7 +12,6 @@ import type {
   ModelProtocol,
   DiscoveredModel,
 } from "./types";
-import { resolveContextWindow } from "./chatOptions";
 import { OpenAIAdapter } from "./openai";
 import { ClaudeAdapter } from "./claude";
 import { GeminiAdapter } from "./gemini";
@@ -131,8 +130,8 @@ export class ModelRegistry {
           id: m.id,
           name: m.name,
           provider,
-          maxTokens: resolveContextWindow(m),
-          maxContextWindow: m.maxContextWindow,
+          maxTokens: m.maxTokens ?? m.maxContextWindow ?? 0,
+          maxContextWindow: m.maxContextWindow ?? m.maxTokens,
           maxOutput: m.maxOutput,
           supportsVision: m.supportsVision ?? false,
           supportsStreaming: m.supportsStreaming ?? true,
@@ -168,8 +167,8 @@ export class ModelRegistry {
           id: found.id,
           name: found.name,
           provider,
-          maxTokens: resolveContextWindow(found),
-          maxContextWindow: found.maxContextWindow,
+          maxTokens: found.maxTokens ?? found.maxContextWindow ?? 0,
+          maxContextWindow: found.maxContextWindow ?? found.maxTokens,
           maxOutput: found.maxOutput,
           supportsVision: found.supportsVision ?? false,
           supportsStreaming: found.supportsStreaming ?? true,

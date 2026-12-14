@@ -95,6 +95,7 @@ export interface Message {
   skillUsage?: SkillUsageRecord[];
   /** 用户随消息附带的本地文件（仅 user 消息有）；内容不内联，只记路径 */
   attachments?: ChatAttachment[];
+  hasAttachments?: boolean;
   /** 本轮显式 @ 的工作区文件路径；只记录引用，不读取内容。 */
   workspaceFileMentions?: import("../chat/workspaceFileMention").WorkspaceFileMention[];
   /** 用户显式引用的历史会话消息；只记录会话锚点和摘录，不注入完整原文。 */
@@ -196,8 +197,8 @@ export interface ChatToolCallResult {
   result: string;
   /** 是否异常（默认 false；engine 检测到执行失败置 true） */
   isError?: boolean;
-  /** Host 取消/崩溃恢复凭据；未知结果不得当作普通失败或成功。 */
-  recovery?: "unknown-outcome" | "not-dispatched";
+  /** Host 恢复凭据：取消/崩溃用 unknown-outcome/not-dispatched；主动策略拦截用 policy-stopped。 */
+  recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
   /** 所属工具循环轮次（0 起始）；用于 UI 显示「第 N 步」 */
   round?: number;
   /** 该工具调用最终产出/修改的文件绝对路径（写文件类工具回填，供变更面板显示真实文件名） */
@@ -231,8 +232,8 @@ export type ChatStep =
       arguments: string;
       result: string;
       isError?: boolean;
-      /** Host 取消/崩溃恢复凭据；未知结果不得当作普通失败或成功。 */
-      recovery?: "unknown-outcome" | "not-dispatched";
+      /** Host 恢复凭据：取消/崩溃用 unknown-outcome/not-dispatched；主动策略拦截用 policy-stopped。 */
+      recovery?: "unknown-outcome" | "not-dispatched" | "policy-stopped";
       status?: "running" | "interrupted";
       /** 该步骤最终产出/修改的文件绝对路径（写文件类工具回填） */
       path?: string;

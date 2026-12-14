@@ -64,6 +64,8 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   // DeepSeek
   "deepseek-chat": { input: 0.27, output: 1.1 },
   "deepseek-reasoner": { input: 0.55, output: 2.19 },
+  "deepseek-flash": { input: 0.27, output: 1.1 },
+  "deepseek-v4-pro": { input: 0.55, output: 2.19 },
   // Moonshot
   "moonshot-v1-8k": { input: 12, output: 12 },
   "moonshot-v1-32k": { input: 24, output: 24 },
@@ -104,8 +106,10 @@ export const BUILTIN_MODELS: ModelConfig[] = [
   { id: "llava", name: "LLaVA (Local)", provider: "ollama", maxTokens: 4096, maxOutput: 2048, supportsVision: true, supportsStreaming: true },
   { id: "qwen2.5", name: "Qwen2.5 (Local)", provider: "ollama", maxTokens: 32768, maxOutput: 8192, supportsVision: false, supportsStreaming: true, toolCalling: true },
   // DeepSeek
-  { id: "deepseek-chat", name: "DeepSeek V3", provider: "deepseek", maxTokens: 65536, maxOutput: 8192, supportsVision: false, supportsStreaming: true, toolCalling: true },
-  { id: "deepseek-reasoner", name: "DeepSeek R1", provider: "deepseek", maxTokens: 65536, maxOutput: 8192, supportsVision: false, supportsStreaming: true, thinking: true },
+  { id: "deepseek-chat", name: "DeepSeek V3", provider: "deepseek", maxTokens: 65_536, maxOutput: 8_192, supportsVision: false, supportsStreaming: true, toolCalling: true },
+  { id: "deepseek-reasoner", name: "DeepSeek R1", provider: "deepseek", maxTokens: 65_536, maxOutput: 8_192, supportsVision: false, supportsStreaming: true, thinking: true },
+  { id: "deepseek-flash", name: "DeepSeek V4 Flash", provider: "deepseek", maxTokens: 1_048_576, maxOutput: 384_000, supportsVision: true, supportsStreaming: true, toolCalling: true, thinking: true },
+  { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", provider: "deepseek", maxTokens: 1_048_576, maxOutput: 384_000, supportsVision: false, supportsStreaming: true, toolCalling: true, thinking: true },
   // OpenRouter（兼容 OpenAI）
   { id: "openai/gpt-4o", name: "GPT-4o", provider: "openrouter", maxTokens: 128000, maxOutput: 16384, supportsVision: true, supportsStreaming: true, toolCalling: true },
   { id: "anthropic/claude-3.5-sonnet", name: "Claude 3.5 Sonnet", provider: "openrouter", maxTokens: 200000, maxOutput: 64000, supportsVision: true, supportsStreaming: true, toolCalling: true },

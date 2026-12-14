@@ -8,8 +8,10 @@ import { sendWithParamCompat, type UnsupportedParam } from "./paramCompat";
 import { normalizeOpenAIUsage } from "./usage";
 
 const DEEPSEEK_MODELS: ModelConfig[] = [
-  { id: "deepseek-chat", name: "DeepSeek V3", provider: "deepseek", maxTokens: 65536, maxOutput: 8192, supportsVision: false, supportsStreaming: true, toolCalling: true },
-  { id: "deepseek-reasoner", name: "DeepSeek R1", provider: "deepseek", maxTokens: 65536, maxOutput: 8192, supportsVision: false, supportsStreaming: true, thinking: true },
+  { id: "deepseek-chat", name: "DeepSeek V3", provider: "deepseek", maxTokens: 65_536, maxOutput: 8_192, supportsVision: false, supportsStreaming: true, toolCalling: true },
+  { id: "deepseek-reasoner", name: "DeepSeek R1", provider: "deepseek", maxTokens: 65_536, maxOutput: 8_192, supportsVision: false, supportsStreaming: true, thinking: true },
+  { id: "deepseek-flash", name: "DeepSeek V4 Flash", provider: "deepseek", maxTokens: 1_048_576, maxOutput: 384_000, supportsVision: true, supportsStreaming: true, toolCalling: true, thinking: true },
+  { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", provider: "deepseek", maxTokens: 1_048_576, maxOutput: 384_000, supportsVision: false, supportsStreaming: true, toolCalling: true, thinking: true },
 ];
 
 export class DeepSeekAdapter implements ModelAdapter {
@@ -200,10 +202,38 @@ export class DeepSeekAdapter implements ModelAdapter {
     if (!response.ok) {
       throw new Error(`模型发现失败：HTTP ${response.status}`);
     }
-    const data = await response.json() as { data?: Array<{ id?: string; name?: string }> };
+    const data = await response.json() as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        context_window?: unknown;
+        contextWindow?: unknown;
+        max_output_tokens?: unknown;
+        maxOutputTokens?: unknown;
+      }>;
+    };
     return (data.data ?? [])
-      .filter((model): model is { id: string; name?: string } => typeof model.id === "string" && model.id.length > 0)
-      .map((model) => ({ id: model.id, name: model.name?.trim() || model.id }))
+      .filter((model) => typeof model.id === "string" && model.id.length > 0)
+      .map((model) => {
+        const contextWindow = toPositiveInteger(model.context_window) ?? toPositiveInteger(model.contextWindow);
+        const maxOutput = toPositiveInteger(model.max_output_tokens) ?? toPositiveInteger(model.maxOutputTokens);
+        const id = model.id as string;
+        const known = DEEPSEEK_MODELS.find((candidate) => candidate.id === id);
+        const discovered: DiscoveredModel = { id, name: model.name?.trim() || known?.name || id };
+        const effectiveContextWindow = contextWindow ?? known?.maxTokens;
+        if (effectiveContextWindow !== undefined) discovered.maxContextWindow = effectiveContextWindow;
+        if (maxOutput !== undefined) discovered.maxOutput = maxOutput;
+        else if (known?.maxOutput !== undefined) discovered.maxOutput = known.maxOutput;
+        if (known?.supportsVision !== undefined) discovered.supportsVision = known.supportsVision;
+        if (known?.toolCalling !== undefined) discovered.toolCalling = known.toolCalling;
+        if (known?.thinking !== undefined) discovered.thinking = known.thinking;
+        return discovered;
+      })
       .sort((left, right) => left.id.localeCompare(right.id));
   }
+}
+
+function toPositiveInteger(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return undefined;
+  return value;
 }
