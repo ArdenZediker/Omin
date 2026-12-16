@@ -997,7 +997,7 @@ function MainApp() {
   </>;
 
   useEffect(() => {
-    if (!isCompactWindow) {
+    if (isCompactMenuWindow) {
       return;
     }
 
@@ -1062,7 +1062,7 @@ function MainApp() {
     compactController.handleCompactScaleReset,
     compactController.handleOpenExternalChat,
     desktopActions.openSettings,
-    isCompactWindow,
+    isCompactMenuWindow,
     updateBasicSettings,
   ]);
 

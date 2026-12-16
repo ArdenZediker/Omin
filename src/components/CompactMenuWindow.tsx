@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { COMPACT_APPEARANCE_OPTIONS } from "../app/constants";
+import { MAIN_WINDOW_LABEL } from "../app/constants";
 import {
   COMPACT_MENU_WINDOW_CONFIG_KEY,
   COMPACT_MENU_WINDOW_RENDER_READY_EVENT,
@@ -16,6 +17,9 @@ const MENU_CLOSE_DELAY_MS = 220;
 
 function emitMenuAction(action: CompactMenuWindowAction) {
   void emit("omni-compact-menu-action", action).catch(() => undefined);
+  if (action.type === "external-chat") {
+    void emitTo(MAIN_WINDOW_LABEL, "omni-compact-menu-action", action).catch(() => undefined);
+  }
 }
 
 function readMenuConfiguration(): CompactMenuWindowShowPayload | null {
