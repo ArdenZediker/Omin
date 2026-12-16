@@ -179,13 +179,24 @@ body:has(.compact-menu-window),
   caret-color: #e6edf3;
 }
 
-.hide-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+*,
+*::before,
+*::after {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
 }
 
-.hide-scrollbar::-webkit-scrollbar {
-  display: none;
+*::-webkit-scrollbar,
+*::before::-webkit-scrollbar,
+*::after::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 :root[data-omni-theme-preset] code,
@@ -454,11 +465,30 @@ body:has(.compact-menu-window),
 }
 
 .model-selector {
+  display: block;
   position: relative;
   z-index: 130;
   flex: 0 1 238px;
   min-width: 0;
   margin-top: 0;
+}
+
+.model-selector__reasoning {
+  flex-shrink: 0;
+  max-width: 90px;
+  margin-left: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--omni-panel-border);
+  border-radius: var(--omni-control-radius);
+  background: var(--omni-panel-bg);
+  color: var(--omni-app-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.model-selector__trigger-effort {
+  color: var(--omni-app-muted);
+  font-weight: 400;
 }
 
 .model-selector-empty,
@@ -492,6 +522,8 @@ body:has(.compact-menu-window),
 }
 
 .model-selector__trigger {
+  flex: 1 1 auto;
+  width: auto;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
@@ -574,10 +606,12 @@ body:has(.compact-menu-window),
   z-index: 1200;
   width: min(320px, calc(100vw - 24px));
   max-height: min(420px, calc(100vh - 120px));
+  display: flex;
+  flex-direction: column;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: hidden;
   overscroll-behavior: contain;
-  padding: 7px;
+  padding: 6px;
   border: 1px solid var(--omni-panel-border);
   border-radius: 14px;
   background: var(--omni-panel-bg);
@@ -585,27 +619,66 @@ body:has(.compact-menu-window),
   box-shadow: var(--omni-dialog-shadow, 0 12px 28px rgba(15, 23, 42, 0.18));
 }
 
+.model-selector__main-menu { display: grid; gap: 2px; }
+
+.model-selector__menu-row {
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  border-radius: 8px;
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  background: transparent;
+  color: var(--omni-app-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.model-selector__menu-row:hover { background: color-mix(in srgb, var(--omni-app-text) 6%, transparent); }
+.model-selector__menu-row > svg { color: var(--omni-app-muted); }
+.model-selector__menu-value { overflow: hidden; color: var(--omni-app-muted); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.model-selector__submenu-heading { width: 100%; min-height: 38px; border-bottom: 1px solid var(--omni-panel-border); display: flex; align-items: center; padding: 0 7px 7px; color: var(--omni-app-text); font-size: 13px; font-weight: 600; }
+.model-selector__submenu-content {
+  min-height: 0;
+  max-height: min(340px, calc(100vh - 220px));
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding-top: 6px;
+}
+.model-selector__submenu-content::-webkit-scrollbar { display: none; }
+.model-selector__choice { justify-content: space-between; }
+.model-selector__choice > svg { color: var(--omni-accent); }
+.model-selector__empty { padding: 12px 10px; color: var(--omni-app-muted); font-size: 12px; }
+
 .model-selector__group-label {
-  padding: 8px 10px 6px;
+  padding: 6px 8px 4px;
   color: var(--omni-app-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .model-selector__option {
-  width: 100%;
+  width: calc(100% - 8px);
+  min-height: 32px;
+  margin-inline: auto;
   border: 0;
   border-radius: var(--omni-control-radius);
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
+  gap: 7px;
+  padding: 4px 8px;
   background: transparent;
   color: color-mix(in srgb, var(--omni-app-text) 78%, transparent);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12px;
   text-align: left;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -620,27 +693,18 @@ body:has(.compact-menu-window),
 
 .model-selector__option:hover,
 .model-selector__option--active {
-  background: var(--omni-accent-soft, rgba(31, 111, 235, 0.15));
+  background: color-mix(in srgb, var(--omni-app-text) 6%, transparent);
   color: var(--omni-app-text);
 }
 
-.model-selector__badge {
-  border-radius: 5px;
-  padding: 2px 5px;
-  background: var(--omni-accent-soft, rgba(31, 111, 235, 0.15));
-  color: var(--omni-accent, #1f6feb);
-  font-size: 9px;
-  line-height: 1;
+.model-selector__selected {
+  flex-shrink: 0;
+  color: var(--omni-app-text);
+  opacity: 0;
 }
 
-.model-selector__badge--thinking {
-  background: var(--omni-skill-bg, rgba(130, 80, 223, 0.12));
-  color: var(--omni-skill, #8250df);
-}
-
-.model-selector__badge--danger {
-  background: var(--omni-danger-soft, rgba(207, 34, 46, 0.12));
-  color: var(--omni-diff-removed, #cf222e);
+.model-selector__selected.is-visible {
+  opacity: 1;
 }
 
 .model-selector__window {
@@ -649,29 +713,6 @@ body:has(.compact-menu-window),
   color: var(--omni-app-muted, #646a73);
   opacity: 0.72;
   margin-left: 4px;
-}
-
-.model-selector__vision {
-  width: 14px;
-  height: 14px;
-  margin-left: auto;
-  color: var(--omni-app-muted);
-  opacity: 0.48;
-}
-
-:root[data-omni-theme="dark"] .model-selector__badge {
-  background: var(--omni-accent-soft);
-  color: var(--omni-accent-strong);
-}
-
-:root[data-omni-theme="dark"] .model-selector__badge--thinking {
-  background: var(--omni-skill-bg);
-  color: var(--omni-skill);
-}
-
-:root[data-omni-theme="dark"] .model-selector__badge--danger {
-  background: var(--omni-danger-soft);
-  color: var(--omni-diff-removed);
 }
 
 :root[data-omni-theme="dark"] .model-selector__window {

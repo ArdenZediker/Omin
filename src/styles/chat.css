@@ -3196,9 +3196,9 @@
   right: 0;
   bottom: calc(100% + 8px);
   left: auto;
-  width: min(320px, calc(100vw - 48px));
+  width: min(280px, calc(100vw - 48px));
   max-height: min(360px, calc(100vh - 180px));
-  overflow-y: auto;
+  overflow-y: hidden;
   overscroll-behavior: contain;
 }
 
@@ -3211,6 +3211,11 @@
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+}
+
+.chat-composer__model .model-selector__trigger > span:first-child,
+.chat-composer__model .model-selector__trigger-effort {
+  flex: 0 1 auto;
 }
 
 .chat-composer__model .model-selector__trigger:hover {

@@ -66,9 +66,9 @@ type Props = {
   openMainShortcutNotice?: { kind: "ok" | "error"; text: string } | null;
 };
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, children, rowClassName }: { label: string; children: ReactNode; rowClassName?: string }) {
   return (
-    <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
+    <div className={`omni-settings-form-row grid grid-cols-[120px_1fr] gap-4${rowClassName ? ` ${rowClassName}` : ""}`}>
       <label className="omni-settings-label pt-2 text-right text-sm">{label}</label>
       {children}
     </div>
@@ -324,7 +324,6 @@ export default function BasicSettingsSection({
     value: null,
     error: null,
   });
-
   useEffect(() => {
     let cancelled = false;
     const path = basicSettings.shellMode === "custom" ? basicSettings.shellPath.trim() : "";
@@ -453,72 +452,9 @@ export default function BasicSettingsSection({
         </div>
       </section>
 
-      <section className="omni-settings-group" aria-labelledby="basic-window-heading">
-        <div className="omni-settings-group__heading"><h3 id="basic-window-heading" className="omni-settings-title">悬浮与窗口</h3></div>
-        <Actions label="开机自启">
-          <OmniSwitch checked={basicSettings.autoLaunch} onChange={(checked) => onUpdateBasicSettings({ autoLaunch: checked })} ariaLabel="开机自启" />
-        </Actions>
-        <Field label="最小化方式">
-          <OmniSelect
-            value={basicSettings.minimizeBehavior}
-            onChange={(value) => onUpdateBasicSettings({ minimizeBehavior: value as BasicSettings["minimizeBehavior"] })}
-            ariaLabel="最小化方式"
-            options={[
-              { value: "taskbar", label: "最小化到任务栏" },
-              { value: "compact", label: "收起到悬浮球" },
-            ]}
-          />
-        </Field>
-        <Field label="打开主窗口">
-          <OmniSelect
-            value={basicSettings.mainWindowPositionMode}
-            onChange={(value) => onUpdateBasicSettings({ mainWindowPositionMode: value as BasicSettings["mainWindowPositionMode"] })}
-            ariaLabel="打开主窗口位置"
-            options={[
-              { value: "center", label: "居中" },
-              { value: "remember", label: "记住上次位置" },
-            ]}
-          />
-        </Field>
-        <Actions label="悬浮球">
-          <OmniSwitch checked={basicSettings.showCompactBall} onChange={(checked) => onUpdateBasicSettings({ showCompactBall: checked })} ariaLabel="显示悬浮球" />
-        </Actions>
-        <Actions label="鼠标随航">
-          <OmniSwitch checked={basicSettings.followCursorScreen} onChange={(checked) => onUpdateBasicSettings({ followCursorScreen: checked })} ariaLabel="鼠标随航" />
-        </Actions>
-      </section>
-
-      <section className="omni-settings-group" aria-labelledby="basic-size-heading">
-        <div className="omni-settings-group__heading"><h3 id="basic-size-heading" className="omni-settings-title">主窗口默认尺寸</h3></div>
-        <div className="space-y-3">
-          <Field label="主界面尺寸">
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min="640"
-                max="1800"
-                value={basicSettings.mainWindowWidth}
-                onChange={(e) => onUpdateBasicSettings({ mainWindowWidth: Number(e.target.value) || 640 })}
-                className="omni-knowledge-model-input h-9 w-28 rounded-[8px] px-3 text-sm"
-              />
-              <span className="omni-settings-muted text-xs">×</span>
-              <input
-                type="number"
-                min="480"
-                max="1400"
-                value={basicSettings.mainWindowHeight}
-                onChange={(e) => onUpdateBasicSettings({ mainWindowHeight: Number(e.target.value) || 480 })}
-                className="omni-knowledge-model-input h-9 w-28 rounded-[8px] px-3 text-sm"
-              />
-              <span className="omni-settings-muted text-xs">宽 × 高</span>
-            </div>
-          </Field>
-        </div>
-      </section>
-
       <section className="omni-settings-group" aria-labelledby="basic-shortcuts-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-shortcuts-heading" className="omni-settings-title">快捷键</h3></div>
-        <Field label="生成中按 Enter">
+        <Field label="生成中按 Enter" rowClassName="omni-basic-settings-row--right">
           <OmniSelect
             value={basicSettings.busyEnterBehavior}
             onChange={(value) => onUpdateBasicSettings({ busyEnterBehavior: value === "steer" ? "steer" : "followup" })}
@@ -529,7 +465,7 @@ export default function BasicSettingsSection({
             ]}
           />
         </Field>
-        <Field label="打开主界面">
+        <Field label="打开主界面" rowClassName="omni-basic-settings-row--right">
           <button
             type="button"
             onKeyDown={(e) => onCaptureShortcut(e, "openMainShortcut")}
@@ -539,7 +475,7 @@ export default function BasicSettingsSection({
             }}
             onBlur={onCancelShortcutCapture}
             aria-pressed={recordingShortcut === "openMainShortcut"}
-            className={`omni-shortcut-capture h-9 w-full rounded-[8px] border px-3 text-left text-sm ${
+            className={`omni-shortcut-capture omni-basic-settings-shortcut h-9 w-full rounded-[8px] border px-3 text-left text-sm ${
               recordingShortcut === "openMainShortcut"
                 ? "omni-shortcut-capture--active"
                 : ""
@@ -549,7 +485,7 @@ export default function BasicSettingsSection({
             {recordingShortcut === "openMainShortcut" && <span className="omni-knowledge-chip omni-knowledge-chip--selected ml-2 rounded px-1.5 py-0.5 text-[10px]">录入中</span>}
           </button>
         </Field>
-        <Field label="切换上个模型">
+        <Field label="切换上个模型" rowClassName="omni-basic-settings-row--right">
           <button
             type="button"
             onKeyDown={(e) => onCaptureShortcut(e, "switchPreviousModelShortcut")}
@@ -559,7 +495,7 @@ export default function BasicSettingsSection({
             }}
             onBlur={onCancelShortcutCapture}
             aria-pressed={recordingShortcut === "switchPreviousModelShortcut"}
-            className={`omni-shortcut-capture h-9 w-full rounded-[8px] border px-3 text-left text-sm ${
+            className={`omni-shortcut-capture omni-basic-settings-shortcut h-9 w-full rounded-[8px] border px-3 text-left text-sm ${
               recordingShortcut === "switchPreviousModelShortcut"
                 ? "omni-shortcut-capture--active"
                 : ""
@@ -602,10 +538,10 @@ export default function BasicSettingsSection({
 
       <section className="omni-settings-group" aria-labelledby="basic-command-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-command-heading" className="omni-settings-title">命令执行</h3></div>
-        <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
+        <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4 omni-basic-settings-row--command">
           <span className="omni-settings-label pt-2 text-right text-sm">执行方式</span>
           <div className="flex flex-col gap-3">
-            <div className="inline-flex w-fit rounded-[8px] border border-[var(--omni-border)] p-0.5" role="group" aria-label="Shell 选择方式">
+            <div className="omni-basic-settings-shell-mode inline-flex w-fit rounded-[8px] border border-[var(--omni-border)] p-0.5" role="group" aria-label="Shell 选择方式">
               {([
                 ["auto", "自动检测"],
                 ["custom", "自定义 Shell"],
@@ -716,9 +652,9 @@ export default function BasicSettingsSection({
             {shellProbe.output || (shellProbe.ok ? "可用" : "未知错误")}
           </p>
         )}
-        <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4">
+        <div className="omni-settings-form-row grid grid-cols-[120px_1fr] gap-4 omni-basic-settings-row--right">
           <label className="omni-settings-label pt-2 text-right text-sm">权限</label>
-          <div className="flex flex-col gap-1.5">
+          <div className="omni-basic-settings-select-control flex flex-col gap-1.5">
             <OmniSelect
               value={basicSettings.defaultPermissionMode}
               ariaLabel="新会话默认权限模式"
@@ -751,7 +687,7 @@ export default function BasicSettingsSection({
 
       <section className="omni-settings-group" aria-labelledby="basic-subagent-heading">
         <div className="omni-settings-group__heading"><h3 id="basic-subagent-heading" className="omni-settings-title">子 Agent 模型</h3></div>
-        <Field label="能力强模型">
+        <Field label="能力强模型" rowClassName="omni-basic-settings-row--right">
           <OmniSelect
             value={basicSettings.subAgentModel}
             onChange={(value) => onUpdateBasicSettings({ subAgentModel: value })}
@@ -762,7 +698,7 @@ export default function BasicSettingsSection({
             ]}
           />
         </Field>
-        <Field label="轻量模型">
+        <Field label="轻量模型" rowClassName="omni-basic-settings-row--right">
           <OmniSelect
             value={basicSettings.subAgentFastModel}
             onChange={(value) => onUpdateBasicSettings({ subAgentFastModel: value })}
