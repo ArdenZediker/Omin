@@ -966,16 +966,17 @@ export async function openInternalChatWindow(entry: ExternalChatEntry) {
   if (entry.kind !== "external" || !entry.url) return;
 
   const label = `chat-${entry.id}`;
+  const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "-");
   const pending = pendingExternalChatWindows.get(label);
   if (pending) {
     return pending;
   }
 
   const opening = (async () => {
-    let chatWindow = await WebviewWindow.getByLabel(label);
+    let chatWindow = await WebviewWindow.getByLabel(safeLabel);
 
     if (!chatWindow) {
-      chatWindow = new WebviewWindow(label, {
+      chatWindow = new WebviewWindow(safeLabel, {
         url: entry.url,
         title: entry.title,
         width: CHAT_WINDOW_SIZE.width,
@@ -999,7 +1000,7 @@ export async function openInternalChatWindow(entry: ExternalChatEntry) {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (!/already exists/i.test(message)) throw error;
-        chatWindow = await WebviewWindow.getByLabel(label);
+        chatWindow = await WebviewWindow.getByLabel(safeLabel);
         if (!chatWindow) throw error;
       }
     }

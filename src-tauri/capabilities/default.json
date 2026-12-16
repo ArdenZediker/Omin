@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main, compact, compact menu, and pet thought windows",
-  "windows": ["main", "compact", "compact-menu", "pet-thought"],
+  "description": "Capability for main, compact, compact menu, pet thought, and external chat windows",
+  "windows": ["main", "compact", "compact-menu", "pet-thought", "chat-*"],
   "permissions": [
     "core:default",
     "core:event:allow-emit",
