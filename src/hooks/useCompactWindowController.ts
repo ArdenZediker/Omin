@@ -9,7 +9,7 @@ import {
   CHARACTER_SCALE_BASELINE,
   COMPACT_APPEARANCE_OPTIONS,
   CURRENT_MODEL_STORAGE_KEY,
-  EXTERNAL_CHAT_ENTRIES,
+  getCompactChatEntries,
 } from "../app/constants";
 import type { BasicSettings, CompactReply, PetThoughtState } from "../app/types";
 import {
@@ -533,14 +533,6 @@ export function useCompactWindowController({
       unlisten?.();
     };
   }, [isCompactWindow]);
-
-  useEffect(() => {
-    if (!isCompactWindow || basicSettings.showCompactBall) {
-      return;
-    }
-
-    void appWindow.hide();
-  }, [basicSettings.showCompactBall, isCompactWindow]);
 
   useEffect(() => {
     if (!isCompactWindow || !basicSettings.showCompactBall) {
@@ -1303,7 +1295,7 @@ export function useCompactWindowController({
     cancelCompactMenuClose,
     closeCompactMenu,
     closeCompactMenuNow,
-    entries: EXTERNAL_CHAT_ENTRIES,
+    entries: getCompactChatEntries(basicSettings),
     handleCharacterContextMenu,
     handleCharacterPointerDown,
     handleCharacterPointerMove,

@@ -20,10 +20,7 @@ const COMPACT_MENU_WINDOW_WIDTH =
 const COMPACT_MENU_WINDOW_HEIGHT =
   COMPACT_MENU_SUBMENU_HEIGHT + COMPACT_MENU_EDGE_PADDING * 2;
 const MENU_ANCHOR_OFFSET_Y = 34;
-const COMPACT_MENU_WARMUP_MS = 180;
-const COMPACT_MENU_WARMUP_POSITION = { x: -30000, y: -30000 };
 export const COMPACT_MENU_WINDOW_CONFIG_KEY = "omni_compact_menu_window_config";
-export const COMPACT_MENU_WINDOW_BOOTSTRAP_READY_EVENT = "omni-compact-menu-bootstrap-ready";
 export const COMPACT_MENU_WINDOW_RENDER_READY_EVENT = "omni-compact-menu-render-ready";
 
 type CompactMenuSide = "left" | "right";
@@ -59,6 +56,7 @@ export type CompactMenuWindowShowPayload = {
   menuSide: CompactMenuSide;
   submenuSide: CompactMenuSide;
   menuPosition: { x: number; y: number };
+  entries: ExternalChatEntry[];
 };
 
 export type CompactMenuWindowRenderReadyPayload = {
@@ -67,7 +65,7 @@ export type CompactMenuWindowRenderReadyPayload = {
 
 export type CompactMenuWindowAction =
   | { type: "appearance"; appearance: CompactAppearance }
-  | { type: "external-chat"; entryId: ExternalChatEntry["id"] }
+  | { type: "external-chat"; entry: ExternalChatEntry }
   | { type: "settings" }
   | { type: "scale-reset" }
   | { type: "update-basic-settings"; patch: Partial<BasicSettings> }
@@ -118,69 +116,13 @@ export function resolveCompactMenuWindowLayout(
 }
 
 async function ensureCompactMenuWindow() {
-  let menuWindow = await WebviewWindow.getByLabel(COMPACT_MENU_WINDOW_LABEL);
+  const menuWindow = await WebviewWindow.getByLabel(COMPACT_MENU_WINDOW_LABEL);
   if (menuWindow) {
     return menuWindow;
   }
-
-  let resolveBootstrap: (() => void) | undefined;
-  const bootstrapReady = new Promise<void>((resolve) => {
-    resolveBootstrap = resolve;
-  });
-  const unlistenBootstrap = await listen<{ label?: string }>(
-    COMPACT_MENU_WINDOW_BOOTSTRAP_READY_EVENT,
-    (event) => {
-      if (!event.payload?.label || event.payload.label === COMPACT_MENU_WINDOW_LABEL) {
-        resolveBootstrap?.();
-      }
-    }
+  throw new Error(
+    `紧凑菜单窗口未初始化：请确认 Tauri 配置包含 ${COMPACT_MENU_WINDOW_LABEL} 窗口`
   );
-
-  menuWindow = new WebviewWindow(COMPACT_MENU_WINDOW_LABEL, {
-    url: "/?compactMenu=1",
-    title: "Omni Compact Menu",
-    width: COMPACT_MENU_WINDOW_WIDTH,
-    height: COMPACT_MENU_WINDOW_HEIGHT,
-    minWidth: 1,
-    minHeight: 1,
-    decorations: false,
-    transparent: true,
-    backgroundColor: [0, 0, 0, 0],
-    shadow: false,
-    alwaysOnTop: true,
-    visibleOnAllWorkspaces: true,
-    skipTaskbar: true,
-    resizable: false,
-    visible: false,
-    focus: false,
-    center: false,
-  });
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      menuWindow?.once("tauri://created", () => resolve());
-      menuWindow?.once("tauri://error", (event) => reject(event.payload));
-    });
-    await Promise.race([
-      bootstrapReady,
-      new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
-    ]);
-    // The first visible presentation of a transparent WebView2 surface can be
-    // a half-composited frame. Present it once fully off-screen so the first
-    // user-visible show already has a warm compositor and complete paint.
-    await menuWindow.setPosition(
-      new PhysicalPosition(
-        COMPACT_MENU_WARMUP_POSITION.x,
-        COMPACT_MENU_WARMUP_POSITION.y
-      )
-    );
-    await menuWindow.show();
-    await new Promise<void>((resolve) => window.setTimeout(resolve, COMPACT_MENU_WARMUP_MS));
-    await menuWindow.hide();
-  } finally {
-    unlistenBootstrap();
-  }
-  return menuWindow;
 }
 
 async function createMenuRenderWaiter(renderId: string) {

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { COMPACT_APPEARANCE_OPTIONS, EXTERNAL_CHAT_ENTRIES } from "../app/constants";
+import { COMPACT_APPEARANCE_OPTIONS } from "../app/constants";
 import {
-  COMPACT_MENU_WINDOW_BOOTSTRAP_READY_EVENT,
   COMPACT_MENU_WINDOW_CONFIG_KEY,
   COMPACT_MENU_WINDOW_RENDER_READY_EVENT,
   type CompactMenuWindowAction,
@@ -89,15 +88,12 @@ export default function CompactMenuWindow() {
       setConfiguration(event.payload);
       setIsCompactAppearanceOpen(false);
       setIsCompactModelOpen(false);
-    }).then(async (unlistenShowListener) => {
+    }).then((unlistenShowListener) => {
       if (disposed) {
         unlistenShowListener();
         return;
       }
       unlistenShow = unlistenShowListener;
-      await emit(COMPACT_MENU_WINDOW_BOOTSTRAP_READY_EVENT, {
-        label: getCurrentWindow().label,
-      }).catch(() => undefined);
     });
 
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -194,7 +190,7 @@ export default function CompactMenuWindow() {
         isGeometryReady
         characterScale={configuration.characterScale}
         compactAppearance={configuration.compactAppearance}
-        entries={EXTERNAL_CHAT_ENTRIES}
+        entries={configuration.entries}
         isCompactAppearanceOpen={isCompactAppearanceOpen}
         isCompactModelOpen={isCompactModelOpen}
         compactMenuSide={configuration.menuSide}
@@ -205,8 +201,8 @@ export default function CompactMenuWindow() {
           closeMenu();
         }}
         onOpenExternalChat={(entry) => {
-          emitMenuAction({ type: "external-chat", entryId: entry.id });
-          closeMenu();
+          emitMenuAction({ type: "external-chat", entry });
+          cancelClose();
         }}
         onOpenSettingsFromCompact={() => {
           emitMenuAction({ type: "settings" });

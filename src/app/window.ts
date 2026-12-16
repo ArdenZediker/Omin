@@ -932,6 +932,13 @@ export async function showCompactWindow(
 
   await compactWindow.show();
   await compactWindow.setAlwaysOnTop(true);
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const isVisible = await compactWindow.isVisible().catch(() => false);
+    if (isVisible) break;
+    await compactWindow.show();
+    await compactWindow.setAlwaysOnTop(true);
+    await new Promise((resolve) => window.setTimeout(resolve, 100));
+  }
 }
 
 export async function showSettingsWindow() {
@@ -953,37 +960,67 @@ export async function isMainWindowUserVisible() {
   return isVisible && !isMinimized;
 }
 
+const pendingExternalChatWindows = new Map<string, Promise<void>>();
+
 export async function openInternalChatWindow(entry: ExternalChatEntry) {
   if (entry.kind !== "external" || !entry.url) return;
 
   const label = `chat-${entry.id}`;
-  let chatWindow = await WebviewWindow.getByLabel(label);
-
-  if (!chatWindow) {
-    chatWindow = new WebviewWindow(label, {
-      url: entry.url,
-      title: entry.title,
-      width: CHAT_WINDOW_SIZE.width,
-      height: CHAT_WINDOW_SIZE.height,
-      minWidth: 960,
-      minHeight: 640,
-      center: true,
-      decorations: true,
-      transparent: false,
-      resizable: true,
-      alwaysOnTop: false,
-      skipTaskbar: false,
-      focus: true,
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      chatWindow?.once("tauri://created", () => resolve());
-      chatWindow?.once("tauri://error", (event) => reject(event.payload));
-    });
+  const pending = pendingExternalChatWindows.get(label);
+  if (pending) {
+    return pending;
   }
 
-  await chatWindow.show();
-  await chatWindow.setFocus();
+  const opening = (async () => {
+    let chatWindow = await WebviewWindow.getByLabel(label);
+
+    if (!chatWindow) {
+      chatWindow = new WebviewWindow(label, {
+        url: entry.url,
+        title: entry.title,
+        width: CHAT_WINDOW_SIZE.width,
+        height: CHAT_WINDOW_SIZE.height,
+        minWidth: 960,
+        minHeight: 640,
+        center: true,
+        decorations: true,
+        transparent: false,
+        resizable: true,
+        alwaysOnTop: false,
+        skipTaskbar: false,
+        focus: true,
+      });
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          chatWindow?.once("tauri://created", () => resolve());
+          chatWindow?.once("tauri://error", (event) => reject(event.payload));
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/already exists/i.test(message)) throw error;
+        chatWindow = await WebviewWindow.getByLabel(label);
+        if (!chatWindow) throw error;
+      }
+    }
+
+    await chatWindow.unminimize().catch(() => undefined);
+    await chatWindow.show();
+    await chatWindow.setFocus();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (await chatWindow.isVisible().catch(() => false)) break;
+      await chatWindow.show();
+      await chatWindow.setFocus();
+      await new Promise((resolve) => window.setTimeout(resolve, 80));
+    }
+  })();
+
+  pendingExternalChatWindows.set(label, opening);
+  try {
+    await opening;
+  } finally {
+    pendingExternalChatWindows.delete(label);
+  }
 }
 
 export async function restoreMainWindow(

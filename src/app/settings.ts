@@ -382,8 +382,62 @@ export function normalizeBasicSettings(settings: LegacyBasicSettings): BasicSett
     normalized.defaultPermissionMode === "danger-full-access"
       ? normalized.defaultPermissionMode
       : sandboxMode;
+  const rawEntries = Array.isArray(normalized.compactChatEntries)
+    ? normalized.compactChatEntries
+    : DEFAULT_BASIC_SETTINGS.compactChatEntries;
+  const entryDefaults = new Map(DEFAULT_BASIC_SETTINGS.compactChatEntries.map((entry) => [entry.id, entry]));
+  const compactChatEntries = rawEntries.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const base = entryDefaults.get(entry.id);
+    const isBuiltIn = Boolean(base);
+    const title = isBuiltIn ? base!.title : typeof entry.title === "string" ? entry.title.trim().slice(0, 40) : "";
+    if (!title) return [];
+    const isMain = isBuiltIn && base?.kind === "main";
+    let url: string | undefined;
+    if (!isMain) {
+      try {
+        const parsedUrl = new URL(isBuiltIn ? base!.url ?? "" : typeof entry.url === "string" ? entry.url : "");
+        if (parsedUrl.protocol !== "https:") return [];
+        if (parsedUrl.username || parsedUrl.password) return [];
+        url = parsedUrl.toString();
+      } catch {
+        return [];
+      }
+    }
+    const id = isBuiltIn ? base!.id : typeof entry.id === "string" && /^[\w-]{1,64}$/.test(entry.id) ? entry.id : "";
+    if (!id) return [];
+    return [{
+      id,
+      title,
+      description: typeof entry.description === "string" ? entry.description.trim().slice(0, 120) : title,
+      group: isBuiltIn ? base!.group : entry.group === "domestic" ? "domestic" as const : "common" as const,
+      kind: isMain ? "main" as const : "external" as const,
+      ...(url ? { url } : {}),
+      icon: isBuiltIn ? base!.icon : "link" as const,
+      enabled: isMain || entry.enabled === true,
+      ...(!isBuiltIn ? { custom: true } : {}),
+    }];
+  });
+  if (!compactChatEntries.some((entry) => entry.id === "omni")) {
+    compactChatEntries.unshift({ ...DEFAULT_BASIC_SETTINGS.compactChatEntries[0] });
+  }
+  const seenEntryIds = new Set<string>();
+  for (let index = compactChatEntries.length - 1; index >= 0; index -= 1) {
+    const entry = compactChatEntries[index];
+    if (seenEntryIds.has(entry.id)) compactChatEntries.splice(index, 1);
+    else seenEntryIds.add(entry.id);
+  }
+  for (const entry of DEFAULT_BASIC_SETTINGS.compactChatEntries) {
+    if (entry.kind === "main" || compactChatEntries.some((candidate) => candidate.id === entry.id)) continue;
+    compactChatEntries.splice(
+      DEFAULT_BASIC_SETTINGS.compactChatEntries.indexOf(entry),
+      0,
+      { ...entry }
+    );
+  }
   return {
     ...normalized,
+    compactChatEntries,
     busyEnterBehavior: normalized.busyEnterBehavior === "followup" ? "followup" : DEFAULT_BASIC_SETTINGS.busyEnterBehavior,
     autoSearchSessionHistory: normalized.autoSearchSessionHistory === true,
     autoUpdatePersonaProfile: normalized.autoUpdatePersonaProfile !== false,

@@ -38,6 +38,22 @@ export const DEFAULT_BASIC_SETTINGS: BasicSettings = {
   // 显示器缩放/分辨率变化后那个落点就不再居中，看起来像"窗口跑偏了"。
   mainWindowPositionMode: "center",
   showCompactBall: true,
+  compactChatEntries: [
+    { id: "omni", title: "Omni", description: "打开 Omni 主界面", group: "common", kind: "main", icon: "omni", enabled: true },
+    { id: "openai", title: "ChatGPT", description: "打开 OpenAI 官方聊天界面", group: "common", url: "https://chatgpt.com/", kind: "external", icon: "chatgpt", enabled: true },
+    { id: "poe", title: "PoeChat", description: "打开 Poe 聊天界面", group: "common", url: "https://poe.com/", kind: "external", icon: "poe", enabled: true },
+    { id: "gemini", title: "Gemini", description: "打开 Google 官方聊天界面", group: "common", url: "https://gemini.google.com/app", kind: "external", icon: "gemini", enabled: true },
+    { id: "copilot", title: "Copilot", description: "打开 Microsoft Copilot 聊天界面", group: "common", url: "https://copilot.microsoft.com/", kind: "external", icon: "copilot", enabled: true },
+    { id: "claude", title: "Claude", description: "打开 Anthropic 官方聊天界面", group: "common", url: "https://claude.ai/", kind: "external", icon: "claude", enabled: true },
+    { id: "iflytekcloud", title: "讯飞星火", description: "打开讯飞星火官方聊天界面", group: "domestic", url: "https://xinghuo.xfyun.cn/", kind: "external", icon: "iflytekcloud", enabled: true },
+    { id: "zhipu", title: "智谱清言", description: "打开智谱清言官方聊天界面", group: "domestic", url: "https://chatglm.cn/", kind: "external", icon: "zhipu", enabled: true },
+    { id: "metaso", title: "秘塔搜索", description: "打开秘塔 AI 搜索", group: "domestic", url: "https://metaso.cn/", kind: "external", icon: "metaso", enabled: true },
+    { id: "baichuan", title: "百川大模型", description: "打开百川大模型官网界面", group: "domestic", url: "https://platform.baichuan-ai.com/", kind: "external", icon: "baichuan", enabled: true },
+    { id: "qwen", title: "通义千问", description: "打开 Qwen Chat", group: "domestic", url: "https://chat.qwen.ai/", kind: "external", icon: "qwen", enabled: true },
+    { id: "yuanbao", title: "腾讯元宝", description: "打开腾讯元宝官方界面", group: "domestic", url: "https://yuanbao.tencent.com/AI", kind: "external", icon: "yuanbao", enabled: true },
+    { id: "doubao", title: "豆包", description: "打开豆包官方界面", group: "domestic", url: "https://www.doubao.com/", kind: "external", icon: "doubao", enabled: true },
+    { id: "deepseek", title: "DeepSeek", description: "打开 DeepSeek 官方聊天界面", group: "domestic", url: "https://chat.deepseek.com/", kind: "external", icon: "deepseek", enabled: true },
+  ],
   followCursorScreen: false,
   openMainShortcut: DEFAULT_OPEN_MAIN_SHORTCUT,
   switchPreviousModelShortcut: UNSET_SHORTCUT,
@@ -89,6 +105,20 @@ export const EXTERNAL_CHAT_ENTRIES: ExternalChatEntry[] = [
   { id: "doubao", title: "豆包", description: "打开豆包官方界面", group: "domestic", url: "https://www.doubao.com/", kind: "external", icon: "doubao" },
   { id: "deepseek", title: "DeepSeek", description: "打开 DeepSeek 官方聊天界面", group: "domestic", url: "https://chat.deepseek.com/", kind: "external", icon: "deepseek" },
 ];
+
+export function getCompactChatEntries(settings: Pick<BasicSettings, "compactChatEntries">): ExternalChatEntry[] {
+  return settings.compactChatEntries
+    .filter((entry) => entry.enabled)
+    .map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      description: entry.description,
+      group: entry.group,
+      kind: entry.kind,
+      ...(entry.url ? { url: entry.url } : {}),
+      icon: entry.icon,
+    }));
+}
 
 export const CHAT_WINDOW_SIZE = { width: 1200, height: 820 };
 

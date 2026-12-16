@@ -104,4 +104,5 @@ describe("NotificationCenter", () => {
 
     await waitFor(() => expect(retry).toHaveBeenCalledWith("task-1"));
   });
+
 });

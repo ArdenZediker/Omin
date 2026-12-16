@@ -203,28 +203,43 @@ export function useMainWindowController({
 
   useEffect(() => {
     let compactStartupTimer: number | null = null;
+    let cancelled = false;
 
     if (isCompactWindow && appWindow) {
       void applyCompactWindowChrome(appWindow);
     }
     if (!isCompactWindow && appWindow) {
-      const initialBasicSettings = getBasicSettings();
-      if (initialBasicSettings.showCompactBall) {
+      void ensureBootstrapStorage().then(() => {
+        if (cancelled || !getBasicSettings().showCompactBall) return;
         // 等主窗口和 WebView 完成首屏初始化后再创建紧凑窗口，避免 Windows
         // 原生窗口属性调用与主窗口初始化同时发生导致 WebView2 卡死。
-        compactStartupTimer = window.setTimeout(() => {
+        const showAfterStartupDelay = (attempt: number) => {
+          if (cancelled) return;
           const storedAppearance = readSqliteBackedValue("omni_compact_appearance");
           const appearance: CompactAppearance = storedAppearance === "compact" || storedAppearance === "large" || storedAppearance === "pet" ? storedAppearance : "default";
           void showCompactWindow(
             appearance,
-            appearance === "pet" && isCompactPetHidden() ? 1 : appearance === "pet" ? getPetWindowScale() : 1,
-            COMPACT_WINDOW_LABEL
-          );
+            appearance === "pet" ? getPetWindowScale() : 1,
+            COMPACT_WINDOW_LABEL,
+            { avoidMainWindowOverlap: true }
+          ).catch((error) => {
+            if (cancelled) return;
+            if (attempt < 2) {
+              compactStartupTimer = window.setTimeout(() => showAfterStartupDelay(attempt + 1), 1500);
+              return;
+            }
+            console.error("[Omni] 悬浮球显示失败", error);
+          });
+        };
+
+        compactStartupTimer = window.setTimeout(() => {
+          showAfterStartupDelay(0);
         }, 2000);
-      }
+      }).catch((error) => console.error("[Omni] 悬浮球初始化失败", error));
     }
 
     return () => {
+      cancelled = true;
       if (compactStartupTimer !== null) {
         window.clearTimeout(compactStartupTimer);
       }

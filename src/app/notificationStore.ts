@@ -1,6 +1,6 @@
 export type AppNotification = {
   id: string;
-  source: "storage" | "reminder" | "workspace";
+  source: "storage" | "reminder" | "workspace" | "chat-entry";
   subject: string;
   title: string;
   message: string;
@@ -26,7 +26,7 @@ function readJournal(): AppNotification[] {
     if (!Array.isArray(saved)) return [];
     return saved.filter((item): item is AppNotification => item
       && typeof item.id === "string" && typeof item.subject === "string"
-      && ["storage", "reminder", "workspace"].includes(item.source)
+      && ["storage", "reminder", "workspace", "chat-entry"].includes(item.source)
       && ["active", "acknowledged", "resolved", "previous"].includes(item.status)
       && typeof item.title === "string" && typeof item.message === "string" && typeof item.detail === "string"
       && Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt)

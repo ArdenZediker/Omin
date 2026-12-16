@@ -11,6 +11,8 @@ export type BasicSettings = {
   mainWindowHeight: number;
   mainWindowPositionMode: WindowPositionMode;
   showCompactBall: boolean;
+  /** 悬浮球聊天入口的可见性及用户自定义站点。 */
+  compactChatEntries: CompactChatEntry[];
   followCursorScreen: boolean;
   openMainShortcut: string;
   switchPreviousModelShortcut: string;
@@ -45,6 +47,18 @@ export type BasicSettings = {
   subAgentFastModel: string;
 };
 
+export type CompactChatEntry = {
+  id: string;
+  title: string;
+  description: string;
+  group: "common" | "domestic";
+  kind: "main" | "external";
+  url?: string;
+  icon: ExternalChatEntry["icon"] | "link";
+  enabled: boolean;
+  custom?: boolean;
+};
+
 export type ExternalChatEntry = {
   id: string;
   title: string;
@@ -67,7 +81,8 @@ export type ExternalChatEntry = {
     | "qwen"
     | "yuanbao"
     | "doubao"
-    | "iflytekcloud";
+    | "iflytekcloud"
+    | "link";
 };
 
 export type CompactReply = {

@@ -8,7 +8,7 @@ import type { Message } from "../adapters/types";
 import {
   CHARACTER_SCALE_BASELINE,
   CURRENT_MODEL_STORAGE_KEY,
-  EXTERNAL_CHAT_ENTRIES,
+  getCompactChatEntries,
   MAIN_WINDOW_LABEL,
 } from "../app/constants";
 import type { BasicSettings, CompactReply } from "../app/types";
@@ -322,7 +322,7 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
   }, [closeCompactMenus, compactAppearance, compactMenuSide, compactSize, isCompactWindow, setCompactMenuSide, setIsCompactQueryOpen, suppressCompactBlur]);
 
   const handleOpenExternalChat = useCallback(
-    async (entry: (typeof EXTERNAL_CHAT_ENTRIES)[number]) => {
+    async (entry: ReturnType<typeof getCompactChatEntries>[number]) => {
       closeCompactMenus("open-external-chat");
 
       if (entry.kind === "main") {
@@ -628,6 +628,7 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
             compactAppearance,
             characterScale,
             followCursorScreen: basicSettings.followCursorScreen,
+            entries: getCompactChatEntries(basicSettings),
           },
           {
             x: nativeWindowPosition.x,

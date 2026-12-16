@@ -29,7 +29,6 @@ import {
   EMPTY_CHAT_STARTERS,
   PET_THOUGHT_WINDOW_LABEL,
   COMPACT_MENU_WINDOW_LABEL,
-  EXTERNAL_CHAT_ENTRIES,
   omniIconSrc,
   omniSmallIconSrc,
 } from "./app/constants";
@@ -263,6 +262,21 @@ function MainApp() {
   const [codexPetPackage, setCodexPetPackage] = useState<CodexPetPackage | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const recoveredHostSessionsRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ settings: BasicSettings }>("omni-basic-settings-changed", (event) => {
+      if (event.payload?.settings) setBasicSettings(event.payload.settings);
+    }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+        return;
+      }
+      unlisten = cleanup;
+    });
+    return () => unlisten?.();
+  }, []);
 
   useEffect(() => {
     if (isCompactWindow || !isStorageHydrated || !activeChatId) return;
@@ -988,10 +1002,15 @@ function MainApp() {
     }
 
     let unlisten: (() => void) | undefined;
+    let disposed = false;
+    let lastActionAt = 0;
     void listen<CompactMenuWindowAction>("omni-compact-menu-action", (event) => {
       const action = event.payload;
       if (!action || typeof action !== "object") {
         return;
+      }
+      if (action.type !== "close" && action.type !== "update-basic-settings") {
+        lastActionAt = Date.now();
       }
 
       switch (action.type) {
@@ -999,10 +1018,20 @@ function MainApp() {
           compactController.handleCompactAppearanceChange(action.appearance);
           break;
         case "external-chat": {
-          const entry = EXTERNAL_CHAT_ENTRIES.find((candidate) => candidate.id === action.entryId);
-          if (entry) {
-            void compactController.handleOpenExternalChat(entry);
-          }
+          const entry = action.entry;
+          void compactController.handleOpenExternalChat(entry).then(() => {
+            resolveNotification(`chat-entry:${entry.id}`);
+          }).catch((error) => {
+            console.error("[Omni] 聊天入口打开失败", error);
+            reportNotification({
+              id: `chat-entry:${entry.id}`,
+              source: "chat-entry",
+              subject: "聊天入口",
+              title: `无法打开“${entry.title}”`,
+              message: "Omni 内嵌窗口打开失败。",
+              detail: `网址：${entry.url ?? "无"}\n${error instanceof Error ? error.message : String(error)}`,
+            });
+          });
           break;
         }
         case "settings":
@@ -1016,14 +1045,24 @@ function MainApp() {
           updateBasicSettings(action.patch);
           break;
         case "close":
+          if (lastActionAt && Date.now() - lastActionAt < 1000) {
+            lastActionAt = 0;
+            return;
+          }
+          lastActionAt = 0;
           closeCompactMenus();
           break;
       }
     }).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+        return;
+      }
       unlisten = cleanup;
     });
 
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [

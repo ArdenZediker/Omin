@@ -86,3 +86,64 @@ describe("busy input mode defaults", () => {
     expect(normalizeBasicSettings({ ...DEFAULT_BASIC_SETTINGS, busyEnterBehavior: "followup" }).busyEnterBehavior).toBe("followup");
   });
 });
+
+describe("floating chat entry settings", () => {
+  it("defaults old settings to built-in entries and always keeps Omni", () => {
+    const settings = normalizeBasicSettings({
+      ...DEFAULT_BASIC_SETTINGS,
+      compactChatEntries: undefined as never,
+    });
+
+    expect(settings.compactChatEntries.map((entry) => entry.id)).toContain("omni");
+    expect(settings.compactChatEntries.find((entry) => entry.id === "deepseek")?.enabled).toBe(true);
+  });
+
+  it("preserves hidden built-ins and accepts custom HTTPS entries", () => {
+    const settings = normalizeBasicSettings({
+      ...DEFAULT_BASIC_SETTINGS,
+      compactChatEntries: [
+        ...DEFAULT_BASIC_SETTINGS.compactChatEntries.map((entry) =>
+          entry.id === "deepseek" ? { ...entry, enabled: false, title: "renamed", url: "javascript:alert(1)" } : entry
+        ),
+        {
+          id: "custom-my-chat",
+          title: "我的聊天",
+          description: "chat.example.com",
+          group: "domestic",
+          kind: "external",
+          url: "https://chat.example.com/",
+          icon: "link",
+          enabled: true,
+          custom: true,
+        },
+      ],
+    });
+
+    expect(settings.compactChatEntries.find((entry) => entry.id === "deepseek")).toMatchObject({
+      title: "DeepSeek",
+      url: "https://chat.deepseek.com/",
+      enabled: false,
+    });
+    expect(settings.compactChatEntries.find((entry) => entry.id === "custom-my-chat")).toMatchObject({
+      title: "我的聊天",
+      url: "https://chat.example.com/",
+      icon: "link",
+      enabled: true,
+    });
+  });
+
+  it("rejects unsafe or invalid custom URLs and duplicate IDs", () => {
+    const settings = normalizeBasicSettings({
+      ...DEFAULT_BASIC_SETTINGS,
+      compactChatEntries: [
+        ...DEFAULT_BASIC_SETTINGS.compactChatEntries,
+        { id: "unsafe", title: "不安全", description: "", group: "common", kind: "external", url: "javascript:alert(1)", icon: "link", enabled: true },
+        { id: "custom-duplicate", title: "第一个", description: "", group: "common", kind: "external", url: "https://first.example/", icon: "link", enabled: false },
+        { id: "custom-duplicate", title: "第二个", description: "", group: "common", kind: "external", url: "https://second.example/", icon: "link", enabled: true },
+      ],
+    });
+
+    expect(settings.compactChatEntries.some((entry) => entry.id === "unsafe")).toBe(false);
+    expect(settings.compactChatEntries.filter((entry) => entry.id === "custom-duplicate")).toHaveLength(1);
+  });
+});

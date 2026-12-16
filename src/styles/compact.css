@@ -882,6 +882,13 @@
   gap: 6px;
 }
 
+.compact-menu__entry > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .compact-menu__group + .compact-menu__group {
   margin-top: 4px;
 }

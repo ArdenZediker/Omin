@@ -1,5 +1,6 @@
 import type { BasicSettings } from "./types";
 import { loadBasicSettings, normalizeBasicSettings } from "./settings";
+import { emit } from "@tauri-apps/api/event";
 export { loadBasicSettings } from "./settings";
 import { loadAppKvEntries, removeAppKvEntry, readSqliteBackedJson, readSqliteBackedValue, removeSqliteBackedValue, saveAppKvEntry, saveSqliteBackedValue } from "./sqliteStorage";
 import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS, MAIN_POSITION_STORAGE_KEY } from "./constants";
@@ -67,7 +68,13 @@ export async function removeModelConnectionStatus(modelId: string) {
 }
 
 export function saveBasicSettings(storageKey: string, settings: BasicSettings) {
-  saveSqliteBackedValue(storageKey, JSON.stringify(normalizeBasicSettings(settings)));
+  const normalized = normalizeBasicSettings(settings);
+  const serialized = JSON.stringify(normalized);
+  const previous = readSqliteBackedValue(storageKey);
+  saveSqliteBackedValue(storageKey, serialized);
+  if (storageKey === BASIC_SETTINGS_STORAGE_KEY && previous !== serialized && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void emit("omni-basic-settings-changed", { settings: normalized });
+  }
 }
 
 /** 一次性迁移标记：把「打开主窗口」的定位偏好从旧的默认值 remember 迁到 center。 */

@@ -6,43 +6,11 @@ import {
   COMPACT_MENU_SUBMENU_WIDTH,
   COMPACT_MENU_WIDTH,
 } from "../../hooks/compactMenuGeometry";
-import { omniSmallIconSrc } from "../../app/constants";
 import { type ThemeMode } from "../../app/settings";
 import { useThemeSync } from "../../hooks/useThemeSync";
 import { Check, ChevronRight, Circle, MessageSquareMore, Minimize2, MonitorCog, Moon, Palette, PawPrint, RotateCcw, Settings2, Sun } from "lucide-react";
 import { ExpertIcon } from "../icons/OmniIcons";
-import anthropicLogoSrc from "@lobehub/icons-static-svg/icons/claude.svg?url";
-import baichuanLogoSrc from "@lobehub/icons-static-svg/icons/baichuan.svg?url";
-import chatgptLogoSrc from "@lobehub/icons-static-svg/icons/openai.svg?url";
-import copilotLogoSrc from "@lobehub/icons-static-svg/icons/copilot.svg?url";
-import deepseekLogoSrc from "@lobehub/icons-static-svg/icons/deepseek.svg?url";
-import doubaoLogoSrc from "@lobehub/icons-static-svg/icons/doubao.svg?url";
-import geminiLogoSrc from "@lobehub/icons-static-svg/icons/gemini.svg?url";
-import iflytekcloudLogoSrc from "@lobehub/icons-static-svg/icons/iflytekcloud.svg?url";
-import poeLogoSrc from "@lobehub/icons-static-svg/icons/poe.svg?url";
-import qwenLogoSrc from "@lobehub/icons-static-svg/icons/qwen.svg?url";
-import searchApiLogoSrc from "@lobehub/icons-static-svg/icons/searchapi.svg?url";
-import sparkLogoSrc from "@lobehub/icons-static-svg/icons/spark.svg?url";
-import yuanbaoLogoSrc from "@lobehub/icons-static-svg/icons/yuanbao.svg?url";
-import zhipuLogoSrc from "@lobehub/icons-static-svg/icons/zhipu.svg?url";
-
-const EXTERNAL_CHAT_ICON_MAP = {
-  omni: omniSmallIconSrc,
-  chatgpt: chatgptLogoSrc,
-  claude: anthropicLogoSrc,
-  gemini: geminiLogoSrc,
-  deepseek: deepseekLogoSrc,
-  copilot: copilotLogoSrc,
-  poe: poeLogoSrc,
-  spark: sparkLogoSrc,
-  zhipu: zhipuLogoSrc,
-  metaso: searchApiLogoSrc,
-  baichuan: baichuanLogoSrc,
-  qwen: qwenLogoSrc,
-  yuanbao: yuanbaoLogoSrc,
-  doubao: doubaoLogoSrc,
-  iflytekcloud: iflytekcloudLogoSrc,
-} as const;
+import ChatEntryIcon from "./ChatEntryIcon";
 
 const ENTRY_GROUP_LABELS: Record<"common" | "domestic", string> = {
   common: "通用",
@@ -296,13 +264,13 @@ export default function CompactMenu({
                     key={entry.id}
                     type="button"
                     className="compact-menu__item"
-                    onMouseDown={(e) => e.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
                     onClick={() => {
                       void onOpenExternalChat(entry);
                     }}
                   >
                     <span className="compact-menu__entry">
-                      <img className="compact-menu__entry-icon" src={EXTERNAL_CHAT_ICON_MAP[entry.icon]} alt="" aria-hidden="true" />
+                      <ChatEntryIcon entry={entry} className="compact-menu__entry-icon" />
                       <span>{entry.title}</span>
                     </span>
                   </button>

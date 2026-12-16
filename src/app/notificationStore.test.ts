@@ -91,4 +91,14 @@ describe("notificationStore", () => {
       message: "聊天与空间尚未保存，请重试保存。",
     });
   });
+
+  it("ignores compact-window notifications left by previous versions", async () => {
+    localStorage.setItem("omni.notifications.v1", JSON.stringify([{
+      id: "compact-window:show", source: "compact", subject: "show", title: "悬浮球未能显示",
+      message: "旧版悬浮球通知", detail: "window remained hidden",
+      status: "active", createdAt: 1, updatedAt: 1, occurrences: 1, read: false,
+    }]));
+    const store = await import("./notificationStore");
+    expect(store.getNotifications()).toEqual([]);
+  });
 });
