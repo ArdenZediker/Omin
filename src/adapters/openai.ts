@@ -83,7 +83,8 @@ export class OpenAIAdapter implements ModelAdapter {
       if (opts.maxTokens && !skip.has("maxTokens")) body.max_tokens = opts.maxTokens;
     }
     // 中性推理力度 → OpenAI 系 reasoning_effort 字符串（仅 thinking 模型会带，由引擎决定）
-    const effort = skip.has("reasoningEffort") ? undefined : reasoningEffortToOpenAI(opts.reasoningEffort);
+    const effort = skip.has("reasoningEffort") ? undefined : reasoningEffortToOpenAI(opts.reasoningEffort, opts.reasoningEffortMap);
+    if (!skip.has("reasoningEffort") && opts.reasoningEffort === "off" && !effort) body.reasoning_effort = "none";
     if (effort) body.reasoning_effort = effort;
     if (request.tools && request.tools.length > 0) {
       body.tools = toOpenAITools(request.tools);

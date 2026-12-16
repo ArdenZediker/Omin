@@ -28,6 +28,12 @@ export class ClaudeAdapter implements ModelAdapter {
     return this.config.baseUrl || "https://api.anthropic.com";
   }
 
+  private getModelsUrl(): string {
+    const base = this.getBaseUrl().replace(/\/+$/, "");
+    const root = base.endsWith("/v1") ? base.slice(0, -3) : base;
+    return `${root}/v1/models?limit=100`;
+  }
+
   private getHeaders(): Record<string, string> {
     return {
       "Content-Type": "application/json",
@@ -258,7 +264,7 @@ export class ClaudeAdapter implements ModelAdapter {
   }
 
   async discoverModels(): Promise<DiscoveredModel[]> {
-    const response = await fetchWithTimeout(`${this.getBaseUrl()}/v1/models`, {
+    const response = await fetchWithTimeout(this.getModelsUrl(), {
       headers: {
         "x-api-key": this.config.apiKey,
         "anthropic-version": "2023-06-01",

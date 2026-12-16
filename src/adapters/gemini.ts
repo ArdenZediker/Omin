@@ -30,6 +30,11 @@ export class GeminiAdapter implements ModelAdapter {
     return `?key=${this.config.apiKey}`;
   }
 
+  private getModelsUrl(): string {
+    const base = this.getBaseUrl().replace(/\/+$/, "");
+    return `${base}/models?pageSize=100${this.getKeyUrl()}`;
+  }
+
   private buildContents(request: ChatRequest) {
     return request.messages
       .map((msg) => {
@@ -195,7 +200,7 @@ export class GeminiAdapter implements ModelAdapter {
   }
 
   async discoverModels(): Promise<DiscoveredModel[]> {
-    const response = await fetchWithTimeout(`${this.getBaseUrl()}/v1beta/models${this.getKeyUrl()}`, {
+    const response = await fetchWithTimeout(this.getModelsUrl(), {
       headers: { ...this.config.customHeaders },
     }, undefined, 10_000);
     if (!response.ok) {

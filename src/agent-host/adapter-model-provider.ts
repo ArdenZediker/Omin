@@ -23,14 +23,15 @@ import {
   type ModelAdapter,
   type ModelProtocol,
   type ProviderConfig,
+  type ResolvedRetryPolicy,
   type StreamChunk,
 } from "../adapters/types";
+import { resolveRetryPolicy, retryDelayMs } from "../adapters/chatOptions";
+import { reasoningWireValue, validateReasoningEfforts } from "../adapters/reasoningEfforts";
 import {
   classifyModelRetry,
-  createModelRetryBudget,
   HttpResponseError,
-  MAX_RETRY_DELAY_MS,
-  modelRetryDelayMs,
+  retryErrorCode,
   waitForRetry,
 } from "../adapters/http";
 import type {
@@ -75,6 +76,14 @@ function resolveProtocol(settings: AgentProviderSettings): ModelProtocol {
   return DEFAULT_PROTOCOL;
 }
 
+function createRetryBudget(policy: ResolvedRetryPolicy): { claim(): number | undefined; limit: number } {
+  let used = 0;
+  return {
+    claim: () => (policy.mode === "always" || used < policy.maxRetries ? ++used : undefined),
+    limit: policy.mode === "always" ? Number.POSITIVE_INFINITY : policy.maxRetries,
+  };
+}
+
 function toChatMessage(message: AgentMessage): Message {
   const content = textBlocks(message);
   const images = message.content
@@ -117,13 +126,17 @@ function toChatMessage(message: AgentMessage): Message {
   };
 }
 
-function toChatRequest(request: ModelRequest, retryBudget: ReturnType<typeof createModelRetryBudget>): ChatRequest {
+function toChatRequest(request: ModelRequest, retryBudget: { claim(): number | undefined }): ChatRequest {
   const messages: Message[] = [
     ...(request.system ? [{ role: "system" as const, content: request.system }] : []),
     ...request.messages.map(toChatMessage),
   ];
   const reasoningEffort = (() => {
     switch (request.config.reasoningEffort) {
+      case "off":
+        return ReasoningEffort.Off;
+      case "minimal":
+        return ReasoningEffort.Minimal;
       case "low":
         return ReasoningEffort.Low;
       case "medium":
@@ -150,15 +163,16 @@ function toChatRequest(request: ModelRequest, retryBudget: ReturnType<typeof cre
     })),
     options: {
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(request.config.reasoningEffortMap ? { reasoningEffortMap: request.config.reasoningEffortMap } : {}),
       ...(request.config.maxTokens === undefined
         ? {}
         : { maxTokens: request.config.maxTokens }),
       ...(request.config.temperature === undefined
         ? {}
         : { temperature: request.config.temperature }),
-      ...(request.config.unsupportedParams?.length
-        ? { unsupportedParams: request.config.unsupportedParams }
-        : {}),
+    ...(request.config.unsupportedParams?.length
+      ? { unsupportedParams: request.config.unsupportedParams }
+      : {}),
     },
   };
 }
@@ -196,6 +210,7 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
     protocol: ModelProtocol;
     baseUrl?: string;
     hasApiKey: boolean;
+    retryPolicy: ResolvedRetryPolicy;
   }>();
 
   constructor(
@@ -206,12 +221,14 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
     const provider = settings.provider.trim();
     if (!provider) throw new Error("provider name must not be empty");
     const protocol = resolveProtocol(settings);
+    const retryPolicy = resolveRetryPolicy(settings.retryPolicy);
     const config: ProviderConfig = {
       apiKey: settings.apiKey,
       ...(settings.baseUrl ? { baseUrl: settings.baseUrl } : {}),
       ...(settings.customHeaders
         ? { customHeaders: settings.customHeaders }
         : {}),
+      retryPolicy: settings.retryPolicy,
       protocol,
     };
     const adapter = this.adapterFactory(provider, protocol, config);
@@ -220,6 +237,7 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
       protocol,
       ...(settings.baseUrl ? { baseUrl: settings.baseUrl } : {}),
       hasApiKey: settings.apiKey.length > 0,
+      retryPolicy,
     });
     return this.status(provider);
   }
@@ -247,19 +265,25 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
         `model provider "${config.provider}" is not configured`,
       );
     }
+    const reasoningError = validateReasoningEfforts(config.reasoningEffortMap, registration.protocol, config.provider);
+    if (reasoningError) throw new Error(reasoningError);
+    if (config.reasoningEfforts && config.reasoningEffort && !config.reasoningEfforts.includes(config.reasoningEffort)) {
+      throw new Error(`模型不支持推理档位 ${config.reasoningEffort}。`);
+    }
+    reasoningWireValue(config.reasoningEffort as ReasoningEffort | undefined, config.reasoningEffortMap);
     const selection = structuredClone(config);
     return {
       stream: (request) => {
         if (JSON.stringify(request.config) !== JSON.stringify(selection)) {
           throw new Error("Prepared model configuration changed before dispatch");
         }
-        return this.streamPrepared(request, registration.adapter);
+        return this.streamPrepared(request, registration.adapter, registration.retryPolicy);
       },
     };
   }
 
-  private async *streamPrepared(request: ModelRequest, adapter: ModelAdapter): AsyncIterable<ModelStreamEvent> {
-    const retryBudget = createModelRetryBudget(5);
+  private async *streamPrepared(request: ModelRequest, adapter: ModelAdapter, policy: ResolvedRetryPolicy): AsyncIterable<ModelStreamEvent> {
+    const retryBudget = createRetryBudget(policy);
     const runAttempt = async function* (): AsyncGenerator<ModelStreamEvent> {
       const queue: QueueItem[] = [];
       let wake: (() => void) | undefined;
@@ -333,6 +357,9 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
     };
 
     let retrying: Extract<ModelStreamEvent, { type: "retry" }> | undefined;
+    if (policy.mode === "always") {
+      request.signal.throwIfAborted();
+    }
     for (;;) {
       let outputStarted = false;
       try {
@@ -349,24 +376,25 @@ export class AdapterModelProvider implements ModelProvider, AgentProviderRegistr
       } catch (error: unknown) {
         const reason = classifyModelRetry(error);
         const retryAfterMs = error instanceof HttpResponseError ? error.retryAfterMs : 0;
+        const code = retryErrorCode(error);
         const canRetry = !outputStarted
           && !request.signal.aborted
-          && reason !== null
-          && retryAfterMs <= MAX_RETRY_DELAY_MS;
+          && (policy.mode === "always" || (policy.retryableCodes ?? []).includes(code))
+          && Number.isFinite(retryDelayMs(policy, 1, retryAfterMs, () => 0.5));
 
         if (retrying) {
           yield { ...retrying, phase: request.signal.aborted ? "interrupted" : "failed" };
           retrying = undefined;
         }
-        if (!canRetry || reason === null) throw error;
+        if (!canRetry) throw error;
 
         const attempt = retryBudget.claim();
         if (attempt === undefined) throw error;
         retrying = {
           type: "retry",
           attempt,
-          delayMs: modelRetryDelayMs(attempt, retryAfterMs),
-          reason,
+          delayMs: retryDelayMs(policy, attempt, retryAfterMs),
+          reason: reason ?? "transport-error",
           phase: "scheduled",
         };
         yield retrying;

@@ -1,5 +1,7 @@
 import { fetchLoopbackHttp, shouldProxyLoopbackHttp } from "./localHttp";
 import type { ModelRetryReason } from "../agent-core/model";
+import { resolveRetryPolicy, retryDelayMs } from "./chatOptions";
+import type { ResolvedRetryPolicy, RetryPolicyConfig } from "./types";
 /**
  * 适配器共享 HTTP 助手：请求超时 + 指数退避重试。
  * 所有 fetch 必须透传 signal（取消 = 立即中断在途请求），并带超时防永久挂起。
@@ -41,6 +43,37 @@ export function createModelRetryBudget(limit = MODEL_RETRY_LIMIT): ModelRetryBud
   return { claim: () => (used < Math.max(0, Math.floor(limit)) ? ++used : undefined) };
 }
 
+/** DeepSeek 错误码语义对应的可重试判定；重复请求只能发生在未产出内容的步骤边界。 */
+export function isRetryableFailure(reason: ModelRetryReason | null, policy: ResolvedRetryPolicy): boolean {
+  if (reason === null) return policy.mode === "always";
+  if (policy.mode === "always") return true;
+  const code = MODEL_RETRY_CODE[reason];
+  return (policy.retryableCodes ?? []).includes(code);
+}
+
+export function retryErrorCode(error: unknown): string {
+  if (error instanceof HttpResponseError) {
+    if (error.status === 429) return "RATE_LIMIT";
+    if (error.status === 408 || error.status === 504) return "TIMEOUT";
+    if (error.status >= 500) return "SERVER";
+    if (error.status >= 400 && error.status < 500) return `HTTP_${error.status}`;
+  }
+  const reason = classifyModelRetry(error);
+  return reason ? MODEL_RETRY_CODE[reason] : "UNKNOWN";
+}
+
+const MODEL_RETRY_CODE: Record<ModelRetryReason, string> = {
+  "first-byte-timeout": "TIMEOUT",
+  "rate-limited": "RATE_LIMIT",
+  "server-error": "SERVER",
+  "request-timeout": "TIMEOUT",
+  conflict: "HTTP_409",
+  "network-error": "TRANSPORT",
+  "empty-response": "EMPTY_RESPONSE",
+  "invalid-tool-arguments": "INVALID_TOOL_ARGUMENTS",
+  "transport-error": "TRANSPORT",
+};
+
 export class HttpResponseError extends Error {
   constructor(
     public readonly status: number,
@@ -53,7 +86,6 @@ export class HttpResponseError extends Error {
 }
 
 export function classifyModelRetry(error: unknown): ModelRetryReason | null {
-  if (isFirstByteTimeoutError(error)) return "first-byte-timeout";
   if (error instanceof HttpResponseError) {
     if (error.status === 429) return "rate-limited";
     if (error.status === 408 || error.status === 504) return "request-timeout";
@@ -61,6 +93,7 @@ export function classifyModelRetry(error: unknown): ModelRetryReason | null {
     if (error.status >= 500) return "server-error";
     return null;
   }
+  if (isFirstByteTimeoutError(error)) return "first-byte-timeout";
   if (error instanceof Error && /^(fetch failed|failed to fetch|networkerror when attempting to fetch resource|network (error|failed|unavailable)|connection reset|connection refused|socket hang up|terminated)\b/i.test(error.message)) {
     return "network-error";
   }
@@ -172,6 +205,13 @@ export interface RetryOptions {
   /** 是否允许重试（流式请求不重试，避免重复消费） */
   retryable?: boolean;
   retryBudget?: ModelRetryBudget;
+  retryPolicy?: RetryPolicyConfig;
+}
+
+/** Provider 策略缺省时沿用旧调用方的首包超时退避，避免改变未配置 provider 的历史行为。 */
+export function legacyRetryDelayMs(attempt: number, retryAfterMs = 0, random: () => number = Math.random): number {
+  const backoff = Math.min(1000 * 2 ** Math.max(0, attempt - 1) + random() * 500, 8_000);
+  return Math.min(Math.max(retryAfterMs, backoff), MAX_RETRY_DELAY_MS);
 }
 
 /**
@@ -185,7 +225,13 @@ export async function postJsonWithRetry(
   signal: AbortSignal | undefined,
   opts: RetryOptions = {}
 ): Promise<Response> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, retryable = true, retryBudget = createModelRetryBudget() } = opts;
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    retryable = true,
+    retryBudget = createModelRetryBudget(),
+    retryPolicy,
+  } = opts;
+  const policy = resolveRetryPolicy(retryPolicy);
   for (;;) {
     let response: Response;
     try {
@@ -197,9 +243,13 @@ export async function postJsonWithRetry(
       );
     } catch (error) {
       signal?.throwIfAborted();
-      const attempt = retryable && classifyModelRetry(error) === "network-error" ? retryBudget.claim() : undefined;
+      const networkFailure = classifyModelRetry(error) === "network-error";
+      const shouldRetry = retryPolicy
+        ? networkFailure && isRetryableFailure("network-error", policy)
+        : networkFailure;
+      const attempt = retryable && shouldRetry ? retryBudget.claim() : undefined;
       if (attempt !== undefined) {
-        await waitForRetry(modelRetryDelayMs(attempt), signal);
+        await waitForRetry(retryPolicy ? retryDelayMs(policy, attempt) : legacyRetryDelayMs(attempt), signal);
         continue;
       }
       throw error;
@@ -209,12 +259,19 @@ export async function postJsonWithRetry(
       const status = response.status;
       const retryAfter = parseRetryAfterMs(response.headers?.get("retry-after") ?? null);
       const httpError = new HttpResponseError(status, `HTTP ${status}`, retryAfter);
-      const attempt = retryable && classifyModelRetry(httpError) && retryAfter <= MAX_RETRY_DELAY_MS
+      const reason = classifyModelRetry(httpError);
+      const overProviderDelay = retryPolicy !== undefined
+        && !Number.isFinite(retryDelayMs(policy, 1, retryAfter, () => 0.5));
+      const overLegacyDelay = retryPolicy === undefined && retryAfter > MAX_RETRY_DELAY_MS;
+      const attempt = retryable && isRetryableFailure(reason, policy) && !overProviderDelay && !overLegacyDelay
         ? retryBudget.claim() : undefined;
       if (attempt !== undefined) {
         // Releasing the old response must not block cancellation or backoff.
         void response.body?.cancel().catch(() => {});
-        await waitForRetry(modelRetryDelayMs(attempt, retryAfter), signal);
+        await waitForRetry(
+          retryPolicy ? retryDelayMs(policy, attempt, retryAfter) : legacyRetryDelayMs(attempt, retryAfter),
+          signal,
+        );
         continue;
       }
       const detail = await readHttpErrorDetail(response, signal);

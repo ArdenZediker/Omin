@@ -987,6 +987,11 @@ fn provider_config_requests(raw: &str) -> Result<Vec<(String, Value)>, String> {
                 params["customHeaders"] = custom_headers.clone();
             }
         }
+        if let Some(retry_policy) = object.get("retryPolicy") {
+            if retry_policy.is_object() {
+                params["retryPolicy"] = retry_policy.clone();
+            }
+        }
         requests.push((provider, params));
     }
     Ok(requests)
@@ -2405,7 +2410,7 @@ mod tests {
     #[test]
     fn provider_config_requests_restore_only_transient_host_settings() {
         let requests = provider_config_requests(
-            r#"{"openai":{"apiKey":"secret","baseUrl":"https://example.test","customHeaders":{"x-tenant":"omni"},"customModels":[{"id":"x"}]},"ollama":{"apiKey":"","baseUrl":"http://localhost:11434"}}"#,
+            r#"{"openai":{"apiKey":"secret","baseUrl":"https://example.test","customHeaders":{"x-tenant":"omni"},"customModels":[{"id":"x"}],"retryPolicy":{"mode":"normal","maxRetries":2}},"ollama":{"apiKey":"","baseUrl":"http://localhost:11434"}}"#,
         )
         .expect("provider config should parse");
 
@@ -2420,6 +2425,7 @@ mod tests {
         assert_eq!(openai["protocol"], "openai");
         assert_eq!(openai["customHeaders"]["x-tenant"], "omni");
         assert!(openai.get("customModels").is_none());
+        assert_eq!(openai["retryPolicy"]["maxRetries"], 2);
 
         let ollama = requests
             .iter()

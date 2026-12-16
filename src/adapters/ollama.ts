@@ -60,6 +60,9 @@ export class OllamaAdapter implements ModelAdapter {
       messages: this.buildMessages(request),
       stream,
       options,
+      ...(!skip.has("reasoningEffort") && opts.reasoningEffort
+        ? { think: opts.reasoningEffort === "off" ? false : opts.reasoningEffort }
+        : {}),
       ...(request.tools && request.tools.length > 0 ? { tools: toOllamaTools(request.tools) } : {}),
     };
   }

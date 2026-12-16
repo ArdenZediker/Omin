@@ -56,9 +56,11 @@ export class DeepSeekAdapter implements ModelAdapter {
     // 调用方没意见时不下发，而不是凭空塞一个 0.7——有些模型（如 kimi-k3）直接拒绝 temperature。
     if (opts.temperature !== undefined && !skip.has("temperature")) body.temperature = opts.temperature;
     if (opts.maxTokens && !skip.has("maxTokens")) body.max_tokens = opts.maxTokens;
-    // 中性推理力度 → reasoning_effort（DeepSeek-R1 等支持；非 thinking 模型引擎不带，零影响）
-    const effort = skip.has("reasoningEffort") ? undefined : reasoningEffortToOpenAI(opts.reasoningEffort);
-    if (effort) body.reasoning_effort = effort;
+    // DeepSeek Messages uses a separate thinking switch and output_config.effort.
+    const effort = skip.has("reasoningEffort") ? undefined : reasoningEffortToOpenAI(opts.reasoningEffort, opts.reasoningEffortMap);
+    if (!skip.has("reasoningEffort") && opts.reasoningEffort === "off" && !effort) body.thinking = { type: "disabled" };
+    if (!skip.has("reasoningEffort") && opts.reasoningEffort && opts.reasoningEffort !== "off") body.thinking = { type: "enabled" };
+    if (effort && opts.reasoningEffort !== "off") body.output_config = { effort };
     if (this.supportsTools(request)) {
       body.tools = toOpenAITools(request.tools);
       // ToolChoice.Auto 语义是「无意见」→ 不下发该字段

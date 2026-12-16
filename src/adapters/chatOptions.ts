@@ -11,27 +11,11 @@
 // - 引擎（kernel）只负责「设置」这些中性值，「解释」模型旋钮含义的是适配器。
 // - `ChatOptions` 全 `None` 即「无意见」中性请求：温度/上限走模型/偏好默认，工具模型自决。
 //
-// 这样 Omni 的模型调用就与具体供应商解耦：新增一个支持推理力度的模型，只需在目录里把
-// `thinking: true` 标上，引擎会自动带推理力度，适配器负责落地，业务层零改动。
 
-import type { ChatRequest, ModelConfig, UnsupportedParam } from "./types";
-
-/**
- * 中性推理/思考力度等级。适配器映射到后端 wire 格式：
- *  - OpenAI 系（含 DeepSeek / o 系列 / 中转）：`reasoning_effort` 字符串
- *  - Anthropic：thinking `budget_tokens`
- *  - Gemini：`thinkingConfig.thinkingBudget`
- * 不支持的适配器忽略即可。
- */
-export enum ReasoningEffort {
-  Low = "low",
-  Medium = "medium",
-  High = "high",
-  /** 介于标准 high 与天花板 max 之间（部分端点如 AtomGit Qwen 接受） */
-  XHigh = "xhigh",
-  /** 最高力度（DeepSeek V4 等接受 "max"） */
-  Max = "max",
-}
+import type { ChatRequest, ModelConfig, RetryPolicyConfig, ResolvedRetryPolicy, UnsupportedParam } from "./types";
+import { BUILTIN_MODELS } from "./modelCatalog";
+import { normalizeReasoningEfforts, ReasoningEffort, reasoningWireValue, type ReasoningEffortMap } from "./reasoningEfforts";
+export { ReasoningEffort } from "./reasoningEfforts";
 
 /** 中性工具使用指令。适配器映射到后端 tool_choice：OpenAI/Claude/Ollama 的 tool_choice，Gemini 的 functionCallingConfig.mode。 */
 export enum ToolChoice {
@@ -49,6 +33,7 @@ export enum ToolChoice {
 export interface ChatOptions {
   /** 推理/思考力度；`undefined` = 无意见（适配器默认） */
   reasoningEffort?: ReasoningEffort;
+  reasoningEffortMap?: ReasoningEffortMap;
   /** 单次输出上限（token）；`undefined` = 无意见（适配器/modelConfig 默认） */
   maxTokens?: number;
   /** 采样温度；`undefined` = 无意见（适配器默认，多为 0.7） */
@@ -82,6 +67,7 @@ export function resolveRequestOptions(request: ChatRequest): {
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
+  reasoningEffortMap?: ReasoningEffortMap;
   toolChoice: ToolChoice;
   toolChoiceName?: string;
   unsupportedParams?: UnsupportedParam[];
@@ -91,6 +77,7 @@ export function resolveRequestOptions(request: ChatRequest): {
     temperature: o?.temperature ?? request.temperature,
     maxTokens: o?.maxTokens ?? request.maxTokens,
     reasoningEffort: o?.reasoningEffort,
+    reasoningEffortMap: o?.reasoningEffortMap,
     toolChoice: o?.toolChoice ?? ToolChoice.Auto,
     toolChoiceName: o?.toolChoiceName,
     unsupportedParams: o?.unsupportedParams,
@@ -100,11 +87,155 @@ export function resolveRequestOptions(request: ChatRequest): {
 /**
  * 上下文窗口下限（token）。
  * 当模型元数据完全缺失（maxTokens 与 maxContextWindow 都为空/0）时作为兜底默认值——
- * 对齐 atomcode 的 MIN_CONTEXT_WINDOW，防止「0 窗口」把每次请求都降级成零 token。
  * 注意：此下限只作用于「两者皆缺失」的未知模型；对显式声明的小窗口本地模型
  * （如 Ollama 4k/8k）不做强制抬高，避免静默错配（参考 codex-main 的 max_context_window 语义）。
  */
-export const MIN_CONTEXT_WINDOW = 128_000;
+/**
+ * 模型元数据完全缺失时的上下文窗口（token）。
+ * 对齐 DeepSeek Harness 的默认 `defaultContextWindow = 1,000,000`：
+ * 未知/第三方模型不再被臆测成 128K，避免上下文面板过早显示高占用。
+ */
+export const MIN_CONTEXT_WINDOW = 1_000_000;
+
+export const DEFAULT_RETRYABLE_CODES: readonly string[] = Object.freeze([
+  "EMPTY_RESPONSE",
+  "INVALID_TOOL_ARGUMENTS",
+  "RATE_LIMIT",
+  "SERVER",
+  "TIMEOUT",
+  "TRANSPORT",
+]);
+
+export const RETRY_CODE_CHOICES: readonly string[] = Object.freeze([
+  "EMPTY_RESPONSE",
+  "INVALID_TOOL_ARGUMENTS",
+  "MALFORMED_RESPONSE",
+  "RATE_LIMIT",
+  "SERVER",
+  "STREAM_CLOSED",
+  "TIMEOUT",
+  "TRANSPORT",
+  "QUOTA",
+]);
+
+const DEFAULT_RETRY_MAX_RETRIES = 5;
+const DEFAULT_RETRY_INITIAL_DELAY_MS = 500;
+const DEFAULT_RETRY_MAX_DELAY_MS = 10_000;
+const DEFAULT_RETRY_JITTER_RATIO = 0.1;
+const MAX_RETRY_TIMER_DELAY_MS = 2_147_483_647;
+
+function resolveRetryBackoff(backoff: RetryPolicyConfig extends { backoff?: infer B } ? B | undefined : never): {
+  initialDelayMs: number;
+  maxDelayMs: number;
+  jitterRatio: number;
+} {
+  const initialDelayMs = backoff?.initialDelayMs ?? DEFAULT_RETRY_INITIAL_DELAY_MS;
+  const maxDelayMs = backoff?.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
+  const jitterRatio = backoff?.jitterRatio ?? DEFAULT_RETRY_JITTER_RATIO;
+  if (!Number.isFinite(initialDelayMs) || initialDelayMs <= 0 || initialDelayMs > MAX_RETRY_TIMER_DELAY_MS) {
+    throw new Error("重试初始延迟必须是大于 0 且不超过 2147483647 的数字。");
+  }
+  if (!Number.isFinite(maxDelayMs) || maxDelayMs <= 0 || maxDelayMs > MAX_RETRY_TIMER_DELAY_MS) {
+    throw new Error("重试最大延迟必须是大于 0 且不超过 2147483647 的数字。");
+  }
+  if (initialDelayMs > maxDelayMs) throw new Error("重试初始延迟不能大于最大延迟。");
+  if (!Number.isFinite(jitterRatio) || jitterRatio < 0 || jitterRatio > 1) {
+    throw new Error("重试抖动比例必须在 0 和 1 之间。");
+  }
+  return { initialDelayMs, maxDelayMs, jitterRatio };
+}
+
+/** 校验并解析 provider 自有重试策略；缺省即 DeepSeek 默认 normal 策略。 */
+export function resolveRetryPolicy(config?: RetryPolicyConfig): ResolvedRetryPolicy {
+  if (config === undefined) {
+    return {
+      mode: "normal",
+      maxRetries: DEFAULT_RETRY_MAX_RETRIES,
+      retryableCodes: DEFAULT_RETRYABLE_CODES,
+      ...resolveRetryBackoff(undefined),
+    };
+  }
+  const backoff = resolveRetryBackoff(config.backoff);
+  if (config.mode === "always") return { mode: "always", maxRetries: 0, ...backoff };
+  const maxRetries = config.maxRetries ?? DEFAULT_RETRY_MAX_RETRIES;
+  const retryableCodes = config.retryableCodes ?? [...DEFAULT_RETRYABLE_CODES];
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) {
+    throw new Error("最大重试次数必须是不小于 0 的整数。");
+  }
+  if (retryableCodes.length === 0 || retryableCodes.some((code) => !code.trim())) {
+    throw new Error("重试错误码必须是非空文本，且至少保留一项。");
+  }
+  if (new Set(retryableCodes).size !== retryableCodes.length) {
+    throw new Error("每个重试错误码只能出现一次。");
+  }
+  return {
+    mode: "normal",
+    maxRetries,
+    retryableCodes: [...retryableCodes],
+    ...backoff,
+  };
+}
+
+/** 与 DeepSeek 一致的有限指数退避：500ms 起、10s 封顶、默认 10% 对称抖动。 */
+export function retryDelayMs(policy: ResolvedRetryPolicy, attempt: number, retryAfterMs = 0, random = Math.random): number {
+  const exponent = Math.min(Math.max(0, attempt - 1), 1024);
+  const exponential = Math.min(policy.initialDelayMs * 2 ** exponent, policy.maxDelayMs);
+  const jitter = 1 - policy.jitterRatio + 2 * policy.jitterRatio * random();
+  const local = Math.min(exponential * jitter, policy.maxDelayMs);
+  if (retryAfterMs <= 0) return local;
+  if (retryAfterMs > policy.maxDelayMs) {
+    return policy.mode === "normal" ? Number.POSITIVE_INFINITY : local;
+  }
+  return retryAfterMs;
+}
+
+type ReasoningModel = Pick<ModelConfig, "id" | "provider" | "requestModelId" | "reasoningEfforts" | "defaultReasoningEffort">;
+
+export function resolveReasoningEffortMap(model: ReasoningModel | undefined): ReasoningEffortMap | undefined {
+  if (!model || model.reasoningEfforts === false) return undefined;
+  if (model.reasoningEfforts !== undefined) return normalizeReasoningEfforts(model.reasoningEfforts);
+  const requestId = model.requestModelId ?? model.id.replace(`${model.provider}:`, "");
+  const catalog = BUILTIN_MODELS.find((entry) => entry.id === requestId);
+  if (catalog?.reasoningEfforts !== undefined) return normalizeReasoningEfforts(catalog.reasoningEfforts);
+  return undefined;
+}
+
+export function resolveReasoningEfforts(model: ReasoningModel | undefined): readonly ReasoningEffort[] {
+  return Object.keys(resolveReasoningEffortMap(model) ?? {}) as ReasoningEffort[];
+}
+
+export function supportsModelReasoning(model: ReasoningModel & { thinking?: boolean }): boolean {
+  if (model.reasoningEfforts === false) return false;
+  return resolveReasoningEfforts(model).some((level) => level !== ReasoningEffort.Off)
+    || (model.reasoningEfforts === undefined && model.thinking === true);
+}
+
+export function resolveReasoningEffort(model: ReasoningModel | undefined, explicit?: string): string | undefined {
+  const allowed = resolveReasoningEfforts(model);
+  if (explicit !== undefined && !allowed.includes(explicit as ReasoningEffort)) {
+    throw new Error(`模型不支持推理档位 ${explicit}。`);
+  }
+  if (allowed.length === 0) return undefined;
+  if (explicit !== undefined) return explicit;
+  if (model?.defaultReasoningEffort && allowed.includes(model.defaultReasoningEffort)) return model.defaultReasoningEffort;
+  if (model && model.reasoningEfforts === undefined) {
+    const requestId = model.requestModelId ?? model.id.replace(`${model.provider}:`, "");
+    const inherited = BUILTIN_MODELS.find((entry) => entry.id === requestId)?.defaultReasoningEffort;
+    if (inherited && allowed.includes(inherited)) return inherited;
+  }
+  return allowed.includes(ReasoningEffort.Off) ? ReasoningEffort.Off : undefined;
+}
+
+export function resolvePreferredReasoningEffort(model: ReasoningModel | undefined, preferred?: string): ReasoningEffort | undefined {
+  const levels = resolveReasoningEfforts(model);
+  return resolveReasoningEffort(model, preferred && levels.includes(preferred as ReasoningEffort) ? preferred : undefined) as ReasoningEffort | undefined;
+}
+
+/** 输出上限来自模型配置；偏好覆盖只有在模型未声明时才生效，避免固定 4096 覆盖大窗口模型。 */
+export function resolveMaxOutputTokens(model: ModelConfig | undefined, preferred?: number): number | undefined {
+  if (model?.maxOutput !== undefined && model.maxOutput > 0) return model.maxOutput;
+  return preferred && preferred > 0 ? preferred : undefined;
+}
 
 /**
  * 解析模型上下文窗口（token），吸收 atomcode/codex-main 的「双字段 + 兜底」思路：
@@ -130,7 +261,7 @@ export function resolveContextWindow(model?: {
   if (explicit !== undefined) {
     return hard !== undefined ? Math.min(explicit, hard) : explicit;
   }
-  // 其次用真实硬上限（哪怕很小也如实返回，不强行抬高到 128k）
+  // 其次用真实硬上限（哪怕很小也如实返回，不强行抬高到默认窗口）
   if (hard !== undefined) return hard;
   // 两者皆缺 ⇒ 兜底下限
   return MIN_CONTEXT_WINDOW;
@@ -138,8 +269,7 @@ export function resolveContextWindow(model?: {
 
 /**
  * 由模型能力 + 用户偏好构造默认中性选项。
- * - thinking 模型默认带 Medium 推理力度（可被 explicit.reasoningEffort 覆盖）；
- *   非 thinking 模型不携带推理力度 → 适配器不会发供应商不支持的字段 → 零行为变化。
+ * - 推理档位由模型声明或内置目录提供；没有选择时保持服务端默认。
  * - 温度/上限来自偏好（与原行为一致）。
  * - 模型声明的参数缺口（`model.unsupportedParams`）随选项下发给适配器，由其跳过对应字段。
  */
@@ -154,14 +284,12 @@ export function defaultChatOptions(
     unsupportedParams?: UnsupportedParam[];
   }
 ): ChatOptions {
-  const reasoningEffort =
-    explicit?.reasoningEffort ??
-    model?.defaultReasoningEffort ??
-    (model?.thinking ? ReasoningEffort.Medium : undefined);
+  const reasoningEffort = resolveReasoningEffort(model, explicit?.reasoningEffort) as ReasoningEffort | undefined;
   return {
     temperature: prefs.temperature,
     maxTokens: prefs.maxOutputTokens,
     reasoningEffort,
+    reasoningEffortMap: resolveReasoningEffortMap(model),
     toolChoice: explicit?.toolChoice ?? ToolChoice.Auto,
     toolChoiceName: explicit?.toolChoiceName,
     compactionStrategy: explicit?.compactionStrategy,
@@ -172,8 +300,8 @@ export function defaultChatOptions(
 // ───────────────────────── 适配器 wire 映射助手 ─────────────────────────
 
 /** 推理力度 → OpenAI 系 `reasoning_effort` 字符串。 */
-export function reasoningEffortToOpenAI(effort?: ReasoningEffort): string | undefined {
-  return effort;
+export function reasoningEffortToOpenAI(effort?: ReasoningEffort, map?: ReasoningEffortMap): string | undefined {
+  return reasoningWireValue(effort, map);
 }
 
 /** 推理力度 → Anthropic thinking `budget_tokens`（须 < max_tokens 且 >= 1024）。 */
@@ -181,12 +309,14 @@ export function claudeThinkingConfig(
   effort?: ReasoningEffort,
   maxTokens?: number
 ): { type: "enabled"; budget_tokens: number } | undefined {
-  if (!effort) return undefined;
+  if (!effort || effort === ReasoningEffort.Off) return undefined;
   const max = maxTokens && maxTokens > 0 ? maxTokens : 0;
   // Claude 约束：budget 必须 >= 1024 且严格 < max_tokens。因此 max_tokens 必须 > 1024 才有空间容纳。
   if (max <= 1024) return undefined;
   const derived =
-    effort === ReasoningEffort.Low
+    effort === ReasoningEffort.Minimal
+      ? 1024
+      : effort === ReasoningEffort.Low
       ? 2000
       : effort === ReasoningEffort.Medium
       ? 8000
@@ -205,7 +335,11 @@ export function geminiThinkingConfig(
 ): { thinkingBudget: number; includeThoughts: boolean } | undefined {
   if (!effort) return undefined;
   const budget =
-    effort === ReasoningEffort.Low
+    effort === ReasoningEffort.Off
+      ? 0
+      : effort === ReasoningEffort.Minimal
+      ? 512
+      : effort === ReasoningEffort.Low
       ? 1024
       : effort === ReasoningEffort.Medium
       ? 4096

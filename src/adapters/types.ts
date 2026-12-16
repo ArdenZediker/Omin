@@ -363,6 +363,8 @@ export interface ModelConfig {
   thinking?: boolean;
   /** 思考模型的默认推理力度；缺省时 thinking 模型使用 medium。 */
   defaultReasoningEffort?: ReasoningEffort;
+  /** 该模型实际支持的推理力度。 */
+  reasoningEfforts?: import("./reasoningEfforts").ReasoningEfforts;
   /**
    * 该模型/端点**不接受**的请求参数（能力缺口声明）。
    * 适配器下发请求体前会跳过这些槽位；运行期从 400 报文里学到的缺口也会并入同一集合。
@@ -414,6 +416,7 @@ export interface DiscoveredModel {
   supportsVision?: boolean;
   toolCalling?: boolean;
   thinking?: boolean;
+  reasoningEfforts?: import("./reasoningEfforts").ReasoningEfforts;
 }
 
 export interface StreamChunk {
@@ -446,24 +449,66 @@ export interface ProviderConfig {
   name?: string;
   /** 线上协议；缺省时按内置 provider 默认值解析，自定义 provider 默认 openai。 */
   protocol?: ModelProtocol;
+  /** 是否启用该 provider；false 时保留配置但不暴露模型。 */
+  enabled?: boolean;
   customHeaders?: Record<string, string>;
   customModels?: CustomModelConfig[];
+  retryPolicy?: RetryPolicyConfig;
+}
+
+export interface RetryBackoffConfig {
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  jitterRatio?: number;
+}
+
+export interface NormalRetryPolicyConfig {
+  mode: "normal";
+  maxRetries?: number;
+  retryableCodes?: string[];
+  backoff?: RetryBackoffConfig;
+}
+
+export interface AlwaysRetryPolicyConfig {
+  mode: "always";
+  backoff?: RetryBackoffConfig;
+}
+
+export type RetryPolicyConfig = NormalRetryPolicyConfig | AlwaysRetryPolicyConfig;
+
+export interface ResolvedRetryBackoff {
+  initialDelayMs: number;
+  maxDelayMs: number;
+  jitterRatio: number;
+}
+
+export interface ResolvedRetryPolicy extends ResolvedRetryBackoff {
+  mode: "normal" | "always";
+  maxRetries: number;
+  retryableCodes?: readonly string[];
 }
 
 // 自定义模型配置（用于中转 / 代理类提供方）
 export interface CustomModelConfig {
   id: string;
   name: string;
+  /** 请求模型 ID；缺省时从 `id` 的 provider 前缀后推导。 */
+  modelId?: string;
+  /** 展示名称；缺省时回落到 `name`。 */
+  displayName?: string;
   maxTokens?: number;
   /** 模型硬上限（token）；可选。缺失 maxTokens 时回落本字段；存在时 maxTokens 不得越界 */
   maxContextWindow?: number;
   maxOutput?: number;
+  inputModalities?: string[];
   supportsVision?: boolean;
   supportsStreaming?: boolean;
   toolCalling?: boolean;
   thinking?: boolean;
   /** 思考模型的默认推理力度；缺省时使用 medium。 */
   defaultReasoningEffort?: ReasoningEffort;
+  /** 该模型实际支持的推理力度；用于设置页候选和默认力度校验。 */
+  reasoningEfforts?: import("./reasoningEfforts").ReasoningEfforts;
   /** 该模型不接受的请求参数（能力缺口声明）；适配器下发前会跳过，见 paramCompat.ts */
   unsupportedParams?: UnsupportedParam[];
   requestModelId?: string;

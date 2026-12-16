@@ -1,4 +1,4 @@
-import type { ModelProtocol } from "../adapters/types";
+import type { ModelProtocol, RetryPolicyConfig } from "../adapters/types";
 
 export interface AgentProviderSettings {
   provider: string;
@@ -6,6 +6,7 @@ export interface AgentProviderSettings {
   baseUrl?: string;
   protocol?: ModelProtocol;
   customHeaders?: Record<string, string>;
+  retryPolicy?: RetryPolicyConfig;
 }
 
 export interface AgentProviderStatus {

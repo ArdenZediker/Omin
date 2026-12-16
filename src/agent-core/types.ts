@@ -63,9 +63,13 @@ export interface AgentModelConfig {
   model: string;
   /** Model context window used by Agent Core to budget messages and tool schemas. */
   maxContextWindow?: number;
-  reasoningEffort?: "off" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffort?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffortMap?: import("../adapters/reasoningEfforts").ReasoningEffortMap;
   maxTokens?: number;
   temperature?: number;
+  supportsVision?: boolean;
+  toolCalling?: boolean;
+  reasoningEfforts?: Array<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">;
   unsupportedParams?: import("../adapters/types").UnsupportedParam[];
 }
 

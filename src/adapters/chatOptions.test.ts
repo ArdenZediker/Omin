@@ -12,6 +12,8 @@ import {
   claudeToolChoice,
   geminiToolConfig,
   ollamaToolChoice,
+  resolveRetryPolicy,
+  retryDelayMs,
 } from "./chatOptions";
 import type { ChatRequest, ModelConfig } from "./types";
 
@@ -24,6 +26,7 @@ const thinkingModel = (over: Partial<ModelConfig> = {}): ModelConfig => ({
   supportsVision: false,
   supportsStreaming: true,
   thinking: true,
+  reasoningEfforts: { low: "low", medium: "medium", high: "high" },
   ...over,
 });
 
@@ -53,10 +56,10 @@ describe("resolveRequestOptions", () => {
 });
 
 describe("defaultChatOptions", () => {
-  it("thinking 模型默认带 Medium 推理力度；非 thinking 不带", () => {
+  it("未选择档位时保留服务端默认；未知模型不猜测档位", () => {
     const t = defaultChatOptions(thinkingModel(), { temperature: 0.7, maxOutputTokens: 8000 });
-    expect(t.reasoningEffort).toBe(ReasoningEffort.Medium);
-    const n = defaultChatOptions(thinkingModel({ thinking: false }), { temperature: 0.7, maxOutputTokens: 8000 });
+    expect(t.reasoningEffort).toBeUndefined();
+    const n = defaultChatOptions(thinkingModel({ reasoningEfforts: undefined }), { temperature: 0.7, maxOutputTokens: 8000 });
     expect(n.reasoningEffort).toBeUndefined();
   });
   it("explicit 推理力度覆盖默认", () => {
@@ -127,13 +130,14 @@ describe("resolveContextWindow（双字段 + 兜底，对齐 atomcode/codex-main
   it("显式 maxTokens 优先采用", () => {
     expect(resolveContextWindow({ maxTokens: 8192 })).toBe(8192);
   });
-  it("maxTokens 缺失时回落 maxContextWindow（即便很小也如实返回，不抬高到 128k）", () => {
+  it("maxTokens 缺失时回落 maxContextWindow（即便很小也如实返回，不抬高到默认窗口）", () => {
     expect(resolveContextWindow({ maxContextWindow: 4096 })).toBe(4096);
   });
-  it("两者皆缺失/为 0 ⇒ 兜底 MIN_CONTEXT_WINDOW(128k)", () => {
+  it("两者皆缺失/为 0 ⇒ 兜底 MIN_CONTEXT_WINDOW(1M，对齐 DeepSeek Harness)", () => {
     expect(resolveContextWindow()).toBe(MIN_CONTEXT_WINDOW);
     expect(resolveContextWindow({})).toBe(MIN_CONTEXT_WINDOW);
     expect(resolveContextWindow({ maxTokens: 0, maxContextWindow: 0 })).toBe(MIN_CONTEXT_WINDOW);
+    expect(MIN_CONTEXT_WINDOW).toBe(1_000_000);
   });
   it("maxTokens 为 0 视为缺失 ⇒ 回落 maxContextWindow", () => {
     expect(resolveContextWindow({ maxTokens: 0, maxContextWindow: 32768 })).toBe(32768);
@@ -144,5 +148,28 @@ describe("resolveContextWindow（双字段 + 兜底，对齐 atomcode/codex-main
   it("显式小窗口不被强制抬到下限（保护 Ollama 4k/8k 本地模型）", () => {
     expect(resolveContextWindow({ maxTokens: 4096 })).toBe(4096);
     expect(resolveContextWindow({ maxTokens: 8192, maxContextWindow: 8192 })).toBe(8192);
+  });
+});
+
+describe("provider retry policy", () => {
+  it("缺省使用 DeepSeek 的 normal 默认值", () => {
+    expect(resolveRetryPolicy()).toMatchObject({
+      mode: "normal",
+      maxRetries: 5,
+      retryableCodes: ["EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"],
+      initialDelayMs: 500,
+      maxDelayMs: 10_000,
+      jitterRatio: 0.1,
+    });
+  });
+
+  it("normal 模式超过最大延迟时不等待直接交给下游", () => {
+    const policy = resolveRetryPolicy();
+    expect(retryDelayMs(policy, 1, 11_000, () => 0.5)).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("always 模式对超长 Retry-After 仍走本地退避", () => {
+    const policy = resolveRetryPolicy({ mode: "always", backoff: { initialDelayMs: 1, maxDelayMs: 2, jitterRatio: 0 } });
+    expect(retryDelayMs(policy, 1, 11_000, () => 0.5)).toBe(1);
   });
 });

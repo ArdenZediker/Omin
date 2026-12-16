@@ -81,6 +81,24 @@ class FakeAdapter implements ModelAdapter {
 }
 
 describe("AdapterModelProvider", () => {
+  it("forwards effort mappings and rejects unsupported selections before dispatch", async () => {
+    const adapter = new FakeAdapter({ apiKey: "test" });
+    const provider = new AdapterModelProvider(() => adapter);
+    provider.configureProvider({ provider: "test", apiKey: "test", protocol: "openai" });
+    const call = request([]);
+    call.config = { ...call.config, reasoningEffort: "max", reasoningEffortMap: { high: "high", max: "ultra" } };
+    for await (const event of provider.stream(call)) expect(event).toBeDefined();
+    expect(adapter.seenRequest?.options?.reasoningEffortMap).toEqual({ high: "high", max: "ultra" });
+    await expect(provider.prepareCall({ ...call.config, reasoningEffort: "low" }, call.signal)).rejects.toThrow("不支持");
+    await expect(provider.prepareCall({ ...call.config, reasoningEffortMap: {} }, call.signal)).rejects.toThrow("至少添加");
+  });
+
+  it("rejects a mapped effort whose API value is blank", async () => {
+    const provider = new AdapterModelProvider(() => new FakeAdapter({ apiKey: "test" }));
+    provider.configureProvider({ provider: "test", apiKey: "test", protocol: "openai" });
+    await expect(provider.prepareCall({ ...MODEL, reasoningEffortMap: { high: "" } }, new AbortController().signal)).rejects.toThrow("API 参数值不能为空");
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -301,6 +319,43 @@ describe("AdapterModelProvider", () => {
     expect(events).toEqual([{ type: field === "content" ? "text-delta" : "reasoning-delta", text: "partial" }]);
   });
 
+  it("uses the provider retry policy instead of the hard-coded budget", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fake = new FakeAdapter({ apiKey: "secret" });
+    const chatStream = vi.spyOn(fake, "chatStream")
+      .mockRejectedValueOnce(new HttpResponseError(401, "HTTP 401"))
+      .mockResolvedValue({ content: "ok", model: "test-model" });
+    const provider = new AdapterModelProvider((_provider, _protocol, config) => {
+      expect(config.retryPolicy).toMatchObject({ mode: "normal", maxRetries: 1 });
+      return fake;
+    });
+    provider.configureProvider({
+      provider: "test",
+      apiKey: "secret",
+      retryPolicy: {
+        mode: "normal",
+        maxRetries: 1,
+        retryableCodes: ["HTTP_401"],
+        backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+      },
+    });
+
+    const events: ModelStreamEvent[] = [];
+    const stream = (async () => {
+      for await (const event of provider.stream(request([]))) events.push(event);
+    })();
+    await vi.runAllTimersAsync();
+    await stream;
+
+    expect(chatStream).toHaveBeenCalledTimes(2);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "retry",
+      reason: "transport-error",
+      phase: "scheduled",
+    }));
+  });
+
   it("stops after five retries across mixed transient failures", async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0);
@@ -327,7 +382,6 @@ describe("AdapterModelProvider", () => {
 
   it.each([
     new HttpResponseError(429, "HTTP 429", 61_000),
-    new HttpResponseError(401, "HTTP 401"),
     new TypeError("Cannot convert undefined or null to object"),
   ])("fails immediately for %s without scheduling a retry", async (error) => {
     const fake = new FakeAdapter({ apiKey: "secret" });

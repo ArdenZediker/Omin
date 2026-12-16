@@ -11,6 +11,7 @@ import type {
   CustomModelConfig,
   ModelProtocol,
   DiscoveredModel,
+  RetryPolicyConfig,
 } from "./types";
 import { OpenAIAdapter } from "./openai";
 import { ClaudeAdapter } from "./claude";
@@ -18,8 +19,10 @@ import { GeminiAdapter } from "./gemini";
 import { OllamaAdapter } from "./ollama";
 import { DeepSeekAdapter } from "./deepseek";
 import { BUILTIN_MODELS } from "./modelCatalog";
+import { getPiAiCatalogModels } from "./piAiCatalog";
 import { PROVIDER_DEFAULTS } from "./modelCatalog";
 import { loadAppKvEntries, saveAppKvEntry } from "../app/sqliteStorage";
+import { resolveReasoningEffortMap, supportsModelReasoning } from "./chatOptions";
 
 type AdapterConstructor = new (config: ProviderConfig) => ModelAdapter;
 
@@ -41,6 +44,15 @@ function normalizeProviderBaseUrl(protocol: ModelProtocol, baseUrl?: string): st
   return baseUrl.replace(/\/v1\/?$/i, "");
 }
 
+function createAdapter(provider: string, config: ProviderConfig): ModelAdapter {
+  const protocol = resolveProviderProtocol(provider, config);
+  const AdapterClass =
+    (provider === "deepseek" && protocol === "openai" ? DeepSeekAdapter : undefined) ??
+    PROTOCOL_ADAPTER_MAP[protocol] ??
+    OpenAIAdapter;
+  return new AdapterClass(config);
+}
+
 export class ModelRegistry {
   private adapters: Map<string, ModelAdapter> = new Map();
   private configs: Map<string, ProviderConfig> = new Map();
@@ -55,12 +67,8 @@ export class ModelRegistry {
       protocol,
       baseUrl: normalizeProviderBaseUrl(protocol, config.baseUrl),
     };
-    const AdapterClass =
-      (provider === "deepseek" && protocol === "openai" ? DeepSeekAdapter : undefined) ??
-      PROTOCOL_ADAPTER_MAP[protocol] ??
-      OpenAIAdapter;
     this.configs.set(provider, normalizedConfig);
-    this.adapters.set(provider, new AdapterClass(normalizedConfig));
+    this.adapters.set(provider, createAdapter(provider, normalizedConfig));
     // 如果提供了自定义模型，则保存起来
     if (config.customModels && config.customModels.length > 0) {
       this.customModels.set(provider, config.customModels);
@@ -107,6 +115,29 @@ export class ModelRegistry {
     return this.customModels.get(provider) || [];
   }
 
+  setProviderApiKey(provider: string, apiKey: string): void {
+    const config = this.configs.get(provider);
+    if (!config) return;
+    const next = { ...config, apiKey };
+    this.configs.set(provider, next);
+    this.adapters.set(provider, createAdapter(provider, next));
+  }
+
+  updateCustomModel(provider: string, modelId: string, patch: Partial<CustomModelConfig>): boolean {
+    const models = this.customModels.get(provider);
+    if (!models) return false;
+    const index = models.findIndex((model) => model.id === modelId);
+    if (index < 0) return false;
+    const previous = models[index];
+    const next = { ...previous, ...patch, id: patch.id?.trim() || previous.id };
+    if (next.id !== modelId && models.some((model) => model.id === next.id)) return false;
+    models[index] = next;
+    this.customModels.set(provider, models);
+    const config = this.configs.get(provider);
+    if (config) config.customModels = models;
+    return true;
+  }
+
   // 获取指定模型对应的适配器
   getAdapterForModel(modelId: string): ModelAdapter | null {
     const modelConfig = this.getModelConfig(modelId);
@@ -118,9 +149,9 @@ export class ModelRegistry {
     return this.adapters.get(provider) || null;
   }
 
-  // 获取全部可用模型（自定义模型优先，内置模型仅作兜底）
+  // 获取用户已配置的模型；内置目录只作为添加/恢复默认时的来源。
   getAvailableModels(): ModelConfig[] {
-    const registered = Array.from(this.adapters.keys());
+    const registered = Array.from(this.adapters.keys()).filter((provider) => this.isProviderEnabled(provider));
     const custom: ModelConfig[] = [];
 
     for (const provider of registered) {
@@ -136,30 +167,21 @@ export class ModelRegistry {
           supportsVision: m.supportsVision ?? false,
           supportsStreaming: m.supportsStreaming ?? true,
           toolCalling: m.toolCalling,
-          thinking: m.thinking,
+          thinking: supportsModelReasoning({ ...m, provider }),
           defaultReasoningEffort: m.defaultReasoningEffort,
+          reasoningEfforts: m.reasoningEfforts,
           unsupportedParams: m.unsupportedParams,
           requestModelId: m.requestModelId,
         });
       }
     }
 
-    // 某个 provider 自己声明了模型时，以该 provider 的自定义清单为准；
-    // 其他已注册 provider 的内置模型仍应可用，不能被“任意一个自定义模型”全局挤掉。
-    const builtinFallback = BUILTIN_MODELS.filter(
-      (model) =>
-        registered.includes(model.provider) &&
-        (this.customModels.get(model.provider)?.length ?? 0) === 0
-    );
-    return [...custom, ...builtinFallback];
+    return custom;
   }
 
   // 获取模型配置
   getModelConfig(modelId: string): ModelConfig | undefined {
-    // 先检查内置模型
-    const builtin = BUILTIN_MODELS.find((m) => m.id === modelId);
-    if (builtin) return builtin;
-    // 再检查自定义模型
+    // 自定义模型覆盖同 ID 的内置目录条目，避免编辑内置模型后仍读到旧元数据。
     for (const [provider, models] of this.customModels.entries()) {
       const found = models.find((m) => m.id === modelId);
       if (found) {
@@ -173,13 +195,16 @@ export class ModelRegistry {
           supportsVision: found.supportsVision ?? false,
           supportsStreaming: found.supportsStreaming ?? true,
           toolCalling: found.toolCalling,
-          thinking: found.thinking,
+          thinking: supportsModelReasoning({ ...found, provider }),
           defaultReasoningEffort: found.defaultReasoningEffort,
+          reasoningEfforts: found.reasoningEfforts,
           unsupportedParams: found.unsupportedParams,
           requestModelId: found.requestModelId,
         };
       }
     }
+    const builtin = BUILTIN_MODELS.find((m) => m.id === modelId);
+    if (builtin) return builtin;
     return undefined;
   }
 
@@ -201,7 +226,7 @@ export class ModelRegistry {
     if (!adapter || !modelConfig) {
       throw new Error(`No adapter registered for model: ${model}. Please configure the provider first.`);
     }
-    return adapter.chat({ ...request, model: modelConfig.requestModelId || model });
+    return adapter.chat({ ...request, options: { ...request.options, reasoningEffortMap: request.options?.reasoningEffortMap ?? resolveReasoningEffortMap(modelConfig) }, model: modelConfig.requestModelId || model });
   }
 
   // 流式发送聊天消息
@@ -215,7 +240,7 @@ export class ModelRegistry {
     if (!adapter || !modelConfig) {
       throw new Error(`No adapter registered for model: ${model}. Please configure the provider first.`);
     }
-    return adapter.chatStream({ ...request, model: modelConfig.requestModelId || model }, onChunk);
+    return adapter.chatStream({ ...request, options: { ...request.options, reasoningEffortMap: request.options?.reasoningEffortMap ?? resolveReasoningEffortMap(modelConfig) }, model: modelConfig.requestModelId || model }, onChunk);
   }
 
   // 验证提供方凭据
@@ -226,6 +251,32 @@ export class ModelRegistry {
   }
 
   async discoverModels(provider: string): Promise<DiscoveredModel[]> {
+    const catalog = getPiAiCatalogModels(provider);
+    if (catalog.length > 0) {
+      return catalog.map((model): DiscoveredModel => ({
+        id: model.id,
+        name: model.name,
+        maxContextWindow: model.contextWindow,
+        maxOutput: model.maxTokens,
+        supportsVision: model.input.includes("image"),
+        toolCalling: true,
+        thinking: model.thinking,
+        reasoningEfforts: model.reasoningEfforts,
+      }));
+    }
+    const builtIn = BUILTIN_MODELS.filter((model) => model.provider === provider);
+    if (builtIn.length > 0) {
+      return builtIn.map((model): DiscoveredModel => ({
+        id: model.requestModelId || model.id,
+        name: model.name,
+        maxContextWindow: model.maxTokens,
+        maxOutput: model.maxOutput,
+        supportsVision: model.supportsVision,
+        toolCalling: model.toolCalling,
+        thinking: model.thinking,
+        reasoningEfforts: model.reasoningEfforts,
+      }));
+    }
     const adapter = this.adapters.get(provider);
     if (!adapter?.discoverModels) return [];
     return adapter.discoverModels();
@@ -273,6 +324,21 @@ export class ModelRegistry {
       hasApiKey: !!config.apiKey,
     };
   }
+
+  isProviderEnabled(provider: string): boolean {
+    return this.configs.get(provider)?.enabled !== false;
+  }
+
+  setProviderEnabled(provider: string, enabled: boolean): boolean {
+    const config = this.configs.get(provider);
+    if (!config) return false;
+    this.configs.set(provider, { ...config, enabled });
+    return true;
+  }
+
+  getRetryPolicy(provider: string): RetryPolicyConfig | undefined {
+    return this.configs.get(provider)?.retryPolicy;
+  }
 }
 
 // 单例实例
@@ -282,8 +348,19 @@ export const modelRegistry = new ModelRegistry();
 const STORAGE_KEY = "omni_provider_configs";
 export const CURRENT_MODEL_STORAGE_KEY = "omni_current_model";
 
+type PersistedProviderConfig = {
+  apiKey: string;
+  baseUrl?: string;
+  name?: string;
+  protocol?: ModelProtocol;
+  enabled?: boolean;
+  customHeaders?: Record<string, string>;
+  customModels?: CustomModelConfig[];
+  retryPolicy?: RetryPolicyConfig;
+};
+
 export async function saveProviderConfigs(): Promise<void> {
-  const data: Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customHeaders?: Record<string, string>; customModels?: CustomModelConfig[] }> = {};
+  const data: Record<string, PersistedProviderConfig> = {};
   modelRegistry.getRegisteredProviders().forEach((provider) => {
     // 保存时需要原始配置，直接访问私有映射
     const rawConfig = (modelRegistry as unknown as { configs: Map<string, ProviderConfig> }).configs.get(provider);
@@ -293,8 +370,10 @@ export async function saveProviderConfigs(): Promise<void> {
         baseUrl: rawConfig.baseUrl,
         name: rawConfig.name,
         protocol: rawConfig.protocol,
+        enabled: rawConfig.enabled,
         customHeaders: rawConfig.customHeaders,
         customModels: rawConfig.customModels,
+        retryPolicy: rawConfig.retryPolicy,
       };
     }
   });
@@ -307,15 +386,17 @@ export async function loadProviderConfigs(): Promise<void> {
     const entries = await loadAppKvEntries([STORAGE_KEY, CURRENT_MODEL_STORAGE_KEY]);
     const raw = entries[STORAGE_KEY];
     if (raw) {
-      const data = JSON.parse(raw) as Record<string, { apiKey: string; baseUrl?: string; name?: string; protocol?: ModelProtocol; customHeaders?: Record<string, string>; customModels?: CustomModelConfig[] }>;
+      const data = JSON.parse(raw) as Record<string, PersistedProviderConfig>;
       for (const [provider, config] of Object.entries(data)) {
         modelRegistry.registerProvider(provider, {
           apiKey: config.apiKey ?? "",
           baseUrl: config.baseUrl,
           name: config.name,
           protocol: config.protocol,
+          enabled: config.enabled ?? true,
           customHeaders: config.customHeaders,
           customModels: config.customModels,
+          retryPolicy: config.retryPolicy,
         });
       }
     }
