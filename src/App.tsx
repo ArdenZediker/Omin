@@ -1003,14 +1003,10 @@ function MainApp() {
 
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    let lastActionAt = 0;
     void listen<CompactMenuWindowAction>("omni-compact-menu-action", (event) => {
       const action = event.payload;
       if (!action || typeof action !== "object") {
         return;
-      }
-      if (action.type !== "close" && action.type !== "update-basic-settings") {
-        lastActionAt = Date.now();
       }
 
       switch (action.type) {
@@ -1045,11 +1041,6 @@ function MainApp() {
           updateBasicSettings(action.patch);
           break;
         case "close":
-          if (lastActionAt && Date.now() - lastActionAt < 1000) {
-            lastActionAt = 0;
-            return;
-          }
-          lastActionAt = 0;
           closeCompactMenus();
           break;
       }

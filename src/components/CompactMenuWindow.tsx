@@ -9,6 +9,7 @@ import {
   type CompactMenuWindowShowPayload,
 } from "../app/compactMenuWindow";
 import { useThemeSync } from "../hooks/useThemeSync";
+import type { ExternalChatEntry } from "../app/types";
 import CompactMenu from "./compact/CompactMenu";
 
 const MENU_CLOSE_DELAY_MS = 220;
@@ -75,6 +76,11 @@ export default function CompactMenuWindow() {
     isPointerInsideRef.current = false;
     scheduleClose();
   }, [scheduleClose]);
+
+  const openExternalChat = useCallback((entry: ExternalChatEntry) => {
+    emitMenuAction({ type: "external-chat", entry });
+    closeMenu();
+  }, [closeMenu]);
 
   useEffect(() => {
     let disposed = false;
@@ -201,8 +207,7 @@ export default function CompactMenuWindow() {
           closeMenu();
         }}
         onOpenExternalChat={(entry) => {
-          emitMenuAction({ type: "external-chat", entry });
-          cancelClose();
+          openExternalChat(entry);
         }}
         onOpenSettingsFromCompact={() => {
           emitMenuAction({ type: "settings" });
