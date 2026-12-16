@@ -1,6 +1,8 @@
 import { runAgentHostTurn } from "../app/agentHostRuntime";
 import { createAgentModelConfig } from "../app/agentHostClient";
 import { getUsagePreferencesForModel } from "./storage";
+import { resolveMaxOutputTokens } from "../adapters/chatOptions";
+import { modelRegistry } from "../adapters/registry";
 import type { SubAgentRunContext } from "./subAgent";
 
 function generateTaskId(): string {
@@ -27,7 +29,7 @@ export function createPersistentSubAgentRunner(
       modelId: model,
       modelConfig: createAgentModelConfig(model, {
         temperature: preferences.temperature,
-        maxTokens: preferences.maxOutputTokens,
+        maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(model), preferences.maxOutputTokens),
       }),
       system: systemPrompt,
       tools,

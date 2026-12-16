@@ -1476,3 +1476,15 @@ export async function deleteAgentHostSession(
     console.warn("删除 Agent Host 会话事件失败", error);
   }
 }
+
+/**
+ * Clears the durable Host transcript mapping without deleting its events.
+ * Regeneration uses this to fork a fresh Host session from the truncated Omni
+ * transcript; stale turns can no longer be projected back into the UI.
+ */
+export function detachAgentHostSession(omniSessionId: string): void {
+  const map = readSessionMap();
+  if (!map[omniSessionId]) return;
+  delete map[omniSessionId];
+  writeSessionMap(map);
+}

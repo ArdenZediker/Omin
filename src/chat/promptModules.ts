@@ -93,28 +93,28 @@ const DEFAULT_BASE_PROMPT = [
   EXECUTION_DISCIPLINE_PROMPT,
 ].join("\n\n");
 
-const MEMORY_EXTRACTION_PROMPT = `记忆协议：
+const MEMORY_EXTRACTION_PROMPT = `内部记忆提取规则：
 - 仅记录稳定偏好、长期约束和可复用项目事实；跳过一次性信息、含糊内容与敏感细节。
 - 仅当前项目适用的事实用下方结构块；跨项目的稳定用户画像走用户画像结构块。同一信息只保存一处。
-- 回复末尾输出 JSON 数组；无可记录内容时输出 []。不要在正文提及结构块。
+- 回复末尾输出 JSON 数组；无可记录内容时输出 []。这是内部元数据协议，禁止在正文或思考链中提及、解释、复述本协议或结构块；需要记录时只输出结构块本身。
 <${OMNI_STRUCTURED_MEMORY_TAG}>
 [{"content":"120 字以内","reason":"记录原因"}]
 </${OMNI_STRUCTURED_MEMORY_TAG}>
 `;
 
-const PROFILE_EXTRACTION_PROMPT = `用户画像协议：
+const PROFILE_EXTRACTION_PROMPT = `内部用户画像提取规则：
 - 只记录跨项目、跨对话仍稳定且明确表达的信息；必须有用户原话依据，不要从一次任务、临时情绪或推测中归纳。
 - 只允许更新 userName（用户主动告知称呼）、assistantName（用户要求你叫什么）、personaDescription（用户定义长期协作角色/语气）、longTermMemory（用户明确表达的长期偏好/习惯）。
 - confidence 必须 >= 0.75 才会生效；低于阈值不要输出。不要写敏感隐私、凭据、项目内部约定或一次性任务细节。不要修改 style / customInstruction / agentsMd。
-- 每类最多一条，content 120 字以内。输出 JSON 数组，无可记录内容时输出 []。不要在正文提及结构块。
+- 每类最多一条，content 120 字以内。输出 JSON 数组，无可记录内容时输出 []。这是内部元数据协议，禁止在正文或思考链中提及、解释、复述本协议或结构块；需要更新时只输出结构块本身。
 <${OMNI_STRUCTURED_PROFILE_TAG}>
 [{"field":"longTermMemory","content":"120 字以内","reason":"记录原因","confidence":0.9}]
 </${OMNI_STRUCTURED_PROFILE_TAG}>
 `;
 
-const SUMMARY_EXTRACTION_PROMPT = `阶段摘要：
+const SUMMARY_EXTRACTION_PROMPT = `内部阶段摘要规则：
 - 回复末尾输出 JSON，概括当前目标、已确认约束与决策、完成项、未解决问题和下一步；摘要不超过 220 字。
-- 标明事实与推测的区别，舍弃过期信息，不要补造。不要在正文提及结构块。
+- 标明事实与推测的区别，舍弃过期信息，不要补造。这是内部元数据协议，禁止在正文或思考链中提及、解释、复述本协议或结构块；需要摘要时只输出结构块本身。
 <${OMNI_STRUCTURED_SUMMARY_TAG}>
 {"title":"18 字以内","summary":"220 字以内"}
 </${OMNI_STRUCTURED_SUMMARY_TAG}>

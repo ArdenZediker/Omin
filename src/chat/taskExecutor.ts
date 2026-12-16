@@ -204,6 +204,13 @@ export async function executeTask(options: {
           const latestUser = latestUserIndex < messages.length
             ? messages[latestUserIndex]
             : undefined;
+          const hasImages = Boolean(latestUser?.images?.length);
+          if (hasImages && agentHost.modelConfig?.supportsVision === false) {
+            throw new Error("当前模型不支持图片输入");
+          }
+          const hostTools = agentHost.modelConfig?.toolCalling === false
+            ? []
+            : options.tools;
           const contextOptions: AgentHostContextOptions = {
             hostProjectInstructions: true,
             model,
@@ -217,7 +224,7 @@ export async function executeTask(options: {
             enableProfileExtraction: options.enableProfileExtraction,
             enabledSkillIds: options.enabledSkillIds,
             knowledgeCollectionId,
-            tools: options.tools,
+            tools: hostTools,
             ...(explicitSkillUsage ? { skillUsage: explicitSkillUsage } : {}),
             signal,
           };
@@ -251,7 +258,7 @@ export async function executeTask(options: {
               }
               return { system: refreshed.system, sections: refreshed.sections, skillUsage: refreshed.skillUsage };
             },
-            tools: options.tools,
+            tools: hostTools,
             executeClientToolCall: (call, context) => options.executeToolCall!(call, context.signal),
             signal,
             runIdentity: agentHost.runIdentity ?? { runId: plan.taskId, source: "chat" },

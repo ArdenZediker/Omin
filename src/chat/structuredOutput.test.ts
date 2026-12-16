@@ -43,3 +43,34 @@ describe("用户画像结构块", () => {
     expect(result.suggestedPersonaUpdates).toEqual([]);
   });
 });
+
+describe("内部协议过滤", () => {
+  it("从思考链和 steps 中剥离内部协议提示", () => {
+    const result = normalizeChatExecutionResult({
+      ...baseResult,
+      content: "回答正文",
+      reasoning: [
+        "先分析问题",
+        "用户图像协议和阶段摘要要求的 JSON。",
+        "根据开发者要求，回复末尾要输出记忆协议。",
+        "<omni_memory>[]</omni_memory>",
+        "再给出结论",
+      ].join("\n"),
+      steps: [
+        { type: "reasoning", text: "正常推理" },
+        { type: "reasoning", text: "记忆协议：\n- 回复末尾输出 JSON 数组" },
+        { type: "tool_call", name: "read_file", arguments: "{}", result: "ok" },
+      ],
+    } as never);
+
+    expect(result.reasoning).toBe("先分析问题\n再给出结论");
+    expect(result.reasoning).not.toContain("记忆协议");
+    expect(result.reasoning).not.toContain("用户图像协议");
+    expect(result.reasoning).not.toContain("阶段摘要");
+    expect(result.reasoning).not.toContain("根据开发者要求");
+    expect(result.steps).toEqual([
+      { type: "reasoning", text: "正常推理" },
+      { type: "tool_call", name: "read_file", arguments: "{}", result: "ok" },
+    ]);
+  });
+});

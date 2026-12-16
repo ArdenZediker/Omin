@@ -17,9 +17,9 @@ export type { ChatAttachment, ChatStep, ChatToolCallResult, SkillUsageRecord };
 
 export type ChatUsagePreferences = {
   enableStreaming: boolean;
-  enableVisionInput: boolean;
   temperature: number;
   maxOutputTokens: number;
+  reasoningEffort?: import("../adapters/reasoningEfforts").ReasoningEffort;
   /**
    * 省算力压缩：开启后上下文溢出时跳过 LLM 摘要、直接丢弃最旧历史（TokenBudget 滑动窗口），
    * 用上下文损失换算力。缺省 false（保真摘要）。

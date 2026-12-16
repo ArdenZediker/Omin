@@ -15,9 +15,10 @@ import type {
   HostResult,
 } from "../agent-host/protocol";
 import { modelRegistry } from "../adapters/registry";
-import { resolveContextWindow } from "../adapters/chatOptions";
+import { resolveContextWindow, resolveMaxOutputTokens, resolveReasoningEffort, resolvePreferredReasoningEffort, resolveReasoningEfforts, resolveReasoningEffortMap } from "../adapters/chatOptions";
 import type { ChatToolParam } from "../adapters/types";
 import { scheduledTaskFingerprint } from "../chat/scheduledTaskFingerprint";
+import { getUsagePreferencesForModel } from "../chat/storage";
 
 export const AGENT_HOST_EVENT = "omni-agent-event";
 export const AGENT_HOST_STATUS_EVENT = "omni-agent-host-status";
@@ -229,6 +230,7 @@ export async function configureAgentHostProviders(): Promise<void> {
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.protocol ? { protocol: config.protocol } : {}),
       ...(config.customHeaders ? { customHeaders: config.customHeaders } : {}),
+      ...(config.retryPolicy ? { retryPolicy: config.retryPolicy } : {}),
     });
   }
 }
@@ -259,22 +261,27 @@ export function createAgentModelConfig(
   if (!model) {
     throw new Error(`No model configuration found for: ${modelId}`);
   }
-  const reasoningEffort = overrides.reasoningEffort
-    ?? model.defaultReasoningEffort
-    ?? (model.thinking ? "medium" : undefined);
+  const reasoningEffort = (overrides.reasoningEffort === undefined
+    ? resolvePreferredReasoningEffort(model, getUsagePreferencesForModel(model.id).reasoningEffort)
+    : resolveReasoningEffort(model, overrides.reasoningEffort)) as AgentModelConfig["reasoningEffort"];
   return {
     provider: overrides.provider ?? model.provider,
     model: overrides.model ?? model.requestModelId ?? model.id,
     maxContextWindow: resolveContextWindow({
-      maxTokens: overrides.maxTokens ?? model.maxOutput,
-      maxContextWindow: overrides.maxContextWindow ?? model.maxContextWindow,
+      ...model,
+      ...(overrides.maxContextWindow !== undefined ? { maxContextWindow: overrides.maxContextWindow } : {}),
     }),
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(overrides.maxTokens !== undefined
-      ? { maxTokens: overrides.maxTokens }
-      : model.maxOutput !== undefined
-        ? { maxTokens: model.maxOutput }
-        : {}),
+    ...(resolveReasoningEffortMap(model) ? { reasoningEffortMap: resolveReasoningEffortMap(model) } : {}),
+    supportsVision: model.supportsVision,
+    ...(model.toolCalling === undefined ? {} : { toolCalling: model.toolCalling }),
+    ...(resolveReasoningEfforts(model).length
+      ? { reasoningEfforts: [...resolveReasoningEfforts(model)] as AgentModelConfig["reasoningEfforts"] }
+      : {}),
+    ...((() => {
+      const maxTokens = resolveMaxOutputTokens(model, overrides.maxTokens);
+      return maxTokens === undefined ? {} : { maxTokens };
+    })()),
     ...(overrides.temperature !== undefined ? { temperature: overrides.temperature } : {}),
     ...(overrides.unsupportedParams?.length
       ? { unsupportedParams: overrides.unsupportedParams }

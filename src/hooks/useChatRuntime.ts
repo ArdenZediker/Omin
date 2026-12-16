@@ -3,11 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import type { AgentHostTurnMetadata, ChatToolCall, ChatAttachment, ChatImage, Message, ModelConfig } from "../adapters/types";
 import { loadProviderConfigs, modelRegistry } from "../adapters/registry";
 import { isMainWindowUserVisible } from "../app/window";
+import { resolveMaxOutputTokens } from "../adapters/chatOptions";
 import { COMPACT_WINDOW_LABEL, CURRENT_MODEL_STORAGE_KEY, MAIN_WINDOW_LABEL, PET_THOUGHT_WINDOW_LABEL, BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
 import { loadBasicSettings } from "../app/settingsStore";
 import { snapshotAttachments } from "../app/outputStorage";
-import { cancelAgentHostTurn, createAgentModelConfig, getActiveAgentHostTurn, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn, submitAgentHostComposerInput, updateAgentHostComposerQueue } from "../app/agentHostRuntime";
+import { cancelAgentHostTurn, createAgentModelConfig, detachAgentHostSession, getActiveAgentHostTurn, readAgentHostTurnOutcome, removePendingAgentHostInput, runAgentHostTurn, steerAgentHostTurn, submitAgentHostComposerInput, updateAgentHostComposerQueue } from "../app/agentHostRuntime";
 import { upsertModelRetryStep } from "../chat/agentHostProjection";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeInputTask, executeTask } from "../chat/taskExecutor";
@@ -35,6 +36,15 @@ import { createTurnUsage } from "../chat/turnUsage";
 import { executeLocalTool } from "../chat/localTools";
 import { checkToolDispatch, waitForToolDispatch } from "../agent-core/tools";
 import { createExpertSessionBinding } from "../chat/expertSession";
+
+export function mergeFinalProjectMessage(
+  conversationMessages: Message[],
+  finalMessage: Message,
+  replaceAt?: number,
+): Message[] {
+  if (replaceAt === undefined) return [...conversationMessages, finalMessage];
+  return [...conversationMessages.slice(0, replaceAt), finalMessage];
+}
 import { pluginRegistry } from "../plugins/registry";
 import { getExpertCapabilityLabel } from "../plugins/expertProfiles";
 import { expertTeamRegistry } from "../plugins/expertTeams";
@@ -726,7 +736,7 @@ export function useChatRuntime({
         modelId: task.model,
         modelConfig: createAgentModelConfig(task.model, {
           temperature: getUsagePreferencesForModel(task.model).temperature,
-          maxTokens: getUsagePreferencesForModel(task.model).maxOutputTokens,
+          maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(task.model), getUsagePreferencesForModel(task.model).maxOutputTokens),
         }),
         system: task.systemPrompt,
         tools: task.tools,
@@ -1459,6 +1469,7 @@ export function useChatRuntime({
     (taskResult: TaskExecutionResult, sessionId: string | null | undefined, fallbackMessages: Message[],
       projectedHostMessages?: Message[],
       commitContext?: boolean,
+      options?: { replaceAt?: number },
     ) => {
       const sessionTask = { ...taskResult, sessionId: taskResult.sessionId ?? sessionId ?? null };
       setTaskRuntimeState((current) => ({
@@ -1500,9 +1511,7 @@ export function useChatRuntime({
           }
           return;
         }
-        setConversationMessagesForSession(sessionId, [
-          ...conversationMessages,
-          {
+        const finalMessage: Message = {
             role: "project",
             content: taskResult.finalResult.content,
             knowledgeContext: taskResult.finalResult.knowledgeContext ?? null,
@@ -1523,8 +1532,11 @@ export function useChatRuntime({
             ...(taskResult.finalResult.agentHost
               ? { agentHost: taskResult.finalResult.agentHost }
               : {}),
-          },
-        ]);
+          };
+        setConversationMessagesForSession(
+          sessionId,
+          mergeFinalProjectMessage(conversationMessages, finalMessage, options?.replaceAt),
+        );
         if (sessionId) {
           applyUsageToSession(sessionId, taskResult.finalResult, conversationMessages);
           if (commitContext !== false) {
@@ -1561,9 +1573,18 @@ export function useChatRuntime({
   const runConversationTurn = useCallback(
     async (
       conversationMessages: Message[],
-      options: { sessionId?: string | null; createSession?: boolean; hiddenContext?: string; projectOverride?: Project | null } = {}
+      options: {
+        sessionId?: string | null;
+        createSession?: boolean;
+        hiddenContext?: string;
+        projectOverride?: Project | null;
+        replaceAt?: number;
+      } = {}
     ) => {
       let sessionId = options.sessionId ?? activeChatId;
+      if (options.replaceAt !== undefined && sessionId) {
+        detachAgentHostSession(sessionId);
+      }
       if (!sessionId && options.createSession) {
         const nextSession = createSessionFromMessages(conversationMessages, options.projectOverride?.id ?? activeProject?.id ?? undefined);
         sessionId = nextSession.id;
@@ -1609,7 +1630,11 @@ export function useChatRuntime({
         appendReasoningStepDelta(sessionId, delta);
       });
 
-      setConversationMessagesForSession(sessionId, [...conversationMessages, { role: "project", content: "" }]);
+      const targetLength = options.replaceAt ?? conversationMessages.length;
+      setConversationMessagesForSession(sessionId, [
+        ...conversationMessages.slice(0, targetLength),
+        { role: "project", content: "" },
+      ]);
       setError(null);
 
       try {
@@ -1710,7 +1735,7 @@ export function useChatRuntime({
             runIdentity: { runId: taskId, source: "chat" as const },
             modelConfig: createAgentModelConfig(executionModel, {
               temperature: getUsagePreferencesForModel(executionModel).temperature,
-              maxTokens: getUsagePreferencesForModel(executionModel).maxOutputTokens,
+              maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(executionModel), getUsagePreferencesForModel(executionModel).maxOutputTokens),
             }),
           },
         });
@@ -1783,7 +1808,14 @@ export function useChatRuntime({
           projectReply
         );
         dismissPetThoughtWhenSessionVisible(sessionId, petThoughtId);
-        finishTaskResult(applyProjectReplyToTaskResult(taskResult, projectReply), sessionId, conversationMessages);
+        finishTaskResult(
+          applyProjectReplyToTaskResult(taskResult, projectReply),
+          sessionId,
+          conversationMessages,
+          undefined,
+          undefined,
+          options.replaceAt === undefined ? undefined : { replaceAt: options.replaceAt },
+        );
         return;
       } catch (runError) {
         // 这里不能用 isCurrentSessionRun 做守卫：它把「signal 已 abort」也算作「非当前」，
@@ -2679,7 +2711,7 @@ export function useChatRuntime({
             modelId: executionModel,
             modelConfig: createAgentModelConfig(executionModel, {
               temperature: getUsagePreferencesForModel(executionModel).temperature,
-              maxTokens: getUsagePreferencesForModel(executionModel).maxOutputTokens,
+              maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(executionModel), getUsagePreferencesForModel(executionModel).maxOutputTokens),
             }),
             expected: mode === "steer" ? expected : undefined,
           });
@@ -2940,7 +2972,7 @@ export function useChatRuntime({
               modelId: model,
               modelConfig: createAgentModelConfig(model, {
                 temperature: getUsagePreferencesForModel(model).temperature,
-                maxTokens: getUsagePreferencesForModel(model).maxOutputTokens,
+                maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(model), getUsagePreferencesForModel(model).maxOutputTokens),
               }),
               system: systemPrompt,
               tools,
@@ -2977,7 +3009,7 @@ export function useChatRuntime({
         const runtimeAgentHostOptions = Object.assign(agentHostOptions, {
           modelConfig: createAgentModelConfig(executionModel, {
             temperature: getUsagePreferencesForModel(executionModel).temperature,
-            maxTokens: getUsagePreferencesForModel(executionModel).maxOutputTokens,
+            maxTokens: resolveMaxOutputTokens(modelRegistry.getModelConfig(executionModel), getUsagePreferencesForModel(executionModel).maxOutputTokens),
           }),
           onPromptAdmitted: (promptId: string) => {
             if (!sessionId || sessionRunIdsRef.current.get(sessionId) !== runId) return;
@@ -3377,7 +3409,10 @@ export function useChatRuntime({
       if (!conversationMessages.some((message) => message.role === "user")) {
         return;
       }
-      await runConversationTurn(conversationMessages, { sessionId: activeChatId });
+      await runConversationTurn(conversationMessages, {
+        sessionId: activeChatId,
+        replaceAt: conversationMessages.length,
+      });
     },
     [activeChatId, getScopedConversationMessages, isSessionLoading, runConversationTurn]
   );

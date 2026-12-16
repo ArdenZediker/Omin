@@ -15,7 +15,7 @@ import type {
   ChatOptions,
   TokenUsage,
 } from "../adapters/types";
-import { defaultChatOptions, resolveContextWindow } from "../adapters/chatOptions";
+import { defaultChatOptions, resolveContextWindow, resolvePreferredReasoningEffort } from "../adapters/chatOptions";
 import type { CompactionStrategy } from "../adapters/chatOptions";
 import type { CompactionTrace } from "./compactionTrace";
 import type { FileDiff } from "./fileDiff";
@@ -1190,17 +1190,18 @@ export async function executeChatTurnRaw(options: {
   const modelConfig = modelRegistry.getModelConfig(model);
   // 请求参数偏好按模型隔离（每个模型可在「模型配置」里单独设定）
   const preferences = getUsagePreferencesForModel(model);
-  // 中性 per-call 选项：由引擎统一构造（thinking 模型默认带 Medium 推理力度；非 thinking 零影响）
+  // 中性 per-call 选项：用户选择的档位只在模型声明支持时下发。
   const chatOptions = defaultChatOptions(modelConfig, {
     temperature: preferences.temperature,
     maxOutputTokens: preferences.maxOutputTokens,
   }, {
+    reasoningEffort: resolvePreferredReasoningEffort(modelConfig, preferences.reasoningEffort),
     compactionStrategy: preferences.costSaverCompaction ? "token_budget" : "summarize",
   });
   const personaConfig = await loadPersonaConfig();
   const hasImages = messages.some((message) => (message.images?.length ?? 0) > 0);
-  if (hasImages && (!modelConfig?.supportsVision || !preferences.enableVisionInput)) {
-    throw new Error("当前模型或偏好设置不允许图片输入");
+  if (hasImages && !modelConfig?.supportsVision) {
+    throw new Error("当前模型不支持图片输入");
   }
 
   // 引擎级动作（知识检索 / 历史压缩等）：实时推送时间线 + 记入最终 steps

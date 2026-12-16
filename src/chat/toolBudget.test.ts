@@ -8,7 +8,6 @@ vi.mock("./storage", () => ({
     temperature: 0.7,
     maxOutputTokens: 2048,
     enableStreaming: true,
-    enableVisionInput: false,
   }),
   loadPersonaConfig: async () => null,
 }));

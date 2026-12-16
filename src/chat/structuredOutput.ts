@@ -22,6 +22,44 @@ function stripTagBlocks(content: string) {
     .trim();
 }
 
+const INTERNAL_REASONING_LINE_PATTERNS = [
+  /记忆协议[：:]/,
+  /用户画像协议[：:]/,
+  /用户图像协议[：:]/,
+  /图像协议[：:]/,
+  /阶段摘要[：:]/,
+  /根据开发者要求/i,
+  /仅记录[^。！？\n]*[。！？]?/,
+  /回复末尾(?:要)?输出/i,
+  /JSON\s*(?:数组|结构块|字段|要求的)/i,
+  /要求的\s*JSON/i,
+  /这是内部元数据协议/i,
+  /需要(?:记录|更新|摘要)时只输出结构块/i,
+  /这是内部(?:逻辑|模型|提示)/i,
+  /内部(?:元数据|协议|提示)(?:块|内容|信息)?/i,
+];
+
+export function stripInternalReasoningProtocol(text?: string): string | undefined {
+  if (!text) return text;
+
+  const strippedTags = text
+    .replace(new RegExp(`<${OMNI_STRUCTURED_MEMORY_TAG}>[\\s\\S]*?<\\/${OMNI_STRUCTURED_MEMORY_TAG}>`, "gi"), "")
+    .replace(new RegExp(`<${OMNI_STRUCTURED_PROFILE_TAG}>[\\s\\S]*?<\\/${OMNI_STRUCTURED_PROFILE_TAG}>`, "gi"), "")
+    .replace(new RegExp(`<${OMNI_STRUCTURED_SUMMARY_TAG}>[\\s\\S]*?<\\/${OMNI_STRUCTURED_SUMMARY_TAG}>`, "gi"), "")
+    .replace(/<\/?omni_(?:memory|profile_update|summary|structured_output)>/gi, "");
+
+  const filtered = strippedTags
+    .split(/\r?\n/)
+    .filter((line) => {
+      const normalized = line.trim();
+      return normalized && !INTERNAL_REASONING_LINE_PATTERNS.some((pattern) => pattern.test(normalized));
+    })
+    .join("\n")
+    .trim();
+
+  return filtered || undefined;
+}
+
 function clip(value: string, maxLength: number) {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= maxLength) {
@@ -153,9 +191,16 @@ export function normalizeChatExecutionResult(result: ChatExecutionResult): ChatE
   const profileUpdates = result.personaExtractionEnabled === false
     ? []
     : result.suggestedPersonaUpdates ?? [];
+  const steps = result.steps?.flatMap((step) => {
+    if (step.type !== "reasoning" || typeof step.text !== "string") return [step];
+    const text = stripInternalReasoningProtocol(step.text);
+    return text ? [{ ...step, text }] : [];
+  });
   return {
     ...result,
     content: parsed.content,
+    reasoning: stripInternalReasoningProtocol(result.reasoning),
+    steps,
     suggestedMemories: parsed.suggestedMemories.length > 0
       ? parsed.suggestedMemories
       : result.suggestedMemories ?? [],

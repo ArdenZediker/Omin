@@ -110,7 +110,6 @@ function normalizeProjectSkillIds(input: unknown): string[] {
 
 export const DEFAULT_USAGE_PREFERENCES: ChatUsagePreferences = {
   enableStreaming: true,
-  enableVisionInput: true,
   temperature: 0.7,
   maxOutputTokens: 4096,
   costSaverCompaction: false,
