@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { showCompactWindow } from "../app/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Cuboid, Database, MessageSquareText, Paintbrush, PawPrint, Settings, X } from "lucide-react";
-import { modelRegistry, saveProviderConfigs } from "../adapters/registry";
+import { Cuboid, Database, MessageSquareText, Monitor, Paintbrush, PawPrint, Settings, X } from "lucide-react";
+import { ModelRegistry, modelRegistry, saveProviderConfigs } from "../adapters/registry";
 import { BUILTIN_MODELS, PROVIDER_DEFAULTS } from "../adapters/modelCatalog";
-import type { CustomModelConfig, DiscoveredModel, ModelProtocol } from "../adapters/types";
+import { getPiAiCatalogModels } from "../adapters/piAiCatalog";
+import type { CustomModelConfig, DiscoveredModel, ModelProtocol, RetryPolicyConfig } from "../adapters/types";
+import { resolveReasoningEffort } from "../adapters/chatOptions";
 import { CapabilityIcon } from "./icons/OmniIcons";
 import { BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS } from "../app/constants";
 import {
@@ -48,6 +50,7 @@ import {
 } from "../chat/storage";
 import BasicSettingsSection from "./settings/BasicSettingsSection";
 import CodexPetSection from "./settings/CodexPetSection";
+import FloatingWindowSettingsSection from "./settings/FloatingWindowSettingsSection";
 import KnowledgeEmbeddingSection from "./settings/KnowledgeEmbeddingSection";
 import KnowledgeMultimodalSection from "./settings/KnowledgeMultimodalSection";
 import ModelSettingsSection from "./settings/ModelSettingsSection";
@@ -58,7 +61,7 @@ interface SettingsPanelProps {
   onClose: () => void;
   onModelChange: (modelId: string) => void;
 }
-type SettingsSection = "basic" | "pets" | "personalization" | "models" | "storage" | "plugins";
+type SettingsSection = "basic" | "floating-window" | "pets" | "personalization" | "models" | "storage" | "plugins";
 type ModelConfigSection = "chat" | "embedding" | "multimodal";
 type ModelSectionCard = {
   title: string;
@@ -78,22 +81,22 @@ type RawRegistry = {
 type ShortcutSettingKey = keyof Pick<BasicSettings, "openMainShortcut" | "switchPreviousModelShortcut">;
 /** 内置厂商端点预设（单源来自 modelCatalog） */
 const DEFAULT_ENDPOINTS = Object.entries(PROVIDER_DEFAULTS)
+  .filter(([id, value]) => value.selectable !== false && getPiAiCatalogModels(id).length > 0)
   .map(([id, value]) => ({ id, name: value.label, baseUrl: value.baseUrl, protocol: value.protocol, builtIn: true }));
 
 function getEndpointModelOptions(provider: string): DiscoveredModel[] {
   const options = new Map<string, DiscoveredModel>();
-  if (PROVIDER_DEFAULTS[provider]) {
-    for (const model of BUILTIN_MODELS.filter((candidate) => candidate.provider === provider)) {
-      options.set(model.id, {
-        id: model.id,
-        name: model.name,
-        maxContextWindow: model.maxTokens,
-        maxOutput: model.maxOutput,
-        supportsVision: model.supportsVision,
-        toolCalling: model.toolCalling,
-        thinking: model.thinking,
-      });
-    }
+  for (const model of getPiAiCatalogModels(provider)) {
+    options.set(model.id, {
+      id: model.id,
+      name: model.name,
+      maxContextWindow: model.contextWindow,
+      maxOutput: model.maxTokens,
+      supportsVision: model.supportsVision,
+      toolCalling: model.toolCalling,
+      thinking: model.thinking,
+      reasoningEfforts: model.reasoningEfforts,
+    });
   }
   for (const model of modelRegistry.getCustomModels(provider)) {
     const id = model.requestModelId || model.id.replace(`${provider}:`, "");
@@ -105,6 +108,7 @@ function getEndpointModelOptions(provider: string): DiscoveredModel[] {
       supportsVision: model.supportsVision,
       toolCalling: model.toolCalling,
       thinking: model.thinking,
+      reasoningEfforts: model.reasoningEfforts,
     });
   }
   return [...options.values()];
@@ -123,6 +127,12 @@ function resolveFormApiKey(endpointId: string, apiKeyInput: string) {
   return getRawApiKey(endpointId);
 }
 
+function resolveApiKeyWrite(endpointId: string, apiKeyInput: string, action: "unchanged" | "replace" | "clear") {
+  if (action === "clear") return "";
+  if (action === "replace") return apiKeyInput.trim();
+  return getRawApiKey(endpointId);
+}
+
 export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelProps) {
   const [section, setSection] = useState<SettingsSection>("basic");
   const [modelSection, setModelSection] = useState<ModelConfigSection>("chat");
@@ -132,6 +142,16 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
   const [basicSettings, setBasicSettings] = useState<BasicSettings>(
     loadBasicSettings(BASIC_SETTINGS_STORAGE_KEY, DEFAULT_BASIC_SETTINGS)
   );
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<{ settings: BasicSettings }>("omni-basic-settings-changed", (event) => {
+      if (event.payload?.settings) setBasicSettings(event.payload.settings);
+    }).then((cleanup) => {
+      unlisten = cleanup;
+    });
+    return () => unlisten?.();
+  }, []);
   const [codexPetPackages, setCodexPetPackages] = useState<CodexPetPackage[]>([]);
   const [codexPetLibraryState, setCodexPetLibraryState] = useState<CodexPetLibraryState>(DEFAULT_CODEX_PET_LIBRARY_STATE);
   const [codexPetHome, setCodexPetHome] = useState("");
@@ -145,6 +165,8 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
   const [endpointName, setEndpointName] = useState("OpenAI 官方");
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
   const [apiKey, setApiKey] = useState("");
+  const [apiKeyAction, setApiKeyAction] = useState<"unchanged" | "replace" | "clear">("unchanged");
+  const [retryPolicy, setRetryPolicy] = useState<RetryPolicyConfig | undefined>();
   const [modelProtocol, setModelProtocol] = useState<ModelProtocol>("openai");
   const [testingConnection, setTestingConnection] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
@@ -155,6 +177,7 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
   const [modelEndpointId, setModelEndpointId] = useState("openai");
   const [modelId, setModelId] = useState("");
   const [modelName, setModelName] = useState("");
+  const [modelCapabilityPatch, setModelCapabilityPatch] = useState<DiscoveredModel | null>(null);
   const [isModelFormOpen, setIsModelFormOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<{ endpointId: string; id: string } | null>(null);
   const [modelAddMode, setModelAddMode] = useState<"catalog" | "custom">("catalog");
@@ -208,6 +231,16 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
   }, []);
 
   const updateBasicSettings = (patch: Partial<BasicSettings>) => {
+    if (patch.showCompactBall === false) {
+      void WebviewWindow.getByLabel(COMPACT_WINDOW_LABEL)
+        .then((compactWindow) => {
+          if (compactWindow) {
+            return compactWindow.hide();
+          }
+          return Promise.resolve();
+        })
+        .catch(() => undefined);
+    }
     setBasicSettings((current) => {
       const next = { ...current, ...patch };
       saveBasicSettings(BASIC_SETTINGS_STORAGE_KEY, next);
@@ -295,7 +328,8 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
       return;
     }
 
-    void showCompactWindow("pet", getPetWindowScale(), COMPACT_WINDOW_LABEL);
+    void showCompactWindow("pet", getPetWindowScale(), COMPACT_WINDOW_LABEL)
+      .catch((error) => console.error("[Omni] 悬浮球显示失败", error));
     void syncCompactVisualState();
   }, [codexPetLibraryState.activePetId, isDesktopPetAwake]);
 
@@ -325,7 +359,12 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     saveSqliteBackedValue("omni_compact_appearance", "pet");
     setCompactPetHidden(false);
     await emit("omni-compact-appearance-changed", { appearance: "pet" });
-    await showCompactWindow("pet", getPetWindowScale(), COMPACT_WINDOW_LABEL);
+    try {
+      await showCompactWindow("pet", getPetWindowScale(), COMPACT_WINDOW_LABEL);
+    } catch (error) {
+      console.error("[Omni] 悬浮球显示失败", error);
+      return;
+    }
     setIsDesktopPetAwake(true);
   };
 
@@ -412,9 +451,11 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
       setModelProtocol("openai");
       setModelId("");
       setModelName("");
+      setModelCapabilityPatch(null);
       setDiscoveredModels([]);
       setModelDiscoveryError("");
       setTestResult(null);
+      setRetryPolicy(undefined);
       return;
     }
 
@@ -423,33 +464,40 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     const cfg = modelRegistry.getProviderConfig(id);
     setModelEndpointId(id);
     setApiKey("");
+    setApiKeyAction("unchanged");
     setModelId("");
     setModelName("");
+    setModelCapabilityPatch(null);
     setEndpointName(cfg?.name || endpoint?.name || id);
-    setBaseUrl(cfg?.baseUrl || endpoint?.baseUrl || "");
+    setBaseUrl(cfg?.baseUrl || (endpoint?.builtIn ? "" : endpoint?.baseUrl || ""));
     setModelProtocol(cfg?.protocol ?? endpoint?.protocol ?? "openai");
+    setRetryPolicy(modelRegistry.getRetryPolicy(id));
     setDiscoveredModels(endpoint ? getEndpointModelOptions(id) : []);
     setModelDiscoveryError("");
     setTestResult(null);
   };
 
-  const openNewModelForm = () => {
-    const endpoint = endpoints.find((item) => item.builtIn) ?? endpoints[0];
+  const openNewModelForm = (endpointId?: string) => {
+    const endpoint = endpoints.find((item) => item.id === endpointId) ?? endpoints.find((item) => item.builtIn) ?? endpoints[0];
     setEditingModel(null);
     setModelAddMode("catalog");
     setModelEndpointId(endpoint?.id || "openai");
     if (endpoint) {
       const cfg = modelRegistry.getProviderConfig(endpoint.id);
       setEndpointName(cfg?.name || endpoint.name);
-      setBaseUrl(cfg?.baseUrl || endpoint.baseUrl || "");
+      setBaseUrl(cfg?.baseUrl || (endpoint.builtIn ? "" : endpoint.baseUrl || ""));
       setModelProtocol(cfg?.protocol ?? endpoint.protocol ?? "openai");
+      setRetryPolicy(modelRegistry.getRetryPolicy(endpoint.id));
     } else {
       setModelProtocol("openai");
+      setRetryPolicy(undefined);
     }
     setApiKey("");
     setModelId("");
     setModelName("");
+    setModelCapabilityPatch(null);
     setDiscoveredModels(endpoint ? getEndpointModelOptions(endpoint.id) : []);
+    setApiKeyAction("unchanged");
     setModelDiscoveryError("");
     setTestResult(null);
     setIsModelFormOpen(true);
@@ -462,133 +510,196 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     setModelAddMode(endpoint?.builtIn ? "catalog" : "custom");
     setModelEndpointId(model.endpointId);
     setEndpointName(cfg?.name || endpoint?.name || model.endpointId);
-    setBaseUrl(cfg?.baseUrl || endpoint?.baseUrl || "");
+    setBaseUrl(cfg?.baseUrl || (endpoint?.builtIn ? "" : endpoint?.baseUrl || ""));
     setModelProtocol(cfg?.protocol ?? endpoint?.protocol ?? "openai");
+    setRetryPolicy(modelRegistry.getRetryPolicy(model.endpointId));
     setApiKey(getRawApiKey(model.endpointId) ? "********" : "");
     setModelId(model.requestModelId || model.id.replace(`${model.endpointId}:`, ""));
     setModelName(model.name);
+    setModelCapabilityPatch(null);
     setDiscoveredModels([]);
+    setApiKeyAction("unchanged");
     setModelDiscoveryError("");
     setTestResult(null);
     setIsModelFormOpen(true);
   };
 
+  const createDraftRegistry = (id: string) => {
+    const draftRegistry = new ModelRegistry();
+    draftRegistry.registerProvider(id, {
+      apiKey: resolveFormApiKey(id === "omni-connection-test" || id === "omni-model-discovery" ? modelEndpointId.trim() : id, apiKey),
+      name: endpointName.trim(),
+      protocol: modelProtocol,
+      baseUrl: baseUrl.trim() || undefined,
+    });
+    return draftRegistry;
+  };
+
   const discoverCurrentEndpointModels = async () => {
-    const id = modelEndpointId.trim();
-    const resolvedApiKey = resolveFormApiKey(id, apiKey);
-    if (!id || !endpointName.trim()) return;
+    const endpointId = modelEndpointId.trim();
+    const id = endpointId || "omni-model-discovery";
+    if (modelAddMode === "custom" && !baseUrl.trim()) {
+      setModelDiscoveryError("请先填写 API 地址，再获取可用模型。");
+      return;
+    }
 
     setDiscoveringModels(true);
-    setModelDiscoveryError("");
+    setModelDiscoveryError("正在获取可用模型，请稍候…");
+    let models: DiscoveredModel[] = [];
     try {
-      modelRegistry.registerProvider(id, {
-        apiKey: resolvedApiKey,
-        name: endpointName.trim(),
-        protocol: modelProtocol,
-        baseUrl: baseUrl.trim() || undefined,
-        customModels: modelRegistry.getCustomModels(id).length
-          ? modelRegistry.getCustomModels(id)
-          : undefined,
-      });
-      const models = await modelRegistry.discoverModels(id);
+      models = await createDraftRegistry(id).discoverModels(id);
       setDiscoveredModels(models);
       if (models.length === 0) {
         setModelDiscoveryError("接口未返回可发现模型，可继续手工填写模型 ID。");
+      } else {
+        setModelDiscoveryError("");
       }
     } catch (error) {
-      setDiscoveredModels([]);
-      setModelDiscoveryError(error instanceof Error ? error.message : String(error));
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = detail.startsWith("获取模型失败") ? detail : `获取模型失败：${detail}`;
+      setModelDiscoveryError(message);
+      throw new Error(message);
     } finally {
       setDiscoveringModels(false);
     }
-  };
-
-  const validateCurrentEndpoint = async () => {
-    const id = modelEndpointId.trim();
-    const resolvedApiKey = resolveFormApiKey(id, apiKey);
-    if (!id || !endpointName.trim()) return null;
-
-    const existingModels = modelRegistry.getCustomModels(id);
-    modelRegistry.registerProvider(id, {
-      apiKey: resolvedApiKey,
-      name: endpointName.trim(),
-      protocol: modelProtocol,
-      // baseUrl 留空时使用内置默认端点（modelCatalog 或适配器兜底）
-      baseUrl: baseUrl.trim() || undefined,
-      customModels: existingModels.length ? existingModels : undefined,
-    });
-    return modelRegistry.validateProvider(id);
+    return models;
   };
 
   const testConnection = async () => {
-    const id = modelEndpointId.trim();
+    const endpointId = modelEndpointId.trim();
+    const id = endpointId || "omni-connection-test";
     const rawId = modelId.trim();
     setTestingConnection(true);
     setTestResult(null);
 
     try {
-      const valid = await validateCurrentEndpoint();
-      if (valid === null) return;
+      const valid = await createDraftRegistry(id).validateProvider(id);
       setTestResult(valid);
-      if (rawId) {
-        await saveModelConnectionStatus(`${id}:${rawId}`, valid);
-      }
-      if (valid) {
-        await saveProviderConfigs();
-        await emit("omni-provider-configs-changed", { reason: "connection-tested" });
-        setVersion((value) => value + 1);
-      }
+      if (endpointId && rawId) await saveModelConnectionStatus(`${endpointId}:${rawId}`, valid);
     } catch {
       setTestResult(false);
-      if (id && rawId) {
-        await saveModelConnectionStatus(`${id}:${rawId}`, false);
-      }
+      if (endpointId && rawId) await saveModelConnectionStatus(`${endpointId}:${rawId}`, false);
     } finally {
       setTestingConnection(false);
     }
   };
 
-  const saveModel = async (discoveredToImport?: DiscoveredModel[]) => {
+  const saveModel = async (
+    discoveredToImport?: DiscoveredModel[],
+    options?: { restoreDefaults: boolean; apiKeyAction?: "unchanged" | "replace" | "clear" },
+    editedModelName?: string,
+    editedModelCapabilities?: DiscoveredModel,
+  ) => {
+    const resolvedEndpointName = editedModelName?.trim() || endpointName.trim();
     const id = modelEndpointId.trim();
     const importModels = discoveredToImport?.filter((model) => model.id.trim().length > 0) ?? [];
     const rawId = (importModels[0]?.id || modelId).trim();
-    const resolvedApiKey = resolveFormApiKey(id, apiKey);
-    if (!id || !endpointName.trim() || !rawId) return;
+    const capabilityPatch = editedModelCapabilities ?? modelCapabilityPatch ?? undefined;
+    const resolvedApiKey = resolveApiKeyWrite(id, apiKey, options?.apiKeyAction ?? "unchanged");
+    if (!id || !resolvedEndpointName || (!rawId && !editingModel)) return;
 
     setSavingModel(true);
     setTestResult(null);
     try {
     const existingModels = modelRegistry.getCustomModels(id);
+    const restoreDefaults = !editingModel && options?.restoreDefaults === true && !!PROVIDER_DEFAULTS[id];
+    const editedExistingModel = editingModel
+      ? existingModels.find((model) => model.id === editingModel.id)
+      : undefined;
+    const editedRequestId = modelId.trim();
+    const previousConfig = modelRegistry.getProviderConfigs()
+      .find((entry) => entry.provider === id)?.config;
     modelRegistry.registerProvider(id, {
+      ...previousConfig,
       apiKey: resolvedApiKey,
-      name: endpointName.trim(),
+      name: resolvedEndpointName,
       protocol: modelProtocol,
       baseUrl: baseUrl.trim() || undefined,
+      retryPolicy,
       customModels: existingModels.length ? existingModels : undefined,
     });
 
-    const modelsToSave = importModels.length > 0 ? importModels : [undefined];
-    let firstSavedModelId = "";
+    const modelsToSave = restoreDefaults
+      ? BUILTIN_MODELS.filter((model) => model.provider === id).map((model): DiscoveredModel => ({
+          id: model.id,
+          name: model.name,
+          maxContextWindow: model.maxTokens,
+          maxOutput: model.maxOutput,
+          supportsVision: model.supportsVision,
+          toolCalling: model.toolCalling,
+          thinking: model.thinking,
+          reasoningEfforts: model.reasoningEfforts,
+        }))
+      : editingModel ? [] : importModels.length > 0 ? importModels : [undefined];
+    let firstSavedModelId = restoreDefaults ? BUILTIN_MODELS.find((model) => model.provider === id)?.id ?? "" : "";
     const currentModelBeforeSave = modelRegistry.getCurrentModel();
     const previousModels = new Map(existingModels.map((model) => [model.id, model]));
-    if (editingModel) modelRegistry.removeCustomModel(editingModel.endpointId, editingModel.id);
+    if (editingModel && editedExistingModel) {
+      const discoveredId = editedExistingModel.requestModelId || editedExistingModel.id.replace(`${id}:`, "");
+      const nextRequestId = editedRequestId || discoveredId;
+      const nextId = `${id}:${nextRequestId}`;
+      if (nextId !== editingModel.id && existingModels.some((model) => model.id === nextId)) {
+        throw new Error("模型 ID 已被使用，请换一个名称。");
+      }
+      const nextSupportsThinking = capabilityPatch?.thinking ?? editedExistingModel.thinking ?? false;
+      const nextReasoningEfforts = capabilityPatch && Object.prototype.hasOwnProperty.call(capabilityPatch, "reasoningEfforts")
+        ? capabilityPatch.reasoningEfforts : editedExistingModel.reasoningEfforts;
+      const nextDefaultReasoningEffort = resolveReasoningEffort({ ...editedExistingModel, provider: id, reasoningEfforts: nextReasoningEfforts }) as CustomModelConfig["defaultReasoningEffort"];
+      const nextInputModalities = capabilityPatch?.supportsVision === undefined
+        ? editedExistingModel.inputModalities ?? ["text"]
+        : capabilityPatch.supportsVision ? ["text", "image"] : ["text"];
+      const updated = modelRegistry.updateCustomModel(id, editingModel.id, {
+        id: nextId,
+        requestModelId: nextRequestId,
+        modelId: nextRequestId,
+        name: editedModelName?.trim() || editedExistingModel.name,
+        displayName: editedModelName?.trim() || editedExistingModel.displayName || editedExistingModel.name,
+        maxContextWindow: capabilityPatch?.maxContextWindow ?? editedExistingModel.maxContextWindow,
+        maxTokens: capabilityPatch?.maxContextWindow ?? editedExistingModel.maxTokens ?? editedExistingModel.maxContextWindow,
+        maxOutput: capabilityPatch?.maxOutput ?? editedExistingModel.maxOutput,
+        supportsVision: nextInputModalities.includes("image"),
+        inputModalities: nextInputModalities,
+        toolCalling: capabilityPatch?.toolCalling ?? editedExistingModel.toolCalling,
+        thinking: nextSupportsThinking,
+        reasoningEfforts: nextReasoningEfforts,
+        defaultReasoningEffort: nextDefaultReasoningEffort,
+      });
+      if (!updated) throw new Error("模型 ID 已被使用，请换一个名称。");
+      if (currentModelBeforeSave === editingModel.id && nextId !== editingModel.id) {
+        modelRegistry.setCurrentModel(nextId);
+      }
+      if (nextId !== editingModel.id) {
+        removeUsagePreferencesForModel(editingModel.id);
+        void removeModelConnectionStatus(editingModel.id);
+      }
+      firstSavedModelId = nextId;
+    }
     for (const discovered of modelsToSave) {
       const discoveredId = discovered?.id.trim() || rawId;
       const catalogModel = BUILTIN_MODELS.find((candidate) => candidate.provider === id && candidate.id === discoveredId);
-      const fallbackModel = previousModels.get(`${id}:${discoveredId}`);
+      const fallbackModel = previousModels.get(`${id}:${discoveredId}`) ?? editedExistingModel;
       const supportsThinking = discovered?.thinking ?? catalogModel?.thinking ?? fallbackModel?.thinking ?? false;
+      const reasoningEfforts = discovered && Object.prototype.hasOwnProperty.call(discovered, "reasoningEfforts")
+        ? discovered.reasoningEfforts : fallbackModel?.reasoningEfforts;
       const model: CustomModelConfig = {
         id: `${id}:${discoveredId}`,
         requestModelId: discoveredId,
-        name: discovered?.name?.trim() || catalogModel?.name || fallbackModel?.name || modelName.trim() || discoveredId,
+        modelId: discoveredId,
+        displayName: (editingModel ? editedModelName?.trim() : undefined)
+          || discovered?.name?.trim() || catalogModel?.name || fallbackModel?.displayName || fallbackModel?.name || modelName.trim() || discoveredId,
+        name: (editingModel ? editedModelName?.trim() : undefined)
+          || discovered?.name?.trim() || catalogModel?.name || fallbackModel?.name || modelName.trim() || discoveredId,
         maxTokens: discovered?.maxContextWindow ?? catalogModel?.maxTokens ?? fallbackModel?.maxTokens,
         maxContextWindow: discovered?.maxContextWindow ?? catalogModel?.maxTokens ?? fallbackModel?.maxContextWindow ?? fallbackModel?.maxTokens,
         maxOutput: discovered?.maxOutput ?? catalogModel?.maxOutput ?? fallbackModel?.maxOutput,
+        inputModalities: (discovered?.supportsVision ?? catalogModel?.supportsVision ?? fallbackModel?.supportsVision)
+          ? ["text", "image"] : ["text"],
         supportsVision: discovered?.supportsVision ?? catalogModel?.supportsVision ?? fallbackModel?.supportsVision ?? false,
         supportsStreaming: discovered ? true : fallbackModel?.supportsStreaming ?? true,
         toolCalling: discovered?.toolCalling ?? catalogModel?.toolCalling ?? fallbackModel?.toolCalling ?? false,
         thinking: supportsThinking,
-        defaultReasoningEffort: supportsThinking ? fallbackModel?.defaultReasoningEffort : undefined,
+        reasoningEfforts,
+        defaultReasoningEffort: restoreDefaults ? catalogModel?.defaultReasoningEffort : undefined,
         unsupportedParams: fallbackModel?.unsupportedParams,
       };
       if (!firstSavedModelId) firstSavedModelId = model.id;
@@ -596,7 +707,25 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
       modelRegistry.addCustomModel(id, model);
     }
 
-    const shouldSelectFirstSavedModel = !currentModelBeforeSave || (editingModel !== null && currentModelBeforeSave === editingModel.id);
+    const savedModelIds = editingModel
+      ? new Set(existingModels.map((model) => model.id))
+      : new Set(modelsToSave.map((discovered) => `${id}:${discovered?.id.trim() || rawId}`));
+    if (editingModel && firstSavedModelId) {
+      savedModelIds.delete(editingModel.id);
+      savedModelIds.add(firstSavedModelId);
+    }
+    const removedModelIds = new Set(existingModels
+      .map((model) => model.id)
+      .filter((modelId) => !savedModelIds.has(modelId)));
+    for (const removedModelId of removedModelIds) {
+      modelRegistry.removeCustomModel(id, removedModelId);
+      removeUsagePreferencesForModel(removedModelId);
+      void removeModelConnectionStatus(removedModelId);
+    }
+
+    const shouldSelectFirstSavedModel = !currentModelBeforeSave
+      || (editingModel !== null && currentModelBeforeSave === editingModel.id)
+      || !modelRegistry.getAvailableModels().some((model) => model.id === currentModelBeforeSave);
     if (shouldSelectFirstSavedModel) modelRegistry.setCurrentModel(firstSavedModelId);
     await saveProviderConfigs();
     await emit("omni-provider-configs-changed", { reason: "model-saved" });
@@ -607,8 +736,11 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
     setEditingModel(null);
     setIsModelFormOpen(false);
     setApiKey("");
+    setApiKeyAction("unchanged");
+    setRetryPolicy(undefined);
     setModelId("");
     setModelName("");
+    setModelCapabilityPatch(null);
     setTestResult(null);
     setVersion((value) => value + 1);
     } finally {
@@ -632,6 +764,37 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
       onModelChange(nextModel);
     }
     setVersion((value) => value + 1);
+  };
+
+  const toggleProviderEnabled = (providerId: string, enabled: boolean) => {
+    if (!modelRegistry.setProviderEnabled(providerId, enabled)) return;
+    void saveProviderConfigs();
+    void emit("omni-provider-configs-changed", { reason: enabled ? "provider-enabled" : "provider-disabled" });
+    const nextModel = resolveCurrentModelId({
+      savedModelId: currentModel,
+      registryModelId: modelRegistry.getCurrentModel(),
+      availableModels: modelRegistry.getAvailableModels(),
+    });
+    if (nextModel !== currentModel) {
+      modelRegistry.setCurrentModel(nextModel);
+      setCurrentModel(nextModel);
+      onModelChange(nextModel);
+    }
+    setVersion((value) => value + 1);
+  };
+
+  const discardModelForm = () => {
+    setEditingModel(null);
+    setIsModelFormOpen(false);
+    setApiKey("");
+    setApiKeyAction("unchanged");
+    setRetryPolicy(undefined);
+    setModelId("");
+    setModelName("");
+    setModelCapabilityPatch(null);
+    setDiscoveredModels([]);
+    setModelDiscoveryError("");
+    setTestResult(null);
   };
 
   const changeMainModel = (modelId: string) => {
@@ -724,6 +887,20 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
           </button>
           <button
             type="button"
+            onClick={() => setSection("floating-window")}
+            className={`omni-settings-nav flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs ${
+              section === "floating-window"
+                ? "omni-settings-nav--active"
+                : "omni-settings-nav--inactive"
+            }`}
+          >
+            <span className="omni-settings-nav-icon">
+              <Monitor size={13} strokeWidth={1.8} />
+            </span>
+            悬浮与窗口
+          </button>
+          <button
+            type="button"
             onClick={() => setSection("pets")}
             className={`omni-settings-nav flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs ${
               section === "pets"
@@ -787,6 +964,8 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
             <h2 className="omni-settings-title text-sm font-semibold">
               {section === "basic"
                 ? "基本设置"
+                : section === "floating-window"
+                  ? "悬浮与窗口"
                 : section === "pets"
                   ? "宠物"
                   : section === "personalization"
@@ -826,6 +1005,8 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
                 themeMode={themeMode}
                 recordingShortcut={recordingShortcut}
               />
+            ) : section === "floating-window" ? (
+              <FloatingWindowSettingsSection basicSettings={basicSettings} onUpdateBasicSettings={updateBasicSettings} />
             ) : section === "pets" ? (
               <CodexPetSection
                 packages={codexPetPackages}
@@ -870,6 +1051,8 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
                   {modelSection === "chat" ? (
                     <ModelSettingsSection
                       apiKey={apiKey}
+                      apiKeyAction={apiKeyAction}
+                      retryPolicy={retryPolicy}
                       availableModels={availableModels}
                       baseUrl={baseUrl}
                       currentModel={resolvedCurrentModel}
@@ -884,9 +1067,11 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
                       modelEndpointId={modelEndpointId}
                       modelProtocol={modelProtocol}
                       modelId={modelId}
+                      modelName={modelName}
                       modelDiscoveryError={modelDiscoveryError}
+                      onSetModelDiscoveryError={setModelDiscoveryError}
                       onChooseEndpoint={chooseEndpoint}
-                      onCloseModelForm={() => setIsModelFormOpen(false)}
+                      onCloseModelForm={discardModelForm}
                       onSetModelAddMode={(mode) => {
                         setModelAddMode(mode);
                         if (mode === "catalog") {
@@ -903,11 +1088,28 @@ export default function SettingsPanel({ onClose, onModelChange }: SettingsPanelP
                       onRemoveModel={removeModel}
                       onSaveModel={saveModel}
                       onSetApiKey={setApiKey}
+                      onSetApiKeyAction={setApiKeyAction}
+                      onSetRetryPolicy={setRetryPolicy}
                       onSetBaseUrl={setBaseUrl}
                       onSetEndpointName={setEndpointName}
                       onSetModelEndpointId={setModelEndpointId}
                       onSetModelProtocol={setModelProtocol}
                       onSetModelId={setModelId}
+                      onSetModelName={setModelName}
+                      onSetDiscoveredModel={(_index, model) => setModelCapabilityPatch(model)}
+                      configuredProviders={modelRegistry.getRegisteredProviders().filter((id) =>
+                        id !== "deepseek" || !!getRawApiKey(id),
+                      )}
+                      providerEnabled={(id) => modelRegistry.isProviderEnabled(id)}
+                      providerHasKey={(id) => !!getRawApiKey(id)}
+                      onRemoveProvider={(providerId) => {
+                        modelRegistry.unregisterProvider(providerId);
+                        void saveProviderConfigs();
+                        void emit("omni-provider-configs-changed", { reason: "provider-removed" });
+                        discardModelForm();
+                        setVersion((value) => value + 1);
+                      }}
+                      onToggleProvider={toggleProviderEnabled}
                       onTestConnection={testConnection}
                       savingModel={savingModel}
                       testResult={testResult}

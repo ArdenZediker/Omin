@@ -52,6 +52,8 @@ describe("ModelSelector", () => {
   it("uses a solid provider marker when connection status is unknown", () => {
     render(<ModelSelector currentModel="claude-sonnet" onModelChange={vi.fn()} />);
 
+    fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
+    fireEvent.click(screen.getByRole("button", { name: /模型.*Claude Sonnet/ }));
     expect(screen.getByRole("img", { name: "模型状态：Claude 模型" })).toHaveClass("model-selector__status-dot--claude");
     expect(document.querySelector(".model-selector__status-dot")?.className).not.toContain("gradient");
   });
@@ -60,9 +62,10 @@ describe("ModelSelector", () => {
     fixtures.statuses = { "claude-sonnet": true, "custom-openai": false };
     render(<ModelSelector currentModel="claude-sonnet" onModelChange={vi.fn()} />);
 
+    fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
+    fireEvent.click(screen.getByRole("button", { name: /模型.*Claude Sonnet/ }));
     expect(screen.getAllByRole("img", { name: "模型状态：已连接" })[0]).toHaveClass("model-selector__status-dot--connected");
 
-    fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
     expect(screen.getByRole("img", { name: "模型状态：连接失败" })).toHaveClass("model-selector__status-dot--disconnected");
   });
 
@@ -71,6 +74,7 @@ describe("ModelSelector", () => {
     render(<ModelSelector currentModel="claude-sonnet" onModelChange={onModelChange} />);
 
     fireEvent.click(screen.getByRole("button", { name: /Claude Sonnet/ }));
+    fireEvent.click(screen.getByRole("button", { name: /模型.*Claude Sonnet/ }));
     fireEvent.click(screen.getByRole("button", { name: /Custom OpenAI Model/ }));
 
     expect(onModelChange).toHaveBeenCalledWith("custom-openai");
