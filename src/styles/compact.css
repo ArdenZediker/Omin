@@ -802,6 +802,15 @@
   z-index: 24;
 }
 
+.compact-menu-window .compact-submenu {
+  max-height: calc(100vh - var(--compact-menu-edge-padding, 18px) * 2);
+  translate: 0 clamp(
+    calc(var(--compact-menu-edge-padding, 18px) - var(--compact-submenu-top, 18px)),
+    calc(100vh - var(--compact-submenu-top, 18px) - var(--compact-menu-edge-padding, 18px) - 100%),
+    0px
+  );
+}
+
 /*
  * 二级菜单的展开方向修饰符必须紧跟在 .compact-submenu 之后声明。
  * 两者选择器权重相同（0,1,0），谁在后面谁生效：基础规则里的

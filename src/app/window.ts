@@ -32,6 +32,9 @@ import {
 } from "./pets/codexPetSizing";
 
 const PET_THOUGHT_BUBBLE_WIDTH = 250;
+const SHARED_WEBVIEW_OPTIONS = {
+  additionalBrowserArgs: "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disk-cache-size=52428800",
+};
 const PET_THOUGHT_VIEWPORT_HORIZONTAL_PADDING = 44;
 const PET_THOUGHT_VIEWPORT_MIN_WIDTH = PET_THOUGHT_BUBBLE_WIDTH + PET_THOUGHT_VIEWPORT_HORIZONTAL_PADDING * 2;
 const PET_THOUGHT_VIEWPORT_EXTRA_HEIGHT = 128;
@@ -615,7 +618,6 @@ export function getPetThoughtAnchorOffset(
 
 export function getPetCompactViewportSize(options: {
   compactSize: { width: number; height: number };
-  isCompactMenuOpen: boolean;
   isCompactQueryOpen: boolean;
   isCompactReplyLoading: boolean;
   hasCompactReply: boolean;
@@ -624,17 +626,12 @@ export function getPetCompactViewportSize(options: {
 }) {
   const {
     compactSize,
-    isCompactMenuOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     hasCompactReply,
     thoughtPlacement = "top",
     reservePetThoughtSpace,
   } = options;
-
-  if (isCompactMenuOpen) {
-    return getPetCompactMenuViewport(compactSize);
-  }
 
   if (isCompactQueryOpen && !isCompactReplyLoading && !hasCompactReply) {
     return {
@@ -679,6 +676,7 @@ export async function ensurePetThoughtWindow() {
 
   if (!petThoughtWindow) {
     petThoughtWindow = new WebviewWindow(PET_THOUGHT_WINDOW_LABEL, {
+      ...SHARED_WEBVIEW_OPTIONS,
       url: "/?petThought=1",
       title: "Omni Pet Thought",
       width: PET_THOUGHT_WINDOW_SIZE.width,
@@ -779,6 +777,7 @@ export async function ensureCompactWindow(appearance: CompactAppearance, scale: 
     // 跨 DPI 时正是这类隐式换算把窗口送到屏外。所以这里不再用它们定位，改为创建后
     // 显式写物理坐标（窗口此刻 visible:false，不会有闪跳）。
     compactWindow = new WebviewWindow(compactWindowLabel, {
+      ...SHARED_WEBVIEW_OPTIONS,
       url: "/?compact=1",
       title: "Omni Compact",
       width: size.width,
@@ -977,6 +976,7 @@ export async function openInternalChatWindow(entry: ExternalChatEntry) {
 
     if (!chatWindow) {
       chatWindow = new WebviewWindow(safeLabel, {
+        ...SHARED_WEBVIEW_OPTIONS,
         url: entry.url,
         title: entry.title,
         width: CHAT_WINDOW_SIZE.width,
@@ -1009,10 +1009,13 @@ export async function openInternalChatWindow(entry: ExternalChatEntry) {
     await chatWindow.show();
     await chatWindow.setFocus();
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      if (await chatWindow.isVisible().catch(() => false)) break;
+      if (await chatWindow.isVisible()) return;
       await chatWindow.show();
       await chatWindow.setFocus();
       await new Promise((resolve) => window.setTimeout(resolve, 80));
+    }
+    if (!(await chatWindow.isVisible())) {
+      throw new Error(`无法显示“${entry.title}”窗口`);
     }
   })();
 

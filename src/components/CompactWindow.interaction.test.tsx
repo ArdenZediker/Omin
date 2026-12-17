@@ -3,25 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import CompactWindow from "./CompactWindow";
 
-vi.mock("./compact/CompactMenu", () => ({
-  default: ({ isGeometryReady }: { isGeometryReady: boolean }) => (
-    <div className="compact-menu" data-geometry-ready={isGeometryReady}>Menu</div>
-  ),
-}));
-
 const onOpenCompactMenu = vi.fn();
 const onCloseCompactMenuNow = vi.fn();
-const onCloseCompactMenu = vi.fn();
 const onSetArePetThoughtsCollapsed = vi.fn();
 
 function makeProps(): ComponentProps<typeof CompactWindow> {
   const noop = vi.fn();
   return {
-    appearanceOptions: [],
-    basicSettings: { followCursorScreen: false } as ComponentProps<typeof CompactWindow>["basicSettings"],
-    menuPosition: null,
     codexPetPackage: null,
-    characterScale: 1,
     compactAppearance: "default",
     compactQuery: "",
     compactReply: null,
@@ -33,17 +22,12 @@ function makeProps(): ComponentProps<typeof CompactWindow> {
     canRenderPetThoughtBubbles: false,
     compactSize: { width: 64, height: 64 },
     compactStyle: {},
-    entries: [],
-    isCompactAppearanceOpen: false,
     isCompactMenuOpen: false,
-    isCompactModelOpen: false,
     isCompactQueryOpen: false,
     isCompactReplyLoading: false,
     isCharacterDragging: false,
     previewCharacterScale: null,
-    compactMenuSide: "right",
     visibleCompactMenuSide: "right",
-    compactSubmenuSide: "right",
     isNormalCompactGeometryReady: true,
     characterDragMotion: null,
     omniSmallIconSrc: "icon.png",
@@ -55,26 +39,18 @@ function makeProps(): ComponentProps<typeof CompactWindow> {
     onPetPointerMove: noop,
     onPetPointerUp: noop,
     onCancelCompactMenuClose: noop,
-    onCloseCompactMenu,
     onCloseCompactMenuNow,
-    onCompactAppearanceChange: noop,
     onCompactDrag: noop,
     onCompactQuerySubmit: noop,
-    onCompactScaleReset: noop,
     onCompactWheel: noop,
     onOpenCompactMenu,
     onOpenCompactQuery: noop,
-    onOpenExternalChat: noop,
     onPetPrimaryClick: noop,
     onIsPetClickSuppressed: () => false,
-    onOpenSettingsFromCompact: noop,
     onPointerHitTest: () => true,
     onSetCompactQuery: noop,
     onSetCompactReply: noop,
     onSetArePetThoughtsCollapsed,
-    onUpdateBasicSettings: noop,
-    onSetIsCompactAppearanceOpen: noop,
-    onSetIsCompactModelOpen: noop,
     onSetIsCompactQueryOpen: noop,
     onSetIsCompactReplyLoading: noop,
   };
@@ -133,7 +109,7 @@ describe("CompactWindow ball interaction", () => {
     rerender(<CompactWindow {...props} isCompactMenuOpen />);
     fireEvent.mouseLeave(root);
     vi.advanceTimersByTime(1000);
-    expect(onCloseCompactMenu).not.toHaveBeenCalled();
+    expect(onCloseCompactMenuNow).not.toHaveBeenCalled();
   });
 
   it("never mounts the normal menu inside the floating-ball host", () => {
@@ -161,5 +137,19 @@ describe("CompactWindow ball interaction", () => {
     expect(root).not.toHaveClass("drag-region");
     fireEvent.mouseDown(container.querySelector(".compact-hover-zone")!);
     expect(onCloseCompactMenuNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the pet host unchanged and lets the detached menu handle pointer exit", () => {
+    vi.useFakeTimers();
+    const props = makeProps();
+    const { container, rerender } = render(
+      <CompactWindow {...props} compactAppearance="pet" />
+    );
+    rerender(<CompactWindow {...props} compactAppearance="pet" isCompactMenuOpen />);
+    expect(container.querySelector(".compact-menu")).toBeNull();
+    expect(container.querySelector(".compact-shell--pet-expanded")).toBeNull();
+    fireEvent.mouseLeave(container.querySelector(".compact-shell")!);
+    vi.advanceTimersByTime(1000);
+    expect(onCloseCompactMenuNow).not.toHaveBeenCalled();
   });
 });

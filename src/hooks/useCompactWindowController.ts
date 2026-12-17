@@ -7,9 +7,7 @@ import { loadProviderConfigs, modelRegistry } from "../adapters/registry";
 import type { Message } from "../adapters/types";
 import {
   CHARACTER_SCALE_BASELINE,
-  COMPACT_APPEARANCE_OPTIONS,
   CURRENT_MODEL_STORAGE_KEY,
-  getCompactChatEntries,
 } from "../app/constants";
 import type { BasicSettings, CompactReply, PetThoughtState } from "../app/types";
 import {
@@ -30,9 +28,6 @@ import { resolveCurrentModelId } from "../chat/modelSelection";
 import { MODEL_USAGE_PREFERENCES_STORAGE_KEY, USAGE_PREFERENCES_STORAGE_KEY } from "../chat/storage";
 import type { ChatSession } from "../chat/types";
 import {
-  resolvePetMenuViewportOffset,
-} from "./compactMenuGeometry";
-import {
   resolveAnchoredCompactWindowX,
   resolveCompactBallEdge,
   resolveCompactWindowXKeepingBall,
@@ -48,6 +43,7 @@ import { useCompactCharacterDrag } from "./useCompactCharacterDrag";
 import { useCompactMenus } from "./useCompactMenus";
 import { PET_WINDOW_DECORATION_MARGIN_TOP } from "../app/pets/codexPetSizing";
 import { petMenuDiagnostic } from "./petMenuDiagnostics";
+import { followCompactMenuWindow } from "../app/compactMenuWindow";
 
 type UseCompactWindowControllerArgs = {
   basicSettings: BasicSettings;
@@ -56,7 +52,6 @@ type UseCompactWindowControllerArgs = {
   closeCompactMenus: (reason?: string) => void;
   compactAppearance: CompactAppearance;
   compactMenuSide: "left" | "right";
-  compactSubmenuSide: "left" | "right";
   compactQuery: string;
   compactReply: CompactReply | null;
   compactSize: { width: number; height: number };
@@ -67,25 +62,19 @@ type UseCompactWindowControllerArgs = {
   petThoughtPlacement: PetThoughtPlacement;
   arePetThoughtsCollapsed: boolean;
   currentModel: string;
-  isCompactAppearanceOpen: boolean;
   isCompactMenuOpen: boolean;
-  isCompactModelOpen: boolean;
   isCompactQueryOpen: boolean;
   isCompactReplyLoading: boolean;
   isCompactWindow: boolean;
   onRestoreMain: (focusInput?: boolean, options?: { restoreGeometry?: boolean }) => Promise<void>;
   resetCompactFloatingUi: (reason?: string) => void;
-  setCharacterMenuPosition: React.Dispatch<React.SetStateAction<{ x: number; y: number } | null>>;
   setCharacterScale: React.Dispatch<React.SetStateAction<number>>;
   setCompactAppearance: React.Dispatch<React.SetStateAction<CompactAppearance>>;
   setCompactQuery: React.Dispatch<React.SetStateAction<string>>;
   setCompactReply: React.Dispatch<React.SetStateAction<CompactReply | null>>;
   setCompactMenuSide: React.Dispatch<React.SetStateAction<"left" | "right">>;
-  setCompactSubmenuSide: React.Dispatch<React.SetStateAction<"left" | "right">>;
   setCurrentModel: React.Dispatch<React.SetStateAction<string>>;
-  setIsCompactAppearanceOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsCompactModelOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactQueryOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactReplyLoading: React.Dispatch<React.SetStateAction<boolean>>;
   setPetThoughtPlacement: React.Dispatch<React.SetStateAction<PetThoughtPlacement>>;
@@ -116,7 +105,6 @@ export function useCompactWindowController({
   closeCompactMenus,
   compactAppearance,
   compactMenuSide,
-  compactSubmenuSide,
   compactQuery,
   compactReply,
   compactSize,
@@ -133,17 +121,13 @@ export function useCompactWindowController({
   isCompactWindow,
   onRestoreMain,
   resetCompactFloatingUi,
-  setCharacterMenuPosition,
   setCharacterScale,
   setCompactAppearance,
   setCompactQuery,
   setCompactReply,
   setCompactMenuSide,
-  setCompactSubmenuSide,
   setCurrentModel,
-  setIsCompactAppearanceOpen,
   setIsCompactMenuOpen,
-  setIsCompactModelOpen,
   setIsCompactQueryOpen,
   setIsCompactReplyLoading,
   setPetThoughtPlacement,
@@ -182,8 +166,6 @@ export function useCompactWindowController({
     setCompactGeometryRevision((value) => value + 1);
   }, []);
   const hasPetThought = Boolean(petThought);
-  const petGeometrySubmenuSide = compactAppearance === "pet" ? compactSubmenuSide : "right";
-  const petGeometryMenuOpen = compactAppearance === "pet" && isCompactMenuOpen;
   const compactMenuCloseTimerRef = useRef<number | null>(null);
   const compactMenuOpeningRef = useRef(false);
   const isCharacterDraggingRef = useRef(false);
@@ -346,7 +328,6 @@ export function useCompactWindowController({
     compactAppearance,
     compactMenuSide,
     compactSize,
-    compactViewportSize,
     compactQuery,
     currentModel,
     isCompactWindow,
@@ -359,17 +340,13 @@ export function useCompactWindowController({
     activeProjectId,
     createSessionFromMessages,
     updateChatSessionMessages,
-    setCharacterMenuPosition,
     setCharacterScale,
     setCompactAppearance,
     setCompactMenuSide,
-    setCompactSubmenuSide,
     setCompactQuery,
     setCompactReply,
     setCurrentModel,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
     setIsCompactQueryOpen,
     setIsCompactReplyLoading,
     setPreviewCharacterScale,
@@ -423,7 +400,6 @@ export function useCompactWindowController({
     shouldSuppressPetClick,
   } = drag;
   const {
-    handleOpenSettingsFromCompact,
     handleOpenCompactQuery,
     handleOpenExternalChat,
     handleCompactQuerySubmit,
@@ -722,7 +698,6 @@ export function useCompactWindowController({
             return;
           }
           if (
-            (isCompactMenuOpen && compactAppearance === "pet") ||
             isCompactQueryOpen ||
             isCompactReplyLoading ||
             compactReply
@@ -741,7 +716,6 @@ export function useCompactWindowController({
             return;
           }
           if (
-            (isCompactMenuOpen && compactAppearance === "pet") ||
             isCompactQueryOpen ||
             isCompactReplyLoading ||
             compactReply
@@ -760,8 +734,6 @@ export function useCompactWindowController({
     };
   }, [
     compactReply,
-    compactAppearance,
-    isCompactMenuOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     isCompactWindow,
@@ -780,7 +752,7 @@ export function useCompactWindowController({
         if (
           cancelled ||
           isCharacterDraggingRef.current ||
-          (compactAppearance !== "pet" && isCompactMenuOpen)
+          isCompactMenuOpen
         ) {
           return;
         }
@@ -803,7 +775,7 @@ export function useCompactWindowController({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [basicSettings.showCompactBall, compactAppearance, isCompactMenuOpen, isCompactWindow]);
+  }, [basicSettings.showCompactBall, isCompactMenuOpen, isCompactWindow]);
 
   useEffect(() => {
     if (!isCompactWindow) {
@@ -831,31 +803,13 @@ export function useCompactWindowController({
       !previewCharacterScale &&
       (petThoughtCount > 0 || petThoughtQueue.length > 0 || Boolean(petThought)) &&
       !arePetThoughtsCollapsed &&
-      !isCompactMenuOpen &&
       !isCompactQueryOpen &&
       !isCompactReplyLoading &&
       !compactReply &&
       Boolean(compactViewportSize);
-    const targetPetViewportOffset =
-      compactAppearance === "pet" && compactViewportSize
-        ? isCompactMenuOpen
-          ? resolvePetMenuViewportOffset(compactSize, compactViewportSize, {
-              menuSide: compactMenuSide,
-              submenuSide: petGeometrySubmenuSide,
-            })
-          : shouldReservePetThoughtSpace
-            ? getPetThoughtAnchorOffset(compactViewportSize, compactSize)
-            : { x: 0, y: 0 }
-        : { x: 0, y: 0 };
-    const isPetMenuGeometry = compactAppearance === "pet" && isCompactMenuOpen;
-    if (isPetMenuGeometry) {
-      petMenuDiagnostic("geometry-effect-start", {
-        targetSize,
-        targetPetViewportOffset,
-        menuSide: compactMenuSide,
-        submenuSide: petGeometrySubmenuSide,
-      });
-    }
+    const targetPetViewportOffset = shouldReservePetThoughtSpace && compactViewportSize
+      ? getPetThoughtAnchorOffset(compactViewportSize, compactSize)
+      : { x: 0, y: 0 };
     // 本 effect 的 deps 很多，body 里又是一串 await（scaleFactor / outerPosition /
     // outerSize / setPosition）。没有令牌时，先起的那次运行可能在后起的那次之后才落笔，
     // 用过期读数把窗口写回旧位置——视觉上就是窗口「跳一下」。cancelled 让新的运行胜过旧的。
@@ -874,13 +828,6 @@ export function useCompactWindowController({
       }
       const currentPosition = nativePosition.toLogical(scaleFactor);
       const currentSize = nativeSize.toLogical(scaleFactor);
-      if (isPetMenuGeometry) {
-        petMenuDiagnostic("geometry-metrics-read", {
-          scaleFactor,
-          position: currentPosition,
-          size: currentSize,
-        });
-      }
       suppressCompactBlur();
       if (compactAppearance === "pet") {
         const hasSizeChanged =
@@ -915,13 +862,6 @@ export function useCompactWindowController({
             scaleFactor
           );
           compactInternalMoveRef.current = true;
-          if (isPetMenuGeometry) {
-            petMenuDiagnostic("geometry-write-start", {
-              operation: "pet-position-size",
-              nextPosition: nextNativePosition,
-              targetSize,
-            });
-          }
           await Promise.all([
             appWindow.setPosition(new PhysicalPosition(nextNativePosition.x, nextNativePosition.y)),
             appWindow.setSize(new LogicalSize(targetSize.width, targetSize.height)),
@@ -934,13 +874,6 @@ export function useCompactWindowController({
           lastAppliedPetSizeRef.current = { ...previewCompactSize };
           lastAppliedPetViewportOffsetRef.current = targetPetViewportOffset;
           setCommittedPetOffset(targetPetViewportOffset);
-          if (isPetMenuGeometry) {
-            petMenuDiagnostic("geometry-write-finished", {
-              operation: "pet-position-size",
-              nextPosition: nextNativePosition,
-              targetSize,
-            });
-          }
         }
         return;
       }
@@ -1031,10 +964,8 @@ export function useCompactWindowController({
     compactSize,
     compactViewportSize,
     compactMenuSide,
-    petGeometrySubmenuSide,
     compactAppearance,
     previewCharacterScale,
-    petGeometryMenuOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     isCompactWindow,
@@ -1056,6 +987,21 @@ export function useCompactWindowController({
     }
 
     let unlisten: (() => void) | undefined;
+    let menuFollowFrame: number | null = null;
+    let pendingMenuFollow: {
+      anchor: { x: number; y: number };
+      hostBounds: { x: number; y: number; width: number; height: number };
+    } | null = null;
+    let menuFollowScaleFactor: number | null = null;
+    const petButton = compactAppearance === "pet" && isCompactMenuOpen
+      ? document.querySelector<HTMLElement>(".compact-button--pet")
+      : null;
+    const petButtonRect = petButton?.getBoundingClientRect();
+    if (compactAppearance === "pet" && isCompactMenuOpen) {
+      void appWindow.scaleFactor().then((scale) => {
+        menuFollowScaleFactor = scale;
+      }).catch(() => undefined);
+    }
     void appWindow
       .onMoved(async (event) => {
         if (compactAppearance === "pet") {
@@ -1064,6 +1010,43 @@ export function useCompactWindowController({
             y: event.payload.y,
             internalMove: compactInternalMoveRef.current,
           });
+        }
+        if (compactAppearance === "pet" && isCompactMenuOpen) {
+          const scale = menuFollowScaleFactor;
+          if (!scale) {
+            return;
+          }
+          const petOffset = lastAppliedPetViewportOffsetRef.current;
+          const hostBounds = petButtonRect
+            ? {
+                x: Math.round(event.payload.x + petButtonRect.x * scale),
+                y: Math.round(event.payload.y + petButtonRect.y * scale),
+                width: Math.round(petButtonRect.width * scale),
+                height: Math.round(petButtonRect.height * scale),
+              }
+            : {
+                x: Math.round(event.payload.x + petOffset.x * scale),
+                y: Math.round(event.payload.y + (PET_WINDOW_DECORATION_MARGIN_TOP + petOffset.y) * scale),
+                width: Math.round(compactSize.width * scale),
+                height: Math.round(compactSize.height * scale),
+              };
+          pendingMenuFollow = {
+            anchor: {
+              x: Math.round(hostBounds.x + hostBounds.width / 2),
+              y: Math.round(hostBounds.y + hostBounds.height / 2),
+            },
+            hostBounds,
+          };
+          if (menuFollowFrame === null) {
+            menuFollowFrame = window.requestAnimationFrame(() => {
+              menuFollowFrame = null;
+              const next = pendingMenuFollow;
+              pendingMenuFollow = null;
+              if (next) {
+                void followCompactMenuWindow(next.anchor, next.hostBounds).catch(() => undefined);
+              }
+            });
+          }
         }
         if (isCharacterDraggingRef.current) {
           return;
@@ -1116,9 +1099,12 @@ export function useCompactWindowController({
       });
 
     return () => {
+      if (menuFollowFrame !== null) {
+        window.cancelAnimationFrame(menuFollowFrame);
+      }
       unlisten?.();
     };
-  }, [compactAppearance, compactSize.height, compactSize.width, isCompactWindow, updatePetThoughtWindowForRect]);
+  }, [compactAppearance, compactSize.height, compactSize.width, isCompactMenuOpen, isCompactWindow, updatePetThoughtWindowForRect]);
 
   useEffect(() => {
     if (!isCompactWindow) return;
@@ -1168,7 +1154,7 @@ export function useCompactWindowController({
   useEffect(() => {
     if (
       !isCompactWindow ||
-      (!isCompactQueryOpen && !(isCompactMenuOpen && compactAppearance === "pet"))
+      !isCompactQueryOpen
     ) {
       return;
     }
@@ -1187,7 +1173,7 @@ export function useCompactWindowController({
       window.removeEventListener("blur", closeOnBlur);
       document.removeEventListener("visibilitychange", closeOnBlur);
     };
-  }, [closeCompactMenuNow, compactAppearance, isCompactMenuOpen, isCompactQueryOpen, isCompactWindow]);
+  }, [closeCompactMenuNow, isCompactQueryOpen, isCompactWindow]);
 
   useEffect(() => {
     if (!isCompactWindow) {
@@ -1291,11 +1277,9 @@ export function useCompactWindowController({
   }, [chatSessions, activeProjectId]);
 
   return {
-    appearanceOptions: COMPACT_APPEARANCE_OPTIONS,
     cancelCompactMenuClose,
     closeCompactMenu,
     closeCompactMenuNow,
-    entries: getCompactChatEntries(basicSettings),
     handleCharacterContextMenu,
     handleCharacterPointerDown,
     handleCharacterPointerMove,
@@ -1312,7 +1296,6 @@ export function useCompactWindowController({
     handleCompactWheel,
     handleOpenCompactQuery,
     handleOpenExternalChat,
-    handleOpenSettingsFromCompact,
     characterDragMotion,
     isCharacterDragging,
     openCompactMenu,

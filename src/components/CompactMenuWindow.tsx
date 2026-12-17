@@ -5,9 +5,11 @@ import { COMPACT_APPEARANCE_OPTIONS } from "../app/constants";
 import { MAIN_WINDOW_LABEL } from "../app/constants";
 import {
   COMPACT_MENU_WINDOW_CONFIG_KEY,
+  COMPACT_MENU_WINDOW_LAYOUT_EVENT,
   COMPACT_MENU_WINDOW_RENDER_READY_EVENT,
   type CompactMenuWindowAction,
   type CompactMenuWindowShowPayload,
+  type CompactMenuWindowLayoutPayload,
 } from "../app/compactMenuWindow";
 import { useThemeSync } from "../hooks/useThemeSync";
 import type { ExternalChatEntry } from "../app/types";
@@ -89,6 +91,7 @@ export default function CompactMenuWindow() {
   useEffect(() => {
     let disposed = false;
     let unlistenShow: (() => void) | undefined;
+    let unlistenLayout: (() => void) | undefined;
     let unlistenFocus: (() => void) | undefined;
 
     void listen<CompactMenuWindowShowPayload>("omni-compact-menu-show", (event) => {
@@ -104,6 +107,23 @@ export default function CompactMenuWindow() {
         return;
       }
       unlistenShow = unlistenShowListener;
+    });
+
+    void listen<CompactMenuWindowLayoutPayload>(COMPACT_MENU_WINDOW_LAYOUT_EVENT, (event) => {
+      setConfiguration((current) => current
+        ? {
+            ...current,
+            menuSide: event.payload.side,
+            submenuSide: event.payload.side,
+            menuPosition: event.payload.menuPosition,
+          }
+        : current);
+    }).then((unlistenLayoutListener) => {
+      if (disposed) {
+        unlistenLayoutListener();
+        return;
+      }
+      unlistenLayout = unlistenLayoutListener;
     });
 
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -148,6 +168,7 @@ export default function CompactMenuWindow() {
         focusCloseTimerRef.current = null;
       }
       unlistenShow?.();
+      unlistenLayout?.();
       unlistenFocus?.();
     };
   }, [cancelClose, closeMenu]);
@@ -164,6 +185,7 @@ export default function CompactMenuWindow() {
       }
       void emit(COMPACT_MENU_WINDOW_RENDER_READY_EVENT, {
         renderId: configuration.renderId,
+        menuHeight: document.querySelector(".compact-menu")?.getBoundingClientRect().height,
       }).catch(() => undefined);
     }, 40);
 

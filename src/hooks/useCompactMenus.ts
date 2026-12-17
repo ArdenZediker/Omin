@@ -16,24 +16,15 @@ import type { ChatSession } from "../chat/types";
 import {
   getCompactWindowSize,
   getCompactQueryViewportSize,
-  getPetCompactMenuViewport,
   openInternalChatWindow,
   persistCompactPosition,
-  showSettingsWindow,
   toCompactPhysicalPosition,
 } from "../app/window";
 import { readSqliteBackedValue } from "../app/sqliteStorage";
-import { showCompactMenuWindow } from "../app/compactMenuWindow";
+import { hideCompactMenuWindow, showCompactMenuWindow } from "../app/compactMenuWindow";
 import { runAgentHostTurn, createAgentModelConfig } from "../app/agentHostRuntime";
 import { getDefaultWorkspacePath } from "../chat/storage";
 import { resolveCurrentModelId } from "../chat/modelSelection";
-import {
-  getCompactMenuViewportMinWidth,
-  resolveCompactMenuPositionFromViewport,
-  resolveCompactMenuSidesFromSpace,
-  resolvePetMenuAnchorX,
-  resolvePetMenuAnchorY,
-} from "./compactMenuGeometry";
 import {
   toNativePetWindowY,
   toVisualPetWindowY,
@@ -47,6 +38,7 @@ import { appWindow } from "./compactWindowRuntime";
 import type { CompactAppearance } from "./useCompactWindowState";
 import { clampCharacterScale } from "./useCompactWindowState";
 import { beginPetMenuTrace, petMenuDiagnostic } from "./petMenuDiagnostics";
+import { PET_WINDOW_DECORATION_MARGIN_TOP } from "../app/pets/codexPetSizing";
 
 type UseCompactMenusArgs = {
   basicSettings: BasicSettings;
@@ -54,7 +46,6 @@ type UseCompactMenusArgs = {
   compactAppearance: CompactAppearance;
   compactMenuSide: "left" | "right";
   compactSize: { width: number; height: number };
-  compactViewportSize: { width: number; height: number } | null;
   compactQuery: string;
   currentModel: string;
   isCompactWindow: boolean;
@@ -68,17 +59,13 @@ type UseCompactMenusArgs = {
     sessionId: string,
     nextMessages: Message[] | ((current: Message[]) => Message[])
   ) => void;
-  setCharacterMenuPosition: React.Dispatch<React.SetStateAction<{ x: number; y: number } | null>>;
   setCharacterScale: React.Dispatch<React.SetStateAction<number>>;
   setCompactAppearance: React.Dispatch<React.SetStateAction<CompactAppearance>>;
   setCompactMenuSide: React.Dispatch<React.SetStateAction<"left" | "right">>;
-  setCompactSubmenuSide: React.Dispatch<React.SetStateAction<"left" | "right">>;
   setCompactQuery: React.Dispatch<React.SetStateAction<string>>;
   setCompactReply: React.Dispatch<React.SetStateAction<CompactReply | null>>;
   setCurrentModel: React.Dispatch<React.SetStateAction<string>>;
-  setIsCompactAppearanceOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsCompactModelOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactQueryOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setIsCompactReplyLoading: React.Dispatch<React.SetStateAction<boolean>>;
   setPreviewCharacterScale: React.Dispatch<React.SetStateAction<number | null>>;
@@ -130,7 +117,6 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
     compactAppearance,
     compactMenuSide,
     compactSize,
-    compactViewportSize,
     compactQuery,
     currentModel,
     isCompactWindow,
@@ -141,17 +127,13 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
     activeProjectId,
     createSessionFromMessages,
     updateChatSessionMessages,
-    setCharacterMenuPosition,
     setCharacterScale,
     setCompactAppearance,
     setCompactMenuSide,
-    setCompactSubmenuSide,
     setCompactQuery,
     setCompactReply,
     setCurrentModel,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
     setIsCompactQueryOpen,
     setIsCompactReplyLoading,
     setPreviewCharacterScale,
@@ -191,107 +173,6 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
     ]);
     return { scaleFactor, position, size };
   }, []);
-
-  const resolveCompactMenuSides = useCallback(async (
-    anchorX?: number,
-    anchorY?: number,
-    viewportOverride?: { width: number; height: number },
-    anchorXOverride?: number,
-    petCompactSize?: { width: number; height: number },
-    metrics?: CompactWindowMetrics
-  ) => {
-    if (!isCompactWindow) {
-      return { menuSide: "right" as const, submenuSide: "right" as const };
-    }
-
-    const { scaleFactor, position: currentPosition, size: currentSize } =
-      metrics ?? await readCompactWindowMetrics();
-    const pointer = Number.isFinite(anchorX) && Number.isFinite(anchorY)
-      ? null
-      : await cursorPosition().catch(() => null);
-    const anchorPhysicalX = Number.isFinite(anchorX)
-      ? currentPosition.x + Number(anchorX) * scaleFactor
-      : pointer
-        ? pointer.x
-        : currentPosition.x + currentSize.width / 2;
-    const anchorPhysicalY = Number.isFinite(anchorY)
-      ? currentPosition.y + Number(anchorY) * scaleFactor
-      : pointer
-        ? pointer.y
-        : currentPosition.y + currentSize.height / 2;
-    const monitor = (await monitorFromPoint(Math.round(anchorPhysicalX), Math.round(anchorPhysicalY))) ?? (await currentMonitor());
-    const monitorScale = monitor?.scaleFactor || scaleFactor || 1;
-    const workAreaLeft = monitor ? monitor.workArea.position.x : 0;
-    const workAreaRight = monitor
-      ? monitor.workArea.position.x + monitor.workArea.size.width
-      : Number(window.screen.availWidth || window.screen.width || 0) * monitorScale;
-    const leftSpace = Math.max(0, (anchorPhysicalX - workAreaLeft) / monitorScale);
-    const rightSpace = Math.max(0, (workAreaRight - anchorPhysicalX) / monitorScale);
-    const viewportWidth = viewportOverride?.width ?? compactViewportSize?.width ?? currentSize.width / scaleFactor;
-    const viewportAnchorX = typeof anchorXOverride === "number" ? anchorXOverride : Number(anchorX);
-    // 只有宠物外观才有「已算好的扩展视口」可依据。普通紧凑外观（default/compact/large）
-    // 走到这里时菜单还没打开，compactViewportSize 必然为 null，viewportWidth 会退化成
-    // **展开前那颗小悬浮球的窗口宽度**；把它当成视口约束会让 viewportOverflow（×1000）
-    // 彻底压过真正决定成败的屏幕空间项（×100），于是永远算成「向右展开」而被屏幕右缘裁切。
-    // 普通外观的窗口会按算出的方向重新贴边扩展（见 useCompactWindowController 的几何 effect），
-    // 所以这里只让屏幕空间与「同侧展开」约束参与决策。
-    const hasMeasuredMenuViewport = Boolean(petCompactSize && viewportOverride);
-    const viewportLeftSpace =
-      hasMeasuredMenuViewport && Number.isFinite(viewportAnchorX) ? Math.max(0, viewportAnchorX) : undefined;
-    const viewportRightSpace =
-      hasMeasuredMenuViewport && Number.isFinite(viewportAnchorX) ? Math.max(0, viewportWidth - viewportAnchorX) : undefined;
-    return resolveCompactMenuSidesFromSpace(leftSpace, rightSpace, {
-      viewportLeftSpace,
-      viewportRightSpace,
-      petCompactSize,
-      petViewportSize: viewportOverride,
-      requiredViewportWidth: hasMeasuredMenuViewport ? undefined : getCompactMenuViewportMinWidth(),
-      allowSplitSides: hasMeasuredMenuViewport,
-    });
-  }, [compactViewportSize, isCompactWindow, readCompactWindowMetrics]);
-
-  const resolveCompactMenuPosition = useCallback(
-    async (
-      anchorX: number,
-      anchorY: number,
-      side: "left" | "right",
-      submenuSide: "left" | "right",
-      viewportOverride?: { width: number; height: number },
-      metrics?: CompactWindowMetrics
-    ) => {
-      let viewportWidth = viewportOverride?.width ?? compactViewportSize?.width;
-      let viewportHeight = viewportOverride?.height ?? compactViewportSize?.height;
-      if (
-        typeof viewportWidth !== "number" ||
-        !Number.isFinite(viewportWidth) ||
-        typeof viewportHeight !== "number" ||
-        !Number.isFinite(viewportHeight)
-      ) {
-        const { scaleFactor, size } = metrics ?? await readCompactWindowMetrics();
-        const windowSize = size.toLogical(scaleFactor);
-        if (typeof viewportWidth !== "number" || !Number.isFinite(viewportWidth)) {
-          viewportWidth = windowSize.width;
-        }
-        if (typeof viewportHeight !== "number" || !Number.isFinite(viewportHeight)) {
-          viewportHeight = windowSize.height;
-        }
-      }
-      return resolveCompactMenuPositionFromViewport(
-        anchorX,
-        anchorY,
-        side,
-        submenuSide,
-        viewportWidth,
-        viewportHeight
-      );
-    },
-    [compactViewportSize, readCompactWindowMetrics]
-  );
-
-  const handleOpenSettingsFromCompact = useCallback(async () => {
-    closeCompactMenus("open-settings");
-    await showSettingsWindow();
-  }, [closeCompactMenus]);
 
   const handleOpenCompactQuery = useCallback(async () => {
     suppressCompactBlur();
@@ -557,7 +438,11 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
     ]
   );
 
-  const openCompactMenu = useCallback(async (anchorClientX?: number, anchorClientY?: number) => {
+  const openCompactMenu = useCallback(async (
+    anchorClientX?: number,
+    anchorClientY?: number,
+    anchorClientBounds?: { x: number; y: number; width: number; height: number }
+  ) => {
     // Hover and click can arrive before the first IPC resolves. Claim the
     // opening lock synchronously so only one call changes the menu geometry.
     if (compactMenuOpeningRef.current || isCompactMenuOpen || nativeCompactDragActiveRef.current) {
@@ -617,112 +502,62 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
           : pointer
             ? pointer.y / scaleFactor - windowPosition.y
             : Math.max(0, fallbackSize.height / 2);
-      if (compactAppearance !== "pet") {
-        const anchorPhysical = {
-          x: Math.round(nativeWindowPosition.x + anchorX * scaleFactor),
-          y: Math.round(nativeWindowPosition.y + anchorY * scaleFactor),
-        };
-        const layout = await showCompactMenuWindow(
-          anchorPhysical,
-          {
-            compactAppearance,
-            characterScale,
-            followCursorScreen: basicSettings.followCursorScreen,
-            entries: getCompactChatEntries(basicSettings),
-          },
-          {
-            x: nativeWindowPosition.x,
-            y: nativeWindowPosition.y,
-            width: nativeWindowSize.width,
-            height: nativeWindowSize.height,
-          }
-        );
-        if (nativeCompactDragActiveRef.current) {
-          return;
+      const anchorPhysical = {
+        x: Math.round(nativeWindowPosition.x + anchorX * scaleFactor),
+        y: Math.round(nativeWindowPosition.y + anchorY * scaleFactor),
+      };
+      const layout = await showCompactMenuWindow(
+        anchorPhysical,
+        {
+          compactAppearance,
+          characterScale,
+          followCursorScreen: basicSettings.followCursorScreen,
+          entries: getCompactChatEntries(basicSettings),
+        },
+        compactAppearance === "pet" && anchorClientBounds ? {
+          x: Math.round(nativeWindowPosition.x + anchorClientBounds.x * scaleFactor),
+          y: Math.round(nativeWindowPosition.y + anchorClientBounds.y * scaleFactor),
+          width: Math.round(anchorClientBounds.width * scaleFactor),
+          height: Math.round(anchorClientBounds.height * scaleFactor),
+        } : compactAppearance === "pet" ? {
+          x: Math.round(nativeWindowPosition.x + lastAppliedPetViewportOffsetRef.current.x * scaleFactor),
+          y: Math.round(nativeWindowPosition.y + (PET_WINDOW_DECORATION_MARGIN_TOP + lastAppliedPetViewportOffsetRef.current.y) * scaleFactor),
+          width: Math.round(compactSize.width * scaleFactor),
+          height: Math.round(compactSize.height * scaleFactor),
+        } : {
+          x: nativeWindowPosition.x,
+          y: nativeWindowPosition.y,
+          width: nativeWindowSize.width,
+          height: nativeWindowSize.height,
         }
+      );
+      if (nativeCompactDragActiveRef.current) {
+        await hideCompactMenuWindow();
+        return;
+      }
+      if (compactAppearance !== "pet") {
         setCompactMenuSide(layout.side);
-        setCompactSubmenuSide(layout.side);
-        setCharacterMenuPosition(layout.menuPosition);
-        setIsCompactMenuOpen(true);
-        setIsCompactModelOpen(false);
-        setIsCompactAppearanceOpen(false);
-        setIsCompactQueryOpen(false);
-        return;
       }
-      const petMenuViewport =
-        compactAppearance === "pet"
-          ? getPetCompactMenuViewport(compactSize)
-          : null;
-      const { menuSide, submenuSide } = await resolveCompactMenuSides(
-        anchorX,
-        anchorY,
-        petMenuViewport ?? undefined,
-        undefined,
-        compactSize,
-        metrics
-      );
-      if (nativeCompactDragActiveRef.current) {
-        return;
-      }
-      const menuAnchorX = petMenuViewport
-        ? resolvePetMenuAnchorX(compactSize, petMenuViewport, { menuSide, submenuSide })
-        : anchorX;
-      const menuAnchorY = petMenuViewport
-        ? resolvePetMenuAnchorY(compactSize, petMenuViewport, anchorY, { menuSide, submenuSide })
-        : anchorY;
-      const menuPosition = await resolveCompactMenuPosition(
-        menuAnchorX,
-        menuAnchorY,
-        menuSide,
-        submenuSide,
-        petMenuViewport ?? undefined,
-        metrics
-      );
-      petMenuDiagnostic("menu-layout-resolved", {
-        menuSide,
-        submenuSide,
-        anchor: { x: menuAnchorX, y: menuAnchorY },
-        menuPosition,
-        viewport: petMenuViewport,
-      });
-      if (nativeCompactDragActiveRef.current) {
-        return;
-      }
-      // Commit side selection and open state together. Committing the side
-      // earlier lets the geometry effect reposition the collapsed window,
-      // then reposition it again when the open state expands the viewport.
-      setCompactMenuSide(menuSide);
-      setCompactSubmenuSide(submenuSide);
-      setCharacterMenuPosition(menuPosition);
       setIsCompactMenuOpen(true);
-      petMenuDiagnostic("open-state-committed", { menuSide, submenuSide, menuPosition });
-      setIsCompactModelOpen(false);
-      setIsCompactAppearanceOpen(false);
       setIsCompactQueryOpen(false);
     } finally {
       compactMenuOpeningRef.current = false;
       petMenuDiagnostic("open-handler-finished");
     }
   }, [
-    basicSettings.followCursorScreen,
+    basicSettings,
     characterScale,
     compactAppearance,
     compactSize,
     readCompactWindowMetrics,
-    resolveCompactMenuSides,
-    resolveCompactMenuPosition,
     isCompactMenuOpen,
     isCompactQueryOpen,
     nativeCompactDragActiveRef,
     markCompactInteraction,
     raiseCompactWindow,
     suppressCompactBlur,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
-    setCharacterMenuPosition,
     setCompactMenuSide,
-    setCompactSubmenuSide,
     setIsCompactQueryOpen,
   ]);
 
@@ -741,65 +576,23 @@ export function useCompactMenus(args: UseCompactMenusArgs) {
       clearPendingDragTimer(compactMenuCloseTimerRef.current);
       compactMenuCloseTimerRef.current = null;
 
-      const metrics = isCompactWindow ? await readCompactWindowMetrics() : undefined;
-      const petMenuViewport =
-        compactAppearance === "pet"
-          ? getPetCompactMenuViewport(compactSize)
-          : null;
-      const { menuSide, submenuSide } = await resolveCompactMenuSides(
+      const petButton = event.currentTarget.querySelector<HTMLElement>(".compact-button--pet");
+      const petBounds = petButton?.getBoundingClientRect();
+      await openCompactMenu(
         event.clientX,
         event.clientY,
-        petMenuViewport ?? undefined,
-        undefined,
-        compactSize,
-        metrics
+        petBounds
+          ? { x: petBounds.x, y: petBounds.y, width: petBounds.width, height: petBounds.height }
+          : undefined
       );
-      const menuAnchorX = petMenuViewport
-        ? resolvePetMenuAnchorX(compactSize, petMenuViewport, { menuSide, submenuSide })
-        : event.clientX;
-      const menuAnchorY = petMenuViewport
-        ? resolvePetMenuAnchorY(compactSize, petMenuViewport, event.clientY, { menuSide, submenuSide })
-        : event.clientY;
-      const menuPosition = await resolveCompactMenuPosition(
-        menuAnchorX,
-        menuAnchorY,
-        menuSide,
-        submenuSide,
-        petMenuViewport ?? undefined,
-        metrics
-      );
-
-      setCompactMenuSide(menuSide);
-      setCompactSubmenuSide(submenuSide);
-      setCharacterMenuPosition(menuPosition);
-      setIsCompactMenuOpen(true);
-      setIsCompactModelOpen(false);
-      setIsCompactAppearanceOpen(false);
-      setIsCompactQueryOpen(false);
     },
     [
-      resolveCompactMenuSides,
-      readCompactWindowMetrics,
+      openCompactMenu,
       suppressCompactBlur,
-      setCharacterMenuPosition,
-      setIsCompactAppearanceOpen,
-      setIsCompactMenuOpen,
-      setIsCompactModelOpen,
-      setIsCompactQueryOpen,
-      setCompactMenuSide,
-      setCompactSubmenuSide,
-      // 修复：原实现漏掉这三个依赖，存在 stale closure 风险。
-      resolveCompactMenuPosition,
-      compactAppearance,
-      compactSize,
-      isCompactWindow,
     ]
   );
 
   return {
-    resolveCompactMenuSides,
-    resolveCompactMenuPosition,
-    handleOpenSettingsFromCompact,
     handleOpenCompactQuery,
     handleOpenExternalChat,
     handleCompactQuerySubmit,

@@ -210,34 +210,26 @@ function MainApp() {
   } = useChatSessions({ persist: true, role: isCompactWindow ? "follower" : "owner", isChatVisible: view === "chat" });
 
   const {
-    characterMenuPosition,
     characterScale,
     closeCompactMenuPanels,
     closeCompactMenus,
     compactAppearance,
     compactMenuSide,
-    compactSubmenuSide,
     compactQuery,
     compactReply,
-    isCompactAppearanceOpen,
     isCompactMenuOpen,
-    isCompactModelOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     resetCompactFloatingUi,
     petThoughtPlacement,
     petThoughtCount,
     arePetThoughtsCollapsed,
-    setCharacterMenuPosition,
     setCharacterScale,
     setCompactAppearance,
     setCompactQuery,
     setCompactReply,
     setCompactMenuSide,
-    setCompactSubmenuSide,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
     setIsCompactQueryOpen,
     setIsCompactReplyLoading,
     petThought,
@@ -339,7 +331,6 @@ function MainApp() {
     compactAppearance === "pet" &&
     (petThoughtCount > 0 || petThoughtQueue.length > 0 || hasPetThought) &&
     !arePetThoughtsCollapsed &&
-    !isCompactMenuOpen &&
     !isCompactQueryOpen &&
     !isCompactReplyLoading &&
     !compactReply;
@@ -347,7 +338,6 @@ function MainApp() {
     if (compactAppearance === "pet") {
       return getPetCompactViewportSize({
         compactSize,
-        isCompactMenuOpen,
         isCompactQueryOpen,
         isCompactReplyLoading,
         hasCompactReply: Boolean(compactReply),
@@ -372,7 +362,6 @@ function MainApp() {
     compactSize.width,
     effectiveCompactScale,
     hasPetThought,
-    isCompactMenuOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     petThoughtCount,
@@ -635,7 +624,6 @@ function MainApp() {
     closeCompactMenus,
     compactAppearance,
     compactMenuSide,
-    compactSubmenuSide,
     compactQuery,
     compactReply,
     compactSize,
@@ -646,25 +634,19 @@ function MainApp() {
     petThoughtPlacement,
     arePetThoughtsCollapsed,
     currentModel,
-    isCompactAppearanceOpen,
     isCompactMenuOpen,
-    isCompactModelOpen,
     isCompactQueryOpen,
     isCompactReplyLoading,
     isCompactWindow,
     onRestoreMain: handleRestoreMain,
     resetCompactFloatingUi,
-    setCharacterMenuPosition,
     setCharacterScale,
     setCompactAppearance,
     setCompactQuery,
     setCompactReply,
     setCompactMenuSide,
-    setCompactSubmenuSide,
     setCurrentModel,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
     setIsCompactQueryOpen,
     setIsCompactReplyLoading,
     setPetThoughtPlacement,
@@ -1076,11 +1058,7 @@ function MainApp() {
   if (isCompactWindow) {
     return (
       <CompactWindow
-        appearanceOptions={compactController.appearanceOptions}
-        basicSettings={basicSettings}
-        menuPosition={characterMenuPosition}
         codexPetPackage={codexPetPackage}
-        characterScale={characterScale}
         compactAppearance={compactAppearance as CompactAppearance}
         compactQuery={compactQuery}
         compactReply={compactReply}
@@ -1092,13 +1070,8 @@ function MainApp() {
         canRenderPetThoughtBubbles={canRenderPetThoughtBubbles}
         compactSize={displayCompactSize}
         compactStyle={compactStyle}
-        entries={compactController.entries}
-        isCompactAppearanceOpen={isCompactAppearanceOpen}
         isCompactMenuOpen={isCompactMenuOpen}
-        isCompactModelOpen={isCompactModelOpen}
-        compactMenuSide={compactMenuSide}
         visibleCompactMenuSide={compactController.visibleCompactMenuSide}
-        compactSubmenuSide={compactSubmenuSide}
         isCompactQueryOpen={isCompactQueryOpen}
         isNormalCompactGeometryReady={compactController.isNormalCompactGeometryReady}
         isCompactReplyLoading={isCompactReplyLoading}
@@ -1114,26 +1087,18 @@ function MainApp() {
         onPetPointerMove={compactController.handlePetPointerMove}
         onPetPointerUp={compactController.handlePetPointerUp}
         onCancelCompactMenuClose={compactController.cancelCompactMenuClose}
-        onCloseCompactMenu={(reason) => compactController.closeCompactMenu(undefined, reason)}
         onCloseCompactMenuNow={compactController.closeCompactMenuNow}
-        onCompactAppearanceChange={compactController.handleCompactAppearanceChange}
         onCompactDrag={compactController.handleCompactDrag}
         onCompactQuerySubmit={compactController.handleCompactQuerySubmit}
-        onCompactScaleReset={compactController.handleCompactScaleReset}
         onCompactWheel={compactController.handleCompactWheel}
         onOpenCompactMenu={compactController.openCompactMenu}
         onOpenCompactQuery={compactController.handleOpenCompactQuery}
-        onOpenExternalChat={compactController.handleOpenExternalChat}
         onPetPrimaryClick={compactController.handlePetPrimaryClick}
         onIsPetClickSuppressed={compactController.shouldSuppressPetClick}
-        onOpenSettingsFromCompact={desktopActions.openSettings}
         onPointerHitTest={isCharacterPointerInHitArea}
         onSetCompactQuery={setCompactQuery}
         onSetCompactReply={setCompactReply}
         onSetArePetThoughtsCollapsed={setArePetThoughtsCollapsed}
-        onUpdateBasicSettings={updateBasicSettings}
-        onSetIsCompactAppearanceOpen={setIsCompactAppearanceOpen}
-        onSetIsCompactModelOpen={setIsCompactModelOpen}
         onSetIsCompactQueryOpen={setIsCompactQueryOpen}
         onSetIsCompactReplyLoading={setIsCompactReplyLoading}
       />

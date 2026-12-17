@@ -44,11 +44,7 @@ export function useCompactWindowState({ isCompactWindow }: UseCompactWindowState
   const [compactAppearance, setCompactAppearance] = useState<CompactAppearance>(getInitialCompactAppearance);
   const [characterScale, setCharacterScale] = useState<number>(getInitialCharacterScale);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
-  const [isCompactModelOpen, setIsCompactModelOpen] = useState(false);
-  const [isCompactAppearanceOpen, setIsCompactAppearanceOpen] = useState(false);
   const [compactMenuSide, setCompactMenuSide] = useState<"left" | "right">("right");
-  const [compactSubmenuSide, setCompactSubmenuSide] = useState<"left" | "right">("right");
-  const [characterMenuPosition, setCharacterMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [isCompactQueryOpen, setIsCompactQueryOpen] = useState(false);
   const [compactQuery, setCompactQuery] = useState("");
   const [compactReply, setCompactReply] = useState<{ question: string; answer: string } | null>(null);
@@ -278,8 +274,6 @@ export function useCompactWindowState({ isCompactWindow }: UseCompactWindowState
   const closeCompactMenuPanels = useCallback((reason = "unspecified") => {
     petMenuDiagnostic("close-request", { reason });
     setIsCompactMenuOpen(false);
-    setIsCompactModelOpen(false);
-    setIsCompactAppearanceOpen(false);
   }, []);
 
   const closeCompactMenus = useCallback((reason = "unspecified") => {
@@ -303,7 +297,6 @@ export function useCompactWindowState({ isCompactWindow }: UseCompactWindowState
   }, [clearCompactQuery, clearCompactReply, closeCompactMenus]);
 
   return {
-    characterMenuPosition,
     characterScale,
     clearCompactQuery,
     clearCompactReply,
@@ -317,24 +310,17 @@ export function useCompactWindowState({ isCompactWindow }: UseCompactWindowState
     petThoughtCount,
     petThoughtPlacement,
     arePetThoughtsCollapsed,
-    isCompactAppearanceOpen,
     isCompactMenuOpen,
-    isCompactModelOpen,
     compactMenuSide,
-    compactSubmenuSide,
     isCompactQueryOpen,
     isCompactReplyLoading,
     resetCompactFloatingUi,
-    setCharacterMenuPosition,
     setCharacterScale,
     setCompactAppearance,
     setCompactQuery,
     setCompactReply,
     setCompactMenuSide,
-    setCompactSubmenuSide,
-    setIsCompactAppearanceOpen,
     setIsCompactMenuOpen,
-    setIsCompactModelOpen,
     setIsCompactQueryOpen,
     setIsCompactReplyLoading,
     setPetThought,
