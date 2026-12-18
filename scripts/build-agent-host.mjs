@@ -13,19 +13,10 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readdir } from "node:fs/promises";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = join(root, "src", "agent-host", "main.ts");
 const outputDirectory = join(root, "src-tauri", "binaries");
-const sourceDirectories = [
-  "src/agent-host",
-  "src/adapters",
-  "src/agent-core",
-  "src/chat",
-].map((directory) => join(root, directory));
-const includedExtensions = new Set([".ts", ".tsx"]);
-
 function hostTriple() {
   const platform = process.platform;
   const architecture = process.arch;
@@ -66,44 +57,6 @@ async function nodeSeaFuse() {
   return match[0];
 }
 
-async function collectSourceFiles(directory) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...await collectSourceFiles(path));
-    } else if (includedExtensions.has(entry.name.slice(entry.name.lastIndexOf(".")))) {
-      files.push(path);
-    }
-  }
-  return files;
-}
-
-async function sourceFingerprint(target) {
-  const hash = createHash("sha256");
-  const update = (value) => hash.update(value);
-  update(`target=${target}\nnode=${process.version}\n`);
-
-  const sourcePaths = (await Promise.all(sourceDirectories.map(collectSourceFiles)))
-    .flat()
-    .sort();
-  for (const path of sourcePaths) {
-    const extension = path.slice(path.lastIndexOf("."));
-    if (path.endsWith(".d.ts") || path.endsWith(".test.ts") || path.endsWith(".test.tsx")) {
-      continue;
-    }
-    update(`${path}:${extension}\n`);
-    update(await readFile(path));
-  }
-
-  for (const path of [join(root, "pnpm-lock.yaml"), join(root, "scripts", "build-agent-host.mjs")]) {
-    update(`${path}\n`);
-    update(await readFile(path));
-  }
-  return hash.digest("hex");
-}
-
 const target = argument("--target")
   ?? process.env.TAURI_ENV_TARGET_TRIPLE
   ?? process.env.TARGET_TRIPLE
@@ -126,26 +79,9 @@ await mkdir(outputDirectory, { recursive: true });
 const extension = process.platform === "win32" ? ".exe" : "";
 const output = join(outputDirectory, `omni-agent-host-${target}${extension}`);
 const stampFile = join(outputDirectory, `omni-agent-host-${target}.stamp.json`);
-const fingerprint = await sourceFingerprint(target);
 const outputExists = await stat(output).then(() => true, () => false);
-const previousStamp = outputExists
-  ? await readFile(stampFile, "utf8").then(
-      JSON.parse,
-      () => undefined,
-    )
-  : undefined;
-
-if (previousStamp?.fingerprint === fingerprint) {
-  process.stdout.write(
-    `build-agent-host: unchanged, skipping ${output}\n`,
-  );
-  process.exit(0);
-}
-
 const temporary = await mkdtemp(join(tmpdir(), "omni-agent-host-build-"));
 const bundle = join(temporary, "agent-host.cjs");
-const seaConfigPath = join(temporary, "sea-config.json");
-const seaBlob = join(temporary, "agent-host.blob");
 
 try {
   run(process.execPath, [
@@ -158,45 +94,63 @@ try {
     `--outfile=${bundle}`,
   ]);
 
-  await writeFile(seaConfigPath, `${JSON.stringify({
-    main: bundle,
-    output: seaBlob,
-    disableExperimentalSEAWarning: true,
-    useSnapshot: false,
-    useCodeCache: false,
-    execArgvExtension: "none",
-  }, null, 2)}\n`);
-  run(process.execPath, ["--experimental-sea-config", seaConfigPath]);
+  const bundleHash = createHash("sha256")
+    .update(`target=${target}\nnode=${process.version}\n`)
+    .update(await readFile(bundle))
+    .digest("hex");
 
-  await rm(output, { force: true });
-  await copyFile(process.execPath, output);
-  await chmod(output, 0o755);
+  const previousStamp = outputExists
+    ? await readFile(stampFile, "utf8").then(
+        JSON.parse,
+        () => undefined,
+      )
+    : undefined;
 
-  if (process.platform === "darwin") {
-    run("codesign", ["--remove-signature", output]);
+  if (outputExists && previousStamp?.bundleHash === bundleHash) {
+    process.stdout.write(`build-agent-host: unchanged, skipping ${output}\n`);
+  } else {
+    const seaConfigPath = join(temporary, "sea-config.json");
+    const seaBlob = join(temporary, "agent-host.blob");
+    await writeFile(seaConfigPath, `${JSON.stringify({
+      main: bundle,
+      output: seaBlob,
+      disableExperimentalSEAWarning: true,
+      useSnapshot: false,
+      useCodeCache: false,
+      execArgvExtension: "none",
+    }, null, 2)}\n`);
+    run(process.execPath, ["--experimental-sea-config", seaConfigPath]);
+
+    await rm(output, { force: true });
+    await copyFile(process.execPath, output);
+    await chmod(output, 0o755);
+
+    if (process.platform === "darwin") {
+      run("codesign", ["--remove-signature", output]);
+    }
+    const postject = join(root, "node_modules", "postject", "dist", "cli.js");
+    const sentinelFuse = await nodeSeaFuse();
+    run(process.execPath, [
+      postject,
+      output,
+      "NODE_SEA_BLOB",
+      seaBlob,
+      "--sentinel-fuse",
+      sentinelFuse,
+      ...(process.platform === "darwin"
+        ? ["--macho-segment-name", "NODE_SEA"]
+        : []),
+    ]);
+    if (process.platform === "darwin") {
+      run("codesign", ["--sign", "-", output]);
+    }
+
+    const size = (await stat(output)).size;
+    await writeFile(stampFile, `${JSON.stringify({ bundleHash, target }, null, 2)}\n`);
+    process.stdout.write(
+      `build-agent-host: ${output} (${(size / 1024 / 1024).toFixed(1)} MB)\n`,
+    );
   }
-  const postject = join(root, "node_modules", "postject", "dist", "cli.js");
-  const sentinelFuse = await nodeSeaFuse();
-  run(process.execPath, [
-    postject,
-    output,
-    "NODE_SEA_BLOB",
-    seaBlob,
-    "--sentinel-fuse",
-    sentinelFuse,
-    ...(process.platform === "darwin"
-      ? ["--macho-segment-name", "NODE_SEA"]
-      : []),
-  ]);
-  if (process.platform === "darwin") {
-    run("codesign", ["--sign", "-", output]);
-  }
-
-  const size = (await stat(output)).size;
-  await writeFile(stampFile, `${JSON.stringify({ fingerprint, target }, null, 2)}\n`);
-  process.stdout.write(
-    `build-agent-host: ${output} (${(size / 1024 / 1024).toFixed(1)} MB)\n`,
-  );
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
