@@ -10,7 +10,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KnowledgeDocumentBinaryPayload, KnowledgeDocumentDetail } from "../../chat/knowledgeTypes";
 import { renderMarkdown } from "../../app/renderMarkdown";
-import { ViewerFrame, canPreviewWithViewer } from "../FilePreview";
+import { ViewerFrame } from "../FilePreview";
+import { canPreviewWithViewer } from "../filePreviewSupport";
 import { getPreviewKindFromDocument } from "./knowledgeViewHelpers";
 
 type KnowledgeDocumentPreviewProps = {

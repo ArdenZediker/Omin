@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import FileViewer, { type FileViewerHandle } from "@file-viewer/react";
+import "virtual:file-viewer-renderers";
 
 /** 预览字节上限：超过则不内嵌预览（防止超大文件撑爆内存） */
 const MAX_PREVIEW_BYTES = 200 * 1024 * 1024;
@@ -14,21 +15,6 @@ const MAX_PREVIEW_BYTES = 200 * 1024 * 1024;
 /** 行号定位重试参数：等懒加载 chunk + 渲染器初始化完成 */
 const LINE_SCROLL_MAX_ATTEMPTS = 24;
 const LINE_SCROLL_INTERVAL_MS = 250;
-
-/** 可交给 file-viewer（preset-office）内嵌预览的扩展名 */
-const VIEWER_PREVIEW_EXTS = new Set([
-  "pdf", "doc", "docx", "dot", "dotx", "dotm", "docm", "rtf", "odt",
-  "xls", "xlsx", "xlsm", "xlsb", "ods",
-  "ppt", "pptx", "pps", "ppsx", "pptm", "ppsm", "odp",
-  "ofd",
-]);
-
-/** 该文件名是否能交给 file-viewer 内嵌预览 */
-export function canPreviewWithViewer(title: string): boolean {
-  const idx = title.lastIndexOf(".");
-  const ext = idx >= 0 ? title.slice(idx + 1).toLowerCase() : "";
-  return VIEWER_PREVIEW_EXTS.has(ext);
-}
 
 interface FilePreviewProps {
   path: string;

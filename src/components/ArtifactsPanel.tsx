@@ -23,7 +23,7 @@ import {
 } from "../chat/artifacts";
 import { ArtifactTypeIcon } from "./artifacts/ArtifactIcon";
 import { checkArtifactPath, openArtifactPath, openArtifactUrl, revealArtifactPath } from "./ArtifactCards";
-import { canPreviewWithViewer } from "./FilePreview";
+import { canPreviewWithViewer } from "./filePreviewSupport";
 
 /** file-viewer 预览组件懒加载：Office 家族文件预览时才拉起对应 chunk */
 const FilePreview = lazy(() => import("./FilePreview"));

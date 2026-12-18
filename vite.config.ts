@@ -8,7 +8,10 @@ export default defineConfig(({ mode }) => {
   const host = loadEnv(mode, process.cwd(), "").TAURI_DEV_HOST;
 
   return {
-    plugins: [react(), tailwindcss(), fileViewerRenderers({ copyAssets: false, scan: false })],
+    plugins: [react(), tailwindcss(), fileViewerRenderers({ copyAssets: false, scan: false, inject: false })],
+    optimizeDeps: {
+      entries: ["index.html"],
+    },
     build: {
       rollupOptions: {
         output: {
@@ -105,8 +108,19 @@ export default defineConfig(({ mode }) => {
           }
         : undefined,
       watch: {
-        // Keep Vite out of Tauri internals and the embedded Workdsh checkout/runtime data.
-        ignored: ["**/src-tauri/**", "**/workdsh/**", "**/deepseek-harness/**"],
+        ignored: [
+          "**/src-tauri/**",
+          "**/workdsh/**",
+          "**/deepseek-harness/**",
+          "**/LangChatPro/**",
+          "**/.cargo-target-*/**",
+          "**/target_check*/**",
+          "**/target_verify*/**",
+          "**/target_fresh*/**",
+          "**/target_sandbox*/**",
+          "**/target_skillhub_fix*/**",
+          "**/output/**",
+        ],
       },
     },
   };
